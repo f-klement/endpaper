@@ -59,13 +59,16 @@ import circulation
 import errors
 import fees
 import lending
+import letters
 import logs
 import mail_text
 import mailer
+import patrons
+import printing
 import settings_store
 import tallies
 from database import SessionLocal
-from enums import InboxTab, OverdueNotifyReason, OverdueSender, SettingKey, Ticker
+from enums import InboxTab, OverdueNotifyReason, OverdueSender, PatronMessageKind, SettingKey, Ticker
 from models import Book, Loan, Patron, Pickup, User, outside_restricted
 from schemas.settings import MAX_NOTICE_LEAD_DAYS, MAX_REMINDER_DAYS, MIN_NOTICE_LEAD_DAYS, MIN_REMINDER_DAYS
 from shelf import Shelf
@@ -326,17 +329,26 @@ def due_for_patrons(db: Session, now: datetime, days: int) -> list[Loan]:
     the digest, and the patron is not mailed.
     """
     return (
+        _patrons_overdue(db, now)
+        .filter(_not_chased_since(Loan.patron_notified_at, now, days))
+        .order_by(Loan.loaned_to_patron_id, Loan.due_at, Loan.id)
+        .all()
+    )
+
+
+def _patrons_overdue(db: Session, now: datetime) -> Query[Loan]:
+    """Overdue loans to a patron, **private Books included**, never a reading room loan.
+
+    What both patron selections start from: `due_for_patrons`, which the mail
+    reads, and `notice_letters`, which the paper does. A bare join rather than
+    a Shelf, for `due_for_patrons`' reason; each consumer hands a patron their
+    own loans alone.
+    """
+    return (
         db.query(Loan)
         .join(Book, Loan.book_id == Book.id)
         .options(joinedload(Loan.book), joinedload(Loan.loaned_to_patron))
-        .filter(
-            *overdue_clauses(now),
-            Loan.loaned_to_patron_id.isnot(None),
-            Loan.in_building.is_(False),
-            _not_chased_since(Loan.patron_notified_at, now, days),
-        )
-        .order_by(Loan.loaned_to_patron_id, Loan.due_at, Loan.id)
-        .all()
+        .filter(*overdue_clauses(now), Loan.loaned_to_patron_id.isnot(None), Loan.in_building.is_(False))
     )
 
 
@@ -762,6 +774,35 @@ async def page_admins(subject: mail_text.Said, text: mail_text.Said) -> None:
                 )
 
 
+async def tell_staff(
+    db: Session, subject: mail_text.Said, text: mail_text.Said, *, event: str, data: Mapping[str, Any]
+) -> bool:
+    """`subject` and `text` on every channel the digest pushes on, and whether any took it.
+
+    For a caller that records what it told, as the desk line does
+    (`run_desk_line`), and so sends again on its next tick where no channel
+    took it. Never raises, for `page_admins`'s reason; a failure is logged by
+    type alone. `text` must carry no name and no private title.
+    """
+    took = False
+    for sender in _staff_channels(db):
+        try:
+            await _page(sender, db, subject, text, event=event, data=data)
+        except Exception as error:  # noqa: BLE001  one channel's failure is not the others'
+            logger.warning(
+                "The %s %s line failed: %s",
+                sender.value,
+                event,
+                _shape(error),
+                extra=logs.event(
+                    "staff_line.failed", sender=sender.value, line=event, error_type=_shape(error)
+                ),
+            )
+        else:
+            took = True
+    return took
+
+
 def _staff_channels(db: Session) -> list[OverdueSender]:
     """The digest's channels switched on: every sender that pushes, bar a patron's own address."""
     return [
@@ -807,16 +848,21 @@ _ENABLED_KEY: Final[dict[OverdueSender, SettingKey]] = {
     OverdueSender.PICKUP_READY: SettingKey.PICKUP_PATRON_MAIL_ENABLED,
     OverdueSender.PICKUP_LAPSING: SettingKey.PICKUP_PATRON_MAIL_ENABLED,
     OverdueSender.DUE_SOON: SettingKey.DUE_SOON_PATRON_MAIL_ENABLED,
+    OverdueSender.EXPIRY: SettingKey.EXPIRY_PATRON_MAIL_ENABLED,
 }
 
-#: The patron notices of ticket 845: senders for their health row and their
+#: The patron notices of ticket 845 and 877: senders for their health row and their
 #: tally (owner, Q253), and each its own pass on the tick. **Never a channel of
 #: the digest**, and `_enabled` is where that holds: handed to `run_digest`,
 #: one would be sent the household's overdue digest, and to `page_admins`, a
 #: page meant for the admins.
-_NOTICES: Final = frozenset(
-    {OverdueSender.PICKUP_READY, OverdueSender.PICKUP_LAPSING, OverdueSender.DUE_SOON}
-)
+_NoticeSender = Literal[
+    OverdueSender.PICKUP_READY,
+    OverdueSender.PICKUP_LAPSING,
+    OverdueSender.DUE_SOON,
+    OverdueSender.EXPIRY,
+]
+_NOTICES: Final[frozenset[OverdueSender]] = frozenset(get_args(_NoticeSender))
 
 
 #: Every settings row that configures one sender, keyed by sender.
@@ -874,6 +920,7 @@ _CONFIGURED_BY: Final[dict[OverdueSender, frozenset[SettingKey]]] = {
         {SettingKey.PICKUP_PATRON_MAIL_ENABLED, *settings_store.MAIL_KEYS}
     ),
     OverdueSender.DUE_SOON: frozenset({SettingKey.DUE_SOON_PATRON_MAIL_ENABLED, *settings_store.MAIL_KEYS}),
+    OverdueSender.EXPIRY: frozenset({SettingKey.EXPIRY_PATRON_MAIL_ENABLED, *settings_store.MAIL_KEYS}),
 }
 
 
@@ -923,6 +970,7 @@ def pushes_outward(sender: OverdueSender) -> bool:
             | OverdueSender.PICKUP_READY
             | OverdueSender.PICKUP_LAPSING
             | OverdueSender.DUE_SOON
+            | OverdueSender.EXPIRY
         ):
             return True
         case OverdueSender.IN_APP:
@@ -1017,6 +1065,7 @@ _MailSender = Literal[
     OverdueSender.PICKUP_READY,
     OverdueSender.PICKUP_LAPSING,
     OverdueSender.DUE_SOON,
+    OverdueSender.EXPIRY,
 ]
 
 
@@ -1028,6 +1077,15 @@ def _sends_mail(sender: OverdueSender) -> TypeIs[_MailSender]:
     checking that its chain is exhaustive. Typed as `bool`, mypy fails that line.
     """
     return sender in get_args(_MailSender)
+
+
+def _is_notice(sender: OverdueSender) -> TypeIs[_NoticeSender]:
+    """Whether a sender is a patron notice of `_NOTICES`, handed over by `_send_written`.
+
+    `TypeIs` for the reason `_sends_mail` gives: the negative branch narrowing
+    keeps `assert_never` in `_deliver` checking that its chain is exhaustive.
+    """
+    return sender in _NOTICES
 
 
 def _destination(sender: OverdueSender, db: Session) -> str:
@@ -1090,11 +1148,7 @@ async def _deliver(
         await send_telegram(db, render_text(digest, voice=voice, limit=TELEGRAM_MAX_UNITS))
     elif sender is OverdueSender.PATRON_MAIL:
         await _send_to_patron(db, digest, to, voice)
-    elif (
-        sender is OverdueSender.PICKUP_READY
-        or sender is OverdueSender.PICKUP_LAPSING
-        or sender is OverdueSender.DUE_SOON
-    ):
+    elif _is_notice(sender):
         await _send_written(db, digest, to)
     elif sender is OverdueSender.IN_APP:
         # There is nothing to hand off. The notice is the app: a member reads
@@ -1131,14 +1185,14 @@ async def _send_to_patron(
 
 
 async def _send_written(db: Session, digest: dict[str, Any], to: str | None) -> None:
-    """A patron notice of ticket 845, written by `_mail_each_patron` before it is handed over.
+    """A patron notice of ticket 845 or 877, written before `_post_letters` hands it over.
 
-    Its "digest" is `{"subject": ..., "text": ...}`: the rows are pickups or
-    loans to come, which `build_digest` does not describe. Refuses without an
+    Its "digest" is `{"subject": ..., "text": ...}`: the rows are pickups,
+    loans to come or patrons, which `build_digest` does not describe. Refuses without an
     address for `_send_to_patron`'s reason.
     """
     if to is None:
-        raise AssertionError("The patron notice has no address. See notifications._mail_each_patron.")
+        raise AssertionError("The patron notice has no address. See notifications._post_letters.")
     await send_mail(db, digest["subject"], digest["text"], to=to)
 
 
@@ -1855,11 +1909,8 @@ async def _push(
     # Asked of `pushed`, never of `outcomes`. The in app entry always reports
     # `sent`, so reading the whole list here would make every run look like a
     # delivery and stamp loans nothing chased.
-    if not digested and not mailed:
-        # The first failure in sender order, so a single sender library reads
-        # exactly as it did before there were three. Nothing chased means no
-        # pushed entry delivered, so there is one.
-        first = next(entry for entry in pushed if not entry["sent"])
+    first = _failed_unchased(pushed, digested, mailed)
+    if first is not None:
         return _outcome(
             first["reason"],
             first["detail"],
@@ -1879,6 +1930,22 @@ async def _push(
         "detail": None,
         "senders": outcomes,
     }
+
+
+def _failed_unchased(
+    pushed: list[dict[str, Any]], digested: list[Loan], mailed: list[Loan]
+) -> dict[str, Any] | None:
+    """The run's failure where nothing was chased: the first failed entry in sender order; None otherwise.
+
+    In sender order, so a single sender library reads exactly as it did before
+    there were three. **Nothing chased and nothing failed is a run too**: a
+    patron whose loan waits on a printed notice not yet marked printed is
+    covered and left unstamped (`_on_paper`), so the run is sent with nothing
+    to stamp, where reading a failure into it would find none.
+    """
+    if digested or mailed:
+        return None
+    return next((entry for entry in pushed if not entry["sent"]), None)
 
 
 def _stamp(db: Session, now: datetime, digested: list[Loan], mailed: list[Loan]) -> None:
@@ -2026,6 +2093,78 @@ def _patron_digest(db: Session, loans: list[Loan], now: datetime) -> dict[str, A
     }
 
 
+def notice_letters(
+    db: Session, viewer: User, patron_ids: Sequence[int], now: datetime
+) -> list[letters.Letter]:
+    """The printed overdue notice of each of these patrons with a loan overdue now, in order (ticket 876).
+
+    **What the patron's mail would say**, by `patron_mail_text` in the
+    library's voice, over the loans overdue as it prints rather than as it was
+    queued: a book returned meanwhile is not asked for, and a patron with none
+    left gets no letter. Addressed to the postal address on their record.
+
+    **A title `viewer`'s Shelf does not hold prints as untitled.** The mail
+    reaches the patron alone, which is why private Books reach it (owner,
+    2026-11-22); this sheet passes through the printing admin's hands first,
+    and the due date still tells the patron which book is meant.
+    """
+    held = _overdue_held(db, patron_ids, now)
+    shelved = {loan.book_id for loans in held.values() for loan in loans}
+    seen = {book.id for book in Shelf.seen_by(db, viewer.id).where(Book.id.in_(shelved)).all()}
+    voice = mail_text.voice(db)
+    dated = mail_text.long_date(voice, fees.local_date(now, fees.zone(db) or UTC))
+    return [_letter(db, voice, dated, held[pid], seen, now) for pid in patron_ids if pid in held]
+
+
+def lettered_patrons(db: Session, patron_ids: Sequence[int], now: datetime) -> list[int]:
+    """The patrons among these `notice_letters` draws a letter for at `now`, in order (ticket 876).
+
+    **What marking a notice job printed logs**: a patron whose every overdue
+    loan came back before the mark got no letter, and a desk member reading
+    their message log must not tell them one was posted.
+    """
+    held = _overdue_held(db, patron_ids, now)
+    return [pid for pid in patron_ids if pid in held]
+
+
+def _overdue_held(db: Session, patron_ids: Sequence[int], now: datetime) -> dict[int | None, list[Loan]]:
+    """The loans overdue at `now` of each of these patrons holding one, by due date."""
+    loans = (
+        _patrons_overdue(db, now)
+        .filter(Loan.loaned_to_patron_id.in_(patron_ids))
+        .order_by(Loan.loaned_to_patron_id, Loan.due_at, Loan.id)
+        .all()
+    )
+    return {group[0].loaned_to_patron_id: group for group in _by_patron(loans)}
+
+
+def _letter(
+    db: Session, voice: mail_text.Voice, dated: str, loans: list[Loan], seen: set[int], now: datetime
+) -> letters.Letter:
+    """One patron's printed notice, its titles withheld where `notice_letters` says."""
+    digest = _patron_digest(db, loans, now)
+    for entry in digest["loans"]:
+        if entry["book_id"] not in seen:
+            entry["title"] = ""
+    subject, body = patron_mail_text(voice, digest)
+    return letters.Letter(
+        sender=voice.library,
+        address=_postal(loans[0].loaned_to_patron),
+        date=dated,
+        subject=subject,
+        body=tuple(body.split("\n")),
+    )
+
+
+def _postal(patron: Patron | None) -> tuple[str, ...]:
+    """A patron's name and the postal address on their record, a line each, an empty one left out."""
+    if patron is None:
+        return ()
+    street = " ".join(part for part in (patron.street, patron.house_number) if part)
+    town = " ".join(part for part in (patron.postcode, patron.city) if part)
+    return tuple(line for line in (patron.full_name, street, town) if line)
+
+
 def _fee_so_far(db: Session, loans: list[Loan], now: datetime) -> dict[str, Any] | None:
     """What these late loans would owe if they came back now, or None for nothing.
 
@@ -2071,7 +2210,9 @@ async def _mail_patrons(
     **A patron with no usable address is counted, not skipped silently**: the
     entry reports `NO_ADDRESS`, which the health record treats as a
     configuration fault and shows at once. Their loans stay unstamped, so the
-    next run reports them again.
+    next run reports them again. **Unless the admin asked for paper**: then
+    each with a postal address goes to the print queue as a printed notice
+    (`_on_paper`, ticket 876) and is stamped like a patron mailed.
 
     **Only a failure about this patron's address lets the loop go on; every
     other failure stops it.** `_about_this_patron` says which those are, and
@@ -2087,11 +2228,14 @@ async def _mail_patrons(
     """
     delivered: list[Loan] = []
     failures: list[dict[str, Any]] = []
-    unaddressed = 0
-    for loans in _by_patron(held):
+    groups = _by_patron(held)
+    # Set apart before the first send: a failure that stops the loop would
+    # otherwise leave the patrons after it, in id order, off the paper.
+    unaddressed = [loan for loans in groups if _address(loans) is None for loan in loans]
+    told: list[int] = []
+    for loans in groups:
         address = _address(loans)
         if address is None:
-            unaddressed += len(loans)
             continue
         entry, error = await _tried_send(
             OverdueSender.PATRON_MAIL,
@@ -2105,11 +2249,44 @@ async def _mail_patrons(
         )
         if entry["sent"]:
             delivered += loans
+            # A patron's loans always name them; `or 0` only types it, as in `_mail_each_patron`.
+            told.append(loans[0].loaned_to_patron_id or 0)
             continue
         failures.append(entry)
         if not _about_this_patron(error, address):
             break
-    return _patron_entry(OverdueSender.PATRON_MAIL, len(held), unaddressed, failures), delivered
+    # After the last send, never between two: SQLite would hold the write lock
+    # across every remaining SMTP conversation, the desk waiting behind it.
+    patrons.log_messages(db, told, PatronMessageKind.PATRON_MAIL, now)
+    covered, queued = _on_paper(db, unaddressed, now)
+    delivered += queued
+    entry = _patron_entry(OverdueSender.PATRON_MAIL, len(held), len(unaddressed) - len(covered), failures)
+    return entry, delivered
+
+
+def _on_paper(db: Session, unaddressed: list[Loan], now: datetime) -> tuple[list[Loan], list[Loan]]:
+    """The loans of patrons with no email address the print queue covers, and those to stamp as chased.
+
+    Where the admin asked for paper (`printing.queue_notices`), the loans of
+    each such patron with a postal address (`_postable`); none otherwise.
+    **A patron with no postal address stays uncovered**, so the run still
+    reports them as `NO_ADDRESS`, the health record's sign that staff need an
+    address. **Only a patron newly queued has their loans stamped**: one
+    already waiting in an unprinted notice may have had that letter drawn
+    before this loan fell overdue, so the loan stays unstamped and queues once
+    that notice is marked printed. Queued after the last send, for the write
+    lock's reason above.
+    """
+    posted = [loan for loan in unaddressed if _postable(loan.loaned_to_patron)]
+    fresh = printing.queue_notices(db, _patron_ids(posted), now)
+    if fresh is None:
+        return [], []
+    return posted, [loan for loan in posted if loan.loaned_to_patron_id in fresh]
+
+
+def _postable(patron: Patron | None) -> bool:
+    """Can a letter reach this patron: a street, and a postcode or a city, on their record?"""
+    return patron is not None and bool(patron.street) and bool(patron.postcode or patron.city)
 
 
 def _patron_entry(
@@ -2133,12 +2310,7 @@ def _patron_entry(
             detail=first["detail"],
         )
     if unaddressed:
-        logger.warning(
-            "The %s reminder left %d unsent: no usable address",
-            sender.value,
-            unaddressed,
-            extra=logs.event("reminder.unaddressed", sender=sender.value, count=unaddressed),
-        )
+        _log_unaddressed(sender, unaddressed)
         return _sender_entry(
             sender,
             loans=rows,
@@ -2147,6 +2319,15 @@ def _patron_entry(
             detail=f"{unaddressed} of the {rows} books were for a patron with no usable email address.",
         )
     return _sender_entry(sender, loans=rows, skipped_private=0)
+
+
+def _log_unaddressed(sender: OverdueSender, count: int) -> None:
+    logger.warning(
+        "The %s reminder left %d unsent: no usable address",
+        sender.value,
+        count,
+        extra=logs.event("reminder.unaddressed", sender=sender.value, count=count),
+    )
 
 
 # ── The patron notices about a pickup or a loan to come (ticket 845) ──────────
@@ -2341,10 +2522,86 @@ async def run_due_soon_notices(db: Session) -> int:
     return len(delivered)
 
 
+def expiring_for_patrons(db: Session, today: date, days: int) -> list[Patron]:
+    """Patrons whose registration ends within `days` of `today`, today
+    included, not yet told of that end (ticket 877).
+
+    **Told once per end**: `expiry_notified_on` keeps the end told, so a
+    renewal moving `expires_on` makes the new end due its own notice. A
+    registration already ended or with no end is never selected.
+    """
+    return (
+        db.query(Patron)
+        .filter(
+            Patron.expires_on.is_not(None),
+            Patron.expires_on >= today,
+            Patron.expires_on <= today + timedelta(days=days),
+            Patron.expiry_notified_on.is_(None) | (Patron.expiry_notified_on != Patron.expires_on),
+        )
+        .order_by(Patron.id)
+        .all()
+    )
+
+
+async def run_expiry_notices(db: Session) -> int:
+    """Mail each patron whose registration ends soon, stamp who was told of which end, and say how many.
+
+    From `fees.CARD_FEE_DUE_DAYS` before the end, the day the staff record
+    offers the renewal or asks for the card fee. Under its own switch, off by
+    default, and stamped as `run_ready_notices` stamps, for its reasons.
+
+    **A patron with no usable address is passed over for that end**: stamped
+    as a delivered one is, logged as `reminder.unaddressed` with the count,
+    and never reported `NO_ADDRESS`, which the health row shows as a fault at
+    once. Email is optional on a patron and an end stays selected for
+    `CARD_FEE_DUE_DAYS`, so a single paper only patron would otherwise hold
+    the row red for a month, and the row would cry wolf about patrons nobody
+    is expected to give an address. A failed send is left unstamped, as for
+    every notice, so the next run tries again.
+    """
+    if not settings_store.get_bool(db, SettingKey.EXPIRY_PATRON_MAIL_ENABLED):
+        return 0
+    now = datetime.now(UTC).replace(tzinfo=None)
+    ending = expiring_for_patrons(db, fees.local_date(now, fees.zone(db) or UTC), fees.CARD_FEE_DUE_DAYS)
+    if not ending:
+        return _nothing_to_send(db, OverdueSender.EXPIRY)
+    voice = mail_text.voice(db)
+    told = {patron.id: patron.expires_on for patron in ending}
+    letters = [_expiry_letter(voice, patron) for patron in ending]
+    addressed = [letter for letter in letters if letter[3] is not None]
+    passed_over = [i for _patron, ids, _address, written in letters if written is None for i in ids]
+    delivered = await _post_letters(db, now, OverdueSender.EXPIRY, addressed, voice) if addressed else []
+    if passed_over:
+        _log_unaddressed(OverdueSender.EXPIRY, len(passed_over))
+    _stamp_told(db, told, delivered + passed_over)
+    db.commit()
+    return len(delivered)
+
+
+def _stamp_told(db: Session, told: dict[int, date | None], patron_ids: list[int]) -> None:
+    """Stamp each of `patron_ids` with the end `told` holds for it, **only
+    where that is still its end**: a patron whose end moved while the mails
+    went out is told the new one in turn. One statement per end."""
+    for end in {told[patron_id] for patron_id in patron_ids}:
+        db.execute(
+            update(Patron)
+            .where(Patron.id.in_([i for i in patron_ids if told[i] == end]), Patron.expires_on == end)
+            .values(expiry_notified_on=end)
+            .execution_options(synchronize_session=False)
+        )
+
+
+def _expiry_letter(voice: mail_text.Voice, patron: Patron) -> _Letter:
+    address = _patron_address(patron)
+    if address is None or patron.expires_on is None:
+        return patron.id, [patron.id], None, None
+    return patron.id, [patron.id], address, expiry_mail_text(voice, patron.full_name, patron.expires_on)
+
+
 def _nothing_to_send(db: Session, sender: OverdueSender) -> int:
     """A notice's run that selected nothing: drop a standing `NO_ADDRESS` for `sender`, and send none.
 
-    **Only that reason, and only for these three.** An unaddressed patron's rows
+    **Only that reason, and only for the notices of `_NOTICES`.** An unaddressed patron's rows
     age out of a notice's selection (a pickup lapses, a loan leaves the due soon
     window), and `record_run` records only attempted senders, so without this
     the row stays broken on the Home banner after its cause has gone, until a
@@ -2367,12 +2624,42 @@ async def _mail_each_patron[Row: (Pickup, Loan)](
     keys: str,
     entry: Callable[[Row, tzinfo], NoticeBook],
 ) -> list[int]:
-    """Send each patron their own group of `rows`, written from `keys`; the ids of the rows delivered.
+    """Send each patron their own group of `rows`, written from `keys`; the ids
+    of the rows delivered, by `_post_letters`.
 
-    **Ids, taken as each send succeeds, never the rows.** The tally and the
-    record after the sends flush, and a row another session deleted meanwhile
+    **Ids, taken before any send, never the rows.** The tally and the record
+    after the sends flush, and a row another session deleted meanwhile
     (`patrons.erase`, a purged Book) then raises `ObjectDeletedError` when its
     id is read, losing every stamp, so the next run mails the batch again.
+    """
+    voice = mail_text.voice(db)
+    zone = fees.zone(db) or UTC
+    holders = {patron.id: patron for patron in db.query(Patron).filter(Patron.id.in_(_patron_ids(rows)))}
+    letters: list[_Letter] = []
+    for group in _each_patrons(rows):
+        # Every row these runs select names a patron, so `or 0` only types it:
+        # no patron 0 exists, and `patrons.log_messages` selects from patrons.
+        patron = holders.get(group[0].loaned_to_patron_id or 0)
+        address = _patron_address(patron)
+        written = (
+            None
+            if patron is None or address is None
+            else notice_mail_text(voice, keys, patron.full_name, [entry(row, zone) for row in group])
+        )
+        letters.append((group[0].loaned_to_patron_id or 0, [row.id for row in group], address, written))
+    return await _post_letters(db, now, sender, letters, voice)
+
+
+#: One patron's notice: the patron's id, for the message log; the ids of the
+#: rows it is about, stamped once it is delivered; the patron's address; and
+#: its subject and body, None where the patron has no usable address.
+_Letter = tuple[int, list[int], str | None, tuple[mail_text.Said, mail_text.Said] | None]
+
+
+async def _post_letters(
+    db: Session, now: datetime, sender: OverdueSender, letters: list[_Letter], voice: mail_text.Voice
+) -> list[int]:
+    """Send each of `letters` under `sender`; the ids of the rows delivered.
 
     **Recorded and counted as the overdue notice is** (owner, Q253): each send
     through `_tried_send` under `sender`, then one `_patron_entry` into the
@@ -2384,40 +2671,39 @@ async def _mail_each_patron[Row: (Pickup, Loan)](
     the run**, by `_about_this_patron`, for `_mail_patrons`' reason: a server
     that is down or refuses the login would fail the same way for every patron.
     A patron with no usable address is skipped and reported as `NO_ADDRESS`,
-    as the overdue notice reports one.
+    as the overdue notice reports one; the expiry notice hands over none.
     """
-    voice = mail_text.voice(db)
-    zone = fees.zone(db) or UTC
-    patrons = {patron.id: patron for patron in db.query(Patron).filter(Patron.id.in_(_patron_ids(rows)))}
     delivered: list[int] = []
     failures: list[dict[str, Any]] = []
     tried: _Tried = []
     unaddressed = 0
-    for group in _each_patrons(rows):
-        patron = patrons.get(group[0].loaned_to_patron_id or 0)
-        address = _patron_address(patron)
-        if patron is None or address is None:
-            unaddressed += len(group)
+    told: list[int] = []
+    for patron_id, ids, address, written in letters:
+        if address is None or written is None:
+            unaddressed += len(ids)
             continue
-        subject, text = notice_mail_text(voice, keys, patron.full_name, [entry(row, zone) for row in group])
         outcome, error = await _tried_send(
             sender,
             db,
-            {"subject": subject, "text": text},
+            {"subject": written[0], "text": written[1]},
             tried,
-            loans=len(group),
+            loans=len(ids),
             skipped_private=0,
             voice=voice,
             to=address,
         )
         if outcome["sent"]:
-            delivered += [row.id for row in group]
+            delivered += ids
+            told.append(patron_id)
             continue
         failures.append(outcome)
         if not _about_this_patron(error, address):
             break
+    # After the last send, for `_mail_patrons`' reason.
+    patrons.log_messages(db, told, PatronMessageKind(sender.value), now)
     _count_notices(db, now, tried)
-    record_run(db, {"senders": [_patron_entry(sender, len(rows), unaddressed, failures)]}, now)
+    rows = sum(len(ids) for _patron, ids, _address, _written in letters)
+    record_run(db, {"senders": [_patron_entry(sender, rows, unaddressed, failures)]}, now)
     return delivered
 
 
@@ -2464,14 +2750,9 @@ def notice_mail_text(
     """
     line = _NOTICE_LINES[keys]
     lines = [line(voice, _title(voice, title), day) for title, day in books]
-    greeting = (
-        mail_text.say(voice, "patron.greeting", name=mail_text.datum(name))
-        if name
-        else mail_text.say(voice, "patron.greetingUnnamed")
-    )
     body = mail_text.lines(
         [
-            greeting,
+            _greeting(voice, name),
             "",
             mail_text.counted(voice, f"{keys}.intro", len(lines)),
             "",
@@ -2482,6 +2763,31 @@ def notice_mail_text(
         ]
     )
     return mail_text.counted(voice, f"{keys}.subject", len(lines)), body
+
+
+def expiry_mail_text(
+    voice: mail_text.Voice, name: str | None, ends: date
+) -> tuple[mail_text.Said, mail_text.Said]:
+    """The expiry notice's subject and body: a greeting, the day the
+    registration ends, the ask and a closing. From plain values, so the
+    admin's preview writes it through the code the send runs."""
+    body = mail_text.lines(
+        [
+            _greeting(voice, name),
+            "",
+            mail_text.say(voice, "expiry.intro", date=mail_text.long_date(voice, ends)),
+            "",
+            mail_text.say(voice, "expiry.ask"),
+            *mail_text.closing(voice, "expiry"),
+        ]
+    )
+    return mail_text.say(voice, "expiry.subject"), body
+
+
+def _greeting(voice: mail_text.Voice, name: str | None) -> mail_text.Said:
+    if name:
+        return mail_text.say(voice, "patron.greeting", name=mail_text.datum(name))
+    return mail_text.say(voice, "patron.greetingUnnamed")
 
 
 def _ready_line(voice: mail_text.Voice, title: _Title, until: date) -> mail_text.Said:
@@ -2587,6 +2893,8 @@ async def ticker(*purges: Purge, chores: Sequence[Chore] = ()) -> None:
     other; it commits each loan itself (`circulation.declare_overdue_lost`).
     **In a worker thread**, since a backlog is up to `circulation.LOST_BATCH`
     declares and commits, and on the loop they would stall every request.
+    **Every purge runs in a worker thread too**, for the same reason: one
+    moves up to `ageing.MOVE_BATCH` copies through the harvest flush.
     """
     while True:
         await asyncio.sleep(TICK_SECONDS)
@@ -2596,9 +2904,10 @@ async def ticker(*purges: Purge, chores: Sequence[Chore] = ()) -> None:
             _beat(Ticker.PICKUP_READY.value, await _notice_once(run_ready_notices, "ready"))
             _beat(Ticker.PICKUP_LAPSING.value, await _notice_once(run_lapsing_notices, "lapsing"))
             _beat(Ticker.DUE_SOON.value, await _notice_once(run_due_soon_notices, "due soon"))
+            _beat(Ticker.EXPIRY.value, await _notice_once(run_expiry_notices, "expiry"))
             _beat(Ticker.PRUNE.value, _prune_loan_history())
             for purge in purges:
-                _beat(purge.__module__, _run_purge(purge))
+                _beat(purge.__module__, await asyncio.to_thread(_run_purge, purge))
             for chore in chores:
                 _beat(chore.__module__, await _run_chore(chore))
 
@@ -2778,3 +3087,120 @@ def _database_failed(name: str, error: DBAPIError | PendingRollbackError) -> boo
 def _purge_failed(name: str, error: Exception) -> dict[str, object]:
     """The event a purge or a chore that raised is logged under."""
     return logs.event("purge.failed", purge=name, error_type=type(error).__name__)
+
+
+# ── The print ticker and its outage line (ticket 825, Q123) ──
+
+#: How often the print ticker looks, in seconds: each minute, so a batch is
+#: released within a minute of falling due.
+PRINT_TICK_SECONDS: Final = 60
+
+#: How long jobs wait with no holder online before the channels hear of it (Q123).
+PRINT_OUTAGE_TOLD_AFTER: Final = timedelta(minutes=15)
+
+#: The webhook event the outage line carries, beside the digest's and the desk line's.
+PRINT_OUTAGE_EVENT_NAME: Final = "print_outage"
+
+#: What the print ticker is handed by `main.lifespan`, each called with the
+#: tick's session and instant: the release of due batches, and the count of
+#: items stranded with no holder online. Handed in for `ticker`'s reason, and
+#: because both read the print register and the devices, which sit above this
+#: module (`routers.printing.release_due`, `stranded_count`).
+PrintRelease = Callable[[Session, datetime], None]
+PrintStranded = Callable[[Session, datetime], int]
+
+
+def print_outage_text(voice: mail_text.Voice, count: int) -> tuple[mail_text.Said, mail_text.Said]:
+    """The print outage line in `voice`, subject and text: a number, never a name (Q123)."""
+    text = mail_text.say(voice, "page.printOutage.text", count=count)
+    return mail_text.say(voice, "page.printOutage.subject"), text
+
+
+async def run_print_outage_line(db: Session, now: datetime, stranded: int) -> None:
+    """Tell the staff channels once per outage that `stranded` items wait with no holder online (Q123).
+
+    **An outage starts the first time this is handed a count above zero and
+    ends the first time it is handed none**, which forgets it, so the next
+    outage is news. The line goes out once the outage is
+    `PRINT_OUTAGE_TOLD_AFTER` old, carrying the count alone.
+
+    **Claimed before the send, by a conditional write** (`swap_json`): the
+    ticker and the circulation prune both run this on the loop, and one landing
+    while the other's send is in flight would otherwise read `told: False` and
+    send again. The commit first ends a snapshot the caller's session opened
+    earlier (the prune's, in `stranded_count`), which would hide the other's
+    claim. **Handed back unless a channel took it** (`tell_staff`): where none
+    did, and where anything after the claim raised or was cancelled, so the next
+    tick sends it, as the desk line's is (`run_desk_line`). Without the hand back
+    on a raise, a container stopped mid send leaves `told: True` committed and
+    the staff never hear of this outage. The rollback first clears a session a
+    raise left failed; the claim is already committed, so it discards no claim.
+    """
+    db.commit()
+    record = settings_store.get_json(db, SettingKey.PRINT_OUTAGE_TOLD)
+    if not stranded:
+        if record:
+            settings_store.set_json(db, SettingKey.PRINT_OUTAGE_TOLD, {})
+        return
+    since = _outage_since(record)
+    if since is None:
+        settings_store.set_json(db, SettingKey.PRINT_OUTAGE_TOLD, {"since": now.isoformat(), "told": False})
+        return
+    if record.get("told") is True or now - since < PRINT_OUTAGE_TOLD_AFTER:
+        return
+    claimed = {"since": record["since"], "told": True}
+    if not settings_store.swap_json(db, SettingKey.PRINT_OUTAGE_TOLD, record, claimed):
+        return
+    took = False
+    try:
+        subject, text = print_outage_text(mail_text.voice(db), stranded)
+        took = await tell_staff(db, subject, text, event=PRINT_OUTAGE_EVENT_NAME, data={"waiting": stranded})
+    finally:
+        if not took:
+            db.rollback()
+            settings_store.swap_json(db, SettingKey.PRINT_OUTAGE_TOLD, claimed, record)
+
+
+def _outage_since(record: dict[str, Any]) -> datetime | None:
+    """When the outage `record` holds began, or None where it holds none a reader can trust."""
+    try:
+        return datetime.fromisoformat(record["since"])
+    except KeyError, TypeError, ValueError:
+        return None
+
+
+async def print_ticker(release: PrintRelease, stranded: PrintStranded) -> None:
+    """Release due print batches and tell of an outage each minute, forever.
+
+    Beside the overdue ticker rather than on its hourly beat, since a slip
+    asked for now should print within a minute. Started by `main.lifespan`
+    under the same switch and for `ticker`'s reasons: one process, its own
+    session per tick, and every failure swallowed and logged (`run_print_pass`).
+    Where the switch is off, the cron deployment's prune runs the same pass
+    (`routers.loans.prune_loans`).
+    """
+    while True:
+        await asyncio.sleep(PRINT_TICK_SECONDS)
+        with logs.job("print_ticker.pass"), SessionLocal() as db:
+            await run_print_pass(db, datetime.now(UTC).replace(tzinfo=None), release, stranded)
+
+
+async def run_print_pass(db: Session, at: datetime, release: PrintRelease, stranded: PrintStranded) -> None:
+    """Release the print batches due at `at`, then tell of an outage. Never raises.
+
+    Run each minute by `print_ticker` and on each circulation prune
+    (`routers.loans.prune_loans`), which can race it: SQLite answers the later
+    writer `SQLITE_BUSY_SNAPSHOT`, which the busy timeout does not retry. **Every
+    failure is swallowed and logged**: on the ticker a raise ends the task
+    silently for the life of the container, and on the prune, which has
+    committed its own work by then, it answers 500 for a pass that mostly
+    worked. The next pass releases what this one did not.
+    """
+    try:
+        release(db, at)
+        await run_print_outage_line(db, at, stranded(db, at))
+    except Exception as error:
+        db.rollback()
+        logger.exception(
+            "A print pass failed", extra=logs.event("print_ticker.failed", error_type=type(error).__name__)
+        )

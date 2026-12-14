@@ -31,10 +31,14 @@ import type {
   DeskCardIn,
   DeskCardOut,
   DeskCheckoutIn,
+  DeskHoldCodeOut,
+  DeskHoldIn,
+  DeskHoldOut,
   DeskResultOut,
   DeskScanIn,
   GetCirculationStatisticsParams,
   HTTPValidationError,
+  HeldScanIn,
   ListLoanRequestsParams,
   ListLoansParams,
   ListOverdueParams,
@@ -2893,6 +2897,238 @@ export const useDeskCheckout = <
 > => {
   return useMutation(getDeskCheckoutMutationOptions(options), queryClient);
 };
+export const getHeldScanUrl = () => {
+  return `/api/loans/desk/held`;
+};
+
+/**
+ * A scan on a phone or station holding a patron by a spent desk hold code (Q137).
+ *
+ * **What the record's desk does** (`record_scan`): a copy out to the patron
+ * is returned, one on the shelf lent to them, with each of its refusals,
+ * read through this device's Shelf, so a station meets a station's, and a
+ * member's phone answers a return's fee once as the record does (Q348).
+ * Two differences, both for a screen that may face the queue: a card
+ * answers `switch` with no `patron_id`, so the device lets go and holds
+ * that card as the desk does; and a station sends no `fee`, since the
+ * counter's own desk shows no money. An admin's lend past another reader's
+ * pickup is refused at a station, as passing a limit is. A hold that is
+ * over, or never was, is a 409 coded `hold_ended`. **Every other scan keeps
+ * the hold ten more minutes** (Q347), a refused one too, so the extension
+ * is committed before the scan is read.
+ * @summary Held Scan
+ */
+export const heldScan = async (
+  heldScanIn: HeldScanIn,
+  options?: Parameters<typeof customFetch>[1],
+): Promise<RecordScanOut> => {
+  return customFetch<RecordScanOut>(getHeldScanUrl(), {
+    ...options,
+    method: "POST",
+    headers: getHeaders(
+      { "Content-Type": "application/json" },
+      options?.headers,
+    ),
+    body: JSON.stringify(heldScanIn),
+  });
+};
+
+export const getHeldScanMutationKey = () => ["heldScan"] as const;
+
+export const getHeldScanMutationOptions = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof heldScan>>,
+    TError,
+    HeldScanMutationVariables,
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof heldScan>>,
+  TError,
+  HeldScanMutationVariables,
+  TContext
+> => {
+  const mutationKey = getHeldScanMutationKey();
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof heldScan>>,
+    HeldScanMutationVariables
+  > = (props) => {
+    const { data } = props ?? {};
+
+    return heldScan(data, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type HeldScanMutationResult = NonNullable<
+  Awaited<ReturnType<typeof heldScan>>
+>;
+export type HeldScanMutationBody = HeldScanIn;
+export type HeldScanMutationError = Refusal | HTTPValidationError;
+export type HeldScanMutationVariables = { data: HeldScanIn };
+
+/**
+ * A scan on a phone or station holding a patron by a spent desk hold code (Q137).
+ *
+ * **What the record's desk does** (`record_scan`): a copy out to the patron
+ * is returned, one on the shelf lent to them, with each of its refusals,
+ * read through this device's Shelf, so a station meets a station's, and a
+ * member's phone answers a return's fee once as the record does (Q348).
+ * Two differences, both for a screen that may face the queue: a card
+ * answers `switch` with no `patron_id`, so the device lets go and holds
+ * that card as the desk does; and a station sends no `fee`, since the
+ * counter's own desk shows no money. An admin's lend past another reader's
+ * pickup is refused at a station, as passing a limit is. A hold that is
+ * over, or never was, is a 409 coded `hold_ended`. **Every other scan keeps
+ * the hold ten more minutes** (Q347), a refused one too, so the extension
+ * is committed before the scan is read.
+ * @summary Held Scan
+ */
+export const useHeldScan = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(
+  options?: {
+    mutation?: UseMutationOptions<
+      Awaited<ReturnType<typeof heldScan>>,
+      TError,
+      HeldScanMutationVariables,
+      TContext
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseMutationResult<
+  Awaited<ReturnType<typeof heldScan>>,
+  TError,
+  HeldScanMutationVariables,
+  TContext
+> => {
+  return useMutation(getHeldScanMutationOptions(options), queryClient);
+};
+export const getSpendHoldCodeUrl = () => {
+  return `/api/loans/desk/hold`;
+};
+
+/**
+ * Spend a desk hold code read off a patron's record: this device now holds that patron (Q137).
+ *
+ * **Once**: the first device to send the code gets the hold secret, and the
+ * code is spent. The hold ends at `expires_at`, ten minutes from now, unless
+ * a scan under it starts the ten minutes again (Q347). A code never made,
+ * spent already or past its ten minutes is the same 404, so a refusal tells
+ * a guesser nothing. The answer names nobody, since a station's screen faces
+ * the queue.
+ * @summary Spend Hold Code
+ */
+export const spendHoldCode = async (
+  deskHoldIn: DeskHoldIn,
+  options?: Parameters<typeof customFetch>[1],
+): Promise<DeskHoldOut> => {
+  return customFetch<DeskHoldOut>(getSpendHoldCodeUrl(), {
+    ...options,
+    method: "POST",
+    headers: getHeaders(
+      { "Content-Type": "application/json" },
+      options?.headers,
+    ),
+    body: JSON.stringify(deskHoldIn),
+  });
+};
+
+export const getSpendHoldCodeMutationKey = () => ["spendHoldCode"] as const;
+
+export const getSpendHoldCodeMutationOptions = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof spendHoldCode>>,
+    TError,
+    SpendHoldCodeMutationVariables,
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof spendHoldCode>>,
+  TError,
+  SpendHoldCodeMutationVariables,
+  TContext
+> => {
+  const mutationKey = getSpendHoldCodeMutationKey();
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof spendHoldCode>>,
+    SpendHoldCodeMutationVariables
+  > = (props) => {
+    const { data } = props ?? {};
+
+    return spendHoldCode(data, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type SpendHoldCodeMutationResult = NonNullable<
+  Awaited<ReturnType<typeof spendHoldCode>>
+>;
+export type SpendHoldCodeMutationBody = DeskHoldIn;
+export type SpendHoldCodeMutationError = Refusal | HTTPValidationError;
+export type SpendHoldCodeMutationVariables = { data: DeskHoldIn };
+
+/**
+ * Spend a desk hold code read off a patron's record: this device now holds that patron (Q137).
+ *
+ * **Once**: the first device to send the code gets the hold secret, and the
+ * code is spent. The hold ends at `expires_at`, ten minutes from now, unless
+ * a scan under it starts the ten minutes again (Q347). A code never made,
+ * spent already or past its ten minutes is the same 404, so a refusal tells
+ * a guesser nothing. The answer names nobody, since a station's screen faces
+ * the queue.
+ * @summary Spend Hold Code
+ */
+export const useSpendHoldCode = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(
+  options?: {
+    mutation?: UseMutationOptions<
+      Awaited<ReturnType<typeof spendHoldCode>>,
+      TError,
+      SpendHoldCodeMutationVariables,
+      TContext
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseMutationResult<
+  Awaited<ReturnType<typeof spendHoldCode>>,
+  TError,
+  SpendHoldCodeMutationVariables,
+  TContext
+> => {
+  return useMutation(getSpendHoldCodeMutationOptions(options), queryClient);
+};
 export const getDeskLostUrl = () => {
   return `/api/loans/desk/lost`;
 };
@@ -3018,7 +3254,7 @@ export const getRecordScanUrl = (patronId: number) => {
  *
  * | Scanned | Answer |
  * |---|---|
- * | another card | `switch`, its holder's id; nothing done |
+ * | another card, or a live pickup's slip | `switch`, its patron's id; nothing done |
  * | a copy out to this patron | `returned` (or `held`), with the fee it charged |
  * | a copy on the shelf, or put aside for this patron | `lent`, the pickup collected |
  * | a copy out to anybody else | 409 `lent_to_another`, nothing credited to the wrong person (Q135) |
@@ -3106,7 +3342,7 @@ export type RecordScanMutationVariables = {
  *
  * | Scanned | Answer |
  * |---|---|
- * | another card | `switch`, its holder's id; nothing done |
+ * | another card, or a live pickup's slip | `switch`, its patron's id; nothing done |
  * | a copy out to this patron | `returned` (or `held`), with the fee it charged |
  * | a copy on the shelf, or put aside for this patron | `lent`, the pickup collected |
  * | a copy out to anybody else | 409 `lent_to_another`, nothing credited to the wrong person (Q135) |
@@ -3144,6 +3380,111 @@ export const useRecordScan = <
   TContext
 > => {
   return useMutation(getRecordScanMutationOptions(options), queryClient);
+};
+export const getMintHoldCodeUrl = (patronId: number) => {
+  return `/api/loans/desk/patrons/${patronId}/hold`;
+};
+
+/**
+ * A desk hold code for this patron (ticket 825 phase 9, Q137), for their record to show as a QR code.
+ *
+ * **Whoever may use the record's desk** (`_desk_lender`), in their own
+ * session: no station mark, since the record is not a station's. The first
+ * phone or station to send the code (`POST /desk/hold`) before
+ * `expires_at`, ten minutes from now, holds the patron. A newer code for this
+ * patron cancels this one if it is still unspent. The code is in this answer
+ * and nowhere else: the server keeps its digest.
+ * @summary Mint Hold Code
+ */
+export const mintHoldCode = async (
+  patronId: number,
+  options?: Parameters<typeof customFetch>[1],
+): Promise<DeskHoldCodeOut> => {
+  return customFetch<DeskHoldCodeOut>(getMintHoldCodeUrl(patronId), {
+    ...options,
+    method: "POST",
+  });
+};
+
+export const getMintHoldCodeMutationKey = () => ["mintHoldCode"] as const;
+
+export const getMintHoldCodeMutationOptions = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof mintHoldCode>>,
+    TError,
+    MintHoldCodeMutationVariables,
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof mintHoldCode>>,
+  TError,
+  MintHoldCodeMutationVariables,
+  TContext
+> => {
+  const mutationKey = getMintHoldCodeMutationKey();
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof mintHoldCode>>,
+    MintHoldCodeMutationVariables
+  > = (props) => {
+    const { patronId } = props ?? {};
+
+    return mintHoldCode(patronId, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type MintHoldCodeMutationResult = NonNullable<
+  Awaited<ReturnType<typeof mintHoldCode>>
+>;
+
+export type MintHoldCodeMutationError = Refusal | HTTPValidationError;
+export type MintHoldCodeMutationVariables = { patronId: number };
+
+/**
+ * A desk hold code for this patron (ticket 825 phase 9, Q137), for their record to show as a QR code.
+ *
+ * **Whoever may use the record's desk** (`_desk_lender`), in their own
+ * session: no station mark, since the record is not a station's. The first
+ * phone or station to send the code (`POST /desk/hold`) before
+ * `expires_at`, ten minutes from now, holds the patron. A newer code for this
+ * patron cancels this one if it is still unspent. The code is in this answer
+ * and nowhere else: the server keeps its digest.
+ * @summary Mint Hold Code
+ */
+export const useMintHoldCode = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(
+  options?: {
+    mutation?: UseMutationOptions<
+      Awaited<ReturnType<typeof mintHoldCode>>,
+      TError,
+      MintHoldCodeMutationVariables,
+      TContext
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseMutationResult<
+  Awaited<ReturnType<typeof mintHoldCode>>,
+  TError,
+  MintHoldCodeMutationVariables,
+  TContext
+> => {
+  return useMutation(getMintHoldCodeMutationOptions(options), queryClient);
 };
 export const getDeskRenewUrl = () => {
   return `/api/loans/desk/renew`;
@@ -3276,7 +3617,7 @@ export const getDeskReturnUrl = () => {
 };
 
 /**
- * Close the open loan on the scanned copy: a return is one gesture.
+ * Take the scanned copy in: close its open loan, find it, or record a use.
  *
  * A shelf action, as `return_loan` is, so any member may do it, and it
  * needs no patron: a library returns books before it registers anybody. A
@@ -3296,6 +3637,15 @@ export const getDeskReturnUrl = () => {
  * first in its title's queue (`lending.capture`) and answered `held`, naming
  * them by the slip's form, so the desk taps Ready with the book in hand
  * (owner, Q200).
+ *
+ * **A copy on the shelf scanned is a use recorded** (ticket 860, Koha's
+ * RecordLocalUseOnReturn): counted as `desk_use` counts it and answered
+ * `used`, or `held` where its title's queue takes it (`lending.capture`).
+ * A scan naming several on the shelf asks which. **Still the 409
+ * `not_out`**: a copy a pickup holds, one back within `_RESCAN_WINDOW`
+ * (the same return scanned again), and a digital copy, since a file is
+ * never read at a table. A station reaches only a copy it sees here,
+ * since `_returnable` reads past it only for one that is out.
  * @summary Desk Return
  */
 export const deskReturn = async (
@@ -3361,7 +3711,7 @@ export type DeskReturnMutationError = Refusal | HTTPValidationError;
 export type DeskReturnMutationVariables = { data: DeskScanIn };
 
 /**
- * Close the open loan on the scanned copy: a return is one gesture.
+ * Take the scanned copy in: close its open loan, find it, or record a use.
  *
  * A shelf action, as `return_loan` is, so any member may do it, and it
  * needs no patron: a library returns books before it registers anybody. A
@@ -3381,6 +3731,15 @@ export type DeskReturnMutationVariables = { data: DeskScanIn };
  * first in its title's queue (`lending.capture`) and answered `held`, naming
  * them by the slip's form, so the desk taps Ready with the book in hand
  * (owner, Q200).
+ *
+ * **A copy on the shelf scanned is a use recorded** (ticket 860, Koha's
+ * RecordLocalUseOnReturn): counted as `desk_use` counts it and answered
+ * `used`, or `held` where its title's queue takes it (`lending.capture`).
+ * A scan naming several on the shelf asks which. **Still the 409
+ * `not_out`**: a copy a pickup holds, one back within `_RESCAN_WINDOW`
+ * (the same return scanned again), and a digital copy, since a file is
+ * never read at a table. A station reaches only a copy it sees here,
+ * since `_returnable` reads past it only for one that is out.
  * @summary Desk Return
  */
 export const useDeskReturn = <
@@ -3426,6 +3785,8 @@ export const getDeskUseUrl = () => {
  * both as `_scanned` says: a return scan finds a lost one. **A digital copy
  * is the 404 an absent one is**, picked by id as a scan already answers
  * (`circulation.copies`): a file is asked for, never read at a table.
+ * A return scan of a copy that is not out records the same use (ticket 860),
+ * save the 409 exceptions `desk_return` names.
  * @summary Desk Use
  */
 export const deskUse = async (
@@ -3507,6 +3868,8 @@ export type DeskUseMutationVariables = { data: DeskScanIn };
  * both as `_scanned` says: a return scan finds a lost one. **A digital copy
  * is the 404 an absent one is**, picked by id as a scan already answers
  * (`circulation.copies`): a file is asked for, never read at a table.
+ * A return scan of a copy that is not out records the same use (ticket 860),
+ * save the 409 exceptions `desk_return` names.
  * @summary Desk Use
  */
 export const useDeskUse = <

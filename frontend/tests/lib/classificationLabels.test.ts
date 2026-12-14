@@ -5,6 +5,8 @@ import { describe, expect, it } from "vitest";
 import { HeadingKind } from "../../src/api/generated/model";
 import {
   KIND_LABEL,
+  classLine,
+  copyCallNumbers,
   headingKind,
   headingText,
   schemeLabel,
@@ -69,5 +71,42 @@ describe("what a heading's scheme is called", () => {
 
   it("shows a library's own scheme named for an object's own property by its code", () => {
     expect(schemeLabel("constructor", t)).toBe("CONSTRUCTOR");
+  });
+});
+
+describe("a held copy's call number", () => {
+  it("leads its own number with its shelf's prefix", () => {
+    expect(copyCallNumbers([{ prefix: "REF", number: "920 SMI" }])).toEqual([
+      "REF 920 SMI",
+    ]);
+  });
+
+  it("leads the title's class numbers where the copy has no own number", () => {
+    expect(
+      copyCallNumbers([{ prefix: "REF", number: null }], "DDC 920"),
+    ).toEqual(["REF DDC 920"]);
+  });
+
+  it("is the own number alone on a shelf with no prefix", () => {
+    expect(
+      copyCallNumbers([{ prefix: null, number: "920 SMI" }], "DDC 920"),
+    ).toEqual(["920 SMI"]);
+  });
+});
+
+describe("a title's class line", () => {
+  it("names each shelf scheme's number and leaves out a subject heading", () => {
+    expect(
+      classLine(
+        [
+          { scheme: "ddc", number: "920" },
+          { scheme: "gnd", number: "4203576-4" },
+          { scheme: "lcc", number: "CT104" },
+        ],
+        t,
+      ),
+    ).toBe(
+      "translated classification.scheme.ddc 920 · translated classification.scheme.lcc CT104",
+    );
   });
 });

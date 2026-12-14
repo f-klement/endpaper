@@ -15,12 +15,13 @@ import pytest
 import respx
 from fastapi import HTTPException
 from sqlalchemy import event, select, update
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import Session
 
 import accession
 import circulation
 import database
+import desk_holds
 import fees
 import lending
 import notifications
@@ -40,6 +41,8 @@ from enums import (
 from models import (
     Book,
     CatalogueTarget,
+    Collection,
+    DeskHoldCode,
     Fee,
     Hold,
     Loan,
@@ -49,7 +52,10 @@ from models import (
     PatronCategory,
     PatronSignInFailure,
     Pickup,
+    Printer,
     PrintJob,
+    PrintRoleLayout,
+    RoleHolder,
     SearchTerm,
     Station,
     TallyMonth,
@@ -57,8 +63,10 @@ from models import (
 )
 from routers import books as books_module
 from routers import loans as loans_module
+from routers import printing as print_doors
 from schemas import LoanCreate
 from schemas.fees import FeeTermsIn
+from schemas.printing import PrintTiming
 from tests.conftest import _make_account
 from tests.helpers import a_minute_ago, a_pickup, items, rendered_records, selects_for
 
@@ -1709,6 +1717,9 @@ class TestOneClockPerRequest:
         "desk_lost": 1,
         "desk_use": 1,
         "record_scan": 1,
+        "mint_hold_code": 1,
+        "spend_hold_code": 1,
+        "held_scan": 1,
         "get_circulation": 1,
         "put_loan_rule": 1,
         "put_retention": 1,
@@ -1796,6 +1807,21 @@ class TestOneClockPerRequest:
             lambda ctx: ctx.client.post(
                 f"/api/loans/desk/patrons/{ctx.patron_id}",
                 json={"book_id": ctx.free_book_id},
+                headers=ctx.headers,
+            )
+        ],
+        "mint_hold_code": [
+            lambda ctx: ctx.client.post(f"/api/loans/desk/patrons/{ctx.patron_id}/hold", headers=ctx.headers)
+        ],
+        "spend_hold_code": [
+            lambda ctx: ctx.client.post(
+                "/api/loans/desk/hold", json={"code": _a_hold_code(ctx)}, headers=ctx.headers
+            )
+        ],
+        "held_scan": [
+            lambda ctx: ctx.client.post(
+                "/api/loans/desk/held",
+                json={"hold": _a_hold(ctx), "book_id": ctx.free_book_id},
                 headers=ctx.headers,
             )
         ],
@@ -1927,6 +1953,21 @@ def _claim_request(ctx, method: str):
         row.claimed_by_user_id = row.loaned_by_user_id
     ctx.db.commit()
     return ctx.client.request(method.upper(), f"/api/loans/{ctx.loan_id}/claim", headers=ctx.headers)
+
+
+def _a_hold_code(ctx) -> str:
+    """A desk hold code for the context's patron, made without a request, so no request reads the clock."""
+    code, _ = desk_holds.mint(ctx.db, ctx.patron_id, datetime.now(UTC).replace(tzinfo=None))
+    ctx.db.commit()
+    return code
+
+
+def _a_hold(ctx) -> str:
+    """A hold on the context's patron, spent without a request, for `_a_hold_code`'s reason."""
+    spent = desk_holds.spend(ctx.db, _a_hold_code(ctx), datetime.now(UTC).replace(tzinfo=None))
+    ctx.db.commit()
+    assert spent is not None
+    return spent[0]
 
 
 def _closed_days_request(ctx):
@@ -2214,6 +2255,13 @@ def _labelled(db, book_id: int) -> str:
     return code
 
 
+def _reshelving_for(db) -> None:
+    """A library reading a copy as being reshelved for an hour after its return."""
+    library_mode(db)
+    settings_store.set_value(db, SettingKey.RESHELVING_HOURS, "1")
+    db.commit()
+
+
 def _a_copy_of(isbn: str, book_id: int, db) -> int:
     """Give the Book this ISBN, which another Book's instance may hold too."""
     copy = db.get(Book, book_id)
@@ -2230,6 +2278,27 @@ class TestTheDeskReturns:
         assert res.status_code == 200, res.text
         assert res.json()["outcome"] == "done"
         assert res.json()["copies"][0]["is_out"] is False
+        assert _uses(db) == 0
+
+    def test_a_copy_returned_where_the_library_sets_a_reshelving_time_is_answered_being_reshelved(
+        self, client, admin, book, db
+    ):
+        _reshelving_for(db)
+        _lend_to_a_name(client, admin, book["id"])
+        res = client.post(f"{DESK}/return", json={"book_id": book["id"]}, headers=admin["headers"])
+        copy = res.json()["copies"][0]
+        assert (copy["is_out"], copy["is_reshelving"]) == (False, True)
+
+    def test_a_copy_withdrawn_since_its_return_is_not_being_reshelved(self, client, admin, book, db):
+        """A copy taken out of stock is on no cart, whatever its last loan."""
+        _reshelving_for(db)
+        _lend_to_a_name(client, admin, book["id"])
+        client.post(f"{DESK}/return", json={"book_id": book["id"]}, headers=admin["headers"])
+        code = _labelled(db, book["id"])
+        db.get(Book, book["id"]).ownership = OwnershipStatus.WITHDRAWN
+        db.commit()
+        res = client.get("/api/books/scanned", params={"code": code}, headers=admin["headers"])
+        assert [(c["book_id"], c["is_reshelving"]) for c in res.json()] == [(book["id"], False)]
 
     def test_a_scan_of_an_isbn_naming_one_copy_closes_its_loan(self, client, admin, make_book):
         book = make_book(admin["headers"], isbn=SCANNED_ISBN)
@@ -2267,10 +2336,81 @@ class TestTheDeskReturns:
         assert "Zebedee" not in res.text
         assert "loaned_to" not in res.text
 
-    def test_a_copy_that_is_not_out_is_a_409(self, client, admin, book):
+    def test_a_copy_on_the_shelf_is_counted_as_a_use_and_answered_used(self, client, admin, book, db):
         res = client.post(f"{DESK}/return", json={"book_id": book["id"]}, headers=admin["headers"])
-        assert res.status_code == 409
-        assert res.json()["detail"]["code"] == loans_module.NOT_OUT
+        assert res.status_code == 200, res.text
+        answer = res.json()
+        assert (answer["outcome"], [copy["book_id"] for copy in answer["copies"]]) == ("used", [book["id"]])
+        assert (_uses(db), db.query(Loan).count()) == (1, 0)
+
+    def test_a_scan_naming_two_copies_on_the_shelf_records_no_use_and_asks_which(
+        self, client, admin, make_book, db
+    ):
+        for _ in range(2):
+            _a_copy_of(SCANNED_ISBN, make_book(admin["headers"])["id"], db)
+        res = client.post(f"{DESK}/return", json={"scanned": SCANNED_ISBN}, headers=admin["headers"])
+        assert (res.json()["outcome"], len(res.json()["copies"])) == ("choose", 2)
+        assert _uses(db) == 0
+
+    def test_a_station_records_a_use_of_a_public_copy_on_the_shelf(self, client, admin, book, db):
+        library_mode(db)
+        res = client.post(f"{DESK}/return", json={"book_id": book["id"]}, headers=_station_for(client, admin))
+        assert res.json()["outcome"] == "used", res.text
+        assert _uses(db) == 1
+
+    def test_a_digital_copy_that_is_not_out_is_still_409_not_out(self, client, admin, make_book, db):
+        ebook = make_book(admin["headers"], format="ebook")
+        res = client.post(f"{DESK}/return", json={"book_id": ebook["id"]}, headers=admin["headers"])
+        assert (res.status_code, res.json()["detail"]["code"]) == (409, loans_module.NOT_OUT)
+        assert _uses(db) == 0
+
+    def test_a_return_scanned_again_is_409_not_out_and_counts_no_use(self, client, admin, book, db):
+        _lend_to_a_name(client, admin, book["id"])
+        first = client.post(f"{DESK}/return", json={"book_id": book["id"]}, headers=admin["headers"])
+        assert first.json()["outcome"] == "done"
+        res = client.post(f"{DESK}/return", json={"book_id": book["id"]}, headers=admin["headers"])
+        assert (res.status_code, res.json()["detail"]["code"]) == (409, loans_module.NOT_OUT)
+        assert _uses(db) == 0
+
+    def test_a_copy_back_longer_ago_than_the_rescan_window_is_counted_as_a_use(
+        self, client, admin, book, db, monkeypatch
+    ):
+        _lend_to_a_name(client, admin, book["id"])
+        client.post(f"{DESK}/return", json={"book_id": book["id"]}, headers=admin["headers"])
+        later = loans_module._now() + loans_module._RESCAN_WINDOW + timedelta(minutes=1)
+        monkeypatch.setattr(loans_module, "_now", lambda: later)
+        res = client.post(f"{DESK}/return", json={"book_id": book["id"]}, headers=admin["headers"])
+        assert res.json()["outcome"] == "used", res.text
+        assert _uses(db) == 1
+
+    def test_a_copy_back_just_inside_the_rescan_window_is_still_409_not_out(
+        self, client, admin, book, db, monkeypatch
+    ):
+        _lend_to_a_name(client, admin, book["id"])
+        client.post(f"{DESK}/return", json={"book_id": book["id"]}, headers=admin["headers"])
+        later = loans_module._now() + loans_module._RESCAN_WINDOW - timedelta(minutes=1)
+        monkeypatch.setattr(loans_module, "_now", lambda: later)
+        res = client.post(f"{DESK}/return", json={"book_id": book["id"]}, headers=admin["headers"])
+        assert (res.status_code, res.json()["detail"]["code"]) == (409, loans_module.NOT_OUT)
+        assert _uses(db) == 0
+
+    def test_a_copy_returned_on_the_loans_page_and_scanned_at_the_desk_is_409_not_out(
+        self, client, admin, book, db
+    ):
+        loan = client.post(
+            "/api/loans", json={"book_id": book["id"], "loaned_to_name": "Kim"}, headers=admin["headers"]
+        ).json()
+        client.put(f"/api/loans/{loan['id']}/return", headers=admin["headers"])
+        res = client.post(f"{DESK}/return", json={"book_id": book["id"]}, headers=admin["headers"])
+        assert (res.status_code, res.json()["detail"]["code"]) == (409, loans_module.NOT_OUT)
+        assert _uses(db) == 0
+
+    def test_a_copy_put_aside_for_a_patron_is_409_not_out_and_stays_put_aside(self, client, admin, book, db):
+        pickup = a_pickup(db, book["id"], PickupState.READY)
+        res = client.post(f"{DESK}/return", json={"book_id": book["id"]}, headers=admin["headers"])
+        assert (res.status_code, res.json()["detail"]["code"]) == (409, loans_module.NOT_OUT)
+        db.expire_all()
+        assert (_uses(db), db.get(Pickup, pickup.id).state) == (0, PickupState.READY)
 
     def test_an_unreadable_code_is_a_400(self, client, admin):
         res = client.post(f"{DESK}/return", json={"scanned": "not a code"}, headers=admin["headers"])
@@ -2283,6 +2423,22 @@ class TestTheDeskReturns:
 
 
 class TestTheDeskChecksOut:
+    def test_a_copy_being_reshelved_lends(self, client, admin, book, db):
+        """A label, never a lock: Koha's cart and Evergreen's Reshelving lend from the cart."""
+        _reshelving_for(db)
+        _lend_to_a_name(client, admin, book["id"])
+        back = client.post(f"{DESK}/return", json={"book_id": book["id"]}, headers=admin["headers"])
+        assert back.json()["copies"][0]["is_reshelving"] is True
+        patron = _a_patron(client, admin)
+        res = client.post(
+            f"{DESK}/checkout",
+            json={"book_id": book["id"], "card_number": patron["card_number"]},
+            headers=admin["headers"],
+        )
+        assert res.status_code == 200, res.text
+        lent = db.query(Loan).filter(Loan.book_id == book["id"], Loan.returned_at.is_(None)).one()
+        assert lent.loaned_to_patron_id == patron["id"]
+
     def test_a_checkout_lends_to_the_card_holder_due_by_the_rule(self, client, admin, book, db):
         patron = _a_patron(client, admin)
         res = client.post(
@@ -2645,6 +2801,98 @@ class TestTheRetentionRoute:
 
         db.expire_all()
         assert (db.query(PrintJob).count() == 1) is kept
+
+    @staticmethod
+    def _spine_labels_on_a_stock(db, admin, *, holder: bool = False) -> None:
+        """Spine labels laid out on a stock of several to a sheet, and an offline holder where `holder`."""
+        db.add(PrintRoleLayout(role=PrintRole.SPINE_LABEL.value, stock="Avery L7651"))
+        if holder:
+            station = Station(
+                user_id=admin["user"]["id"],
+                label="Desk",
+                epoch="e",
+                enrolled_at=datetime(2026, 11, 1),
+                expires_at=datetime(2027, 2, 1),
+            )
+            db.add(station)
+            db.flush()
+            printer = Printer(station_id=station.id, name="Labels", stock="Avery L7651")
+            db.add(printer)
+            db.flush()
+            db.add(RoleHolder(role=PrintRole.SPINE_LABEL.value, printer_id=printer.id))
+        db.commit()
+
+    def test_the_prune_route_releases_a_print_batch_that_fell_due_for_a_cron_deployment(
+        self, client, admin, book, db, monkeypatch
+    ):
+        """With the ticker off, a job held for its batch would otherwise never reach a printer."""
+        now = datetime(2026, 12, 1, 12)
+        monkeypatch.setattr(loans_module, "_now", lambda: now)
+        self._spine_labels_on_a_stock(db, admin)
+        staff = db.get_one(User, admin["user"]["id"])
+        printing.set_timing(db, PrintRole.SPINE_LABEL, PrintTiming(batched=True), staff)
+        job = printing.enqueue(db, PrintRole.SPINE_LABEL, now - timedelta(minutes=15), book_ids=[book["id"]])
+        db.commit()
+
+        client.post("/api/loans/circulation/prune", headers=admin["headers"])
+
+        db.expire_all()
+        assert db.get_one(PrintJob, job.id).state == "due"
+
+    def test_the_prune_route_tells_the_staff_channels_of_a_print_outage_for_a_cron_deployment(
+        self, client, admin, book, db, monkeypatch
+    ):
+        told: list[dict] = []
+
+        async def tell_staff(_db, _subject, _text, *, event, data) -> bool:
+            told.append(dict(data))
+            return True
+
+        monkeypatch.setattr(notifications, "tell_staff", tell_staff)
+        start = datetime(2026, 12, 1, 12)
+        self._spine_labels_on_a_stock(db, admin, holder=True)
+        printing.enqueue(db, PrintRole.SPINE_LABEL, start, book_ids=[book["id"]])
+        db.commit()
+
+        for minutes in (0, 15):
+            monkeypatch.setattr(loans_module, "_now", lambda at=start + timedelta(minutes=minutes): at)
+            client.post("/api/loans/circulation/prune", headers=admin["headers"])
+
+        assert told == [{"waiting": 1}]
+
+    def test_a_print_pass_the_ticker_raced_does_not_fail_the_prune(self, client, admin, monkeypatch):
+        """SQLite answers the later of the two writers SQLITE_BUSY_SNAPSHOT, which
+        the busy timeout does not retry; the prune has committed its own work by then."""
+
+        def raced(_db, _at) -> None:
+            raise OperationalError("UPDATE print_jobs", {}, Exception("database is locked"))
+
+        monkeypatch.setattr(print_doors, "release_due", raced)
+        response = client.post("/api/loans/circulation/prune", headers=admin["headers"])
+
+        assert response.status_code == 200
+
+    def test_the_prune_route_moves_a_copy_off_its_new_shelf_for_a_cron_deployment(
+        self, client, admin, book, db, monkeypatch
+    ):
+        """A New shelf empties itself with the ticker off too."""
+        now = datetime(2026, 12, 1, 12)
+        monkeypatch.setattr(loans_module, "_now", lambda: now)
+        fiction = Collection(name="Fiction")
+        db.add(fiction)
+        db.flush()
+        new = Collection(name="New", moves_after_days=30, moves_to_collection_id=fiction.id)
+        db.add(new)
+        db.flush()
+        row = db.get_one(Book, book["id"])
+        row.collection_id = new.id
+        row.added_at = now - timedelta(days=30)
+        db.commit()
+
+        client.post("/api/loans/circulation/prune", headers=admin["headers"])
+
+        db.expire_all()
+        assert db.get_one(Book, book["id"]).collection_id == fiction.id
 
 
 class TestTheStatisticsRoute:
@@ -5360,6 +5608,19 @@ class TestCaptureAtTheDoors:
         assert client.post(f"/api/loans/{loan.id}/lost", headers=admin["headers"]).status_code == 200
         res = client.post(f"{DESK}/return", json={"book_id": book["id"]}, headers=member["headers"])
         assert (res.json()["outcome"], res.json()["held"]["surname"]) == ("held", "Lee")
+        assert _uses(db) == 0
+
+    def test_a_return_scan_of_a_copy_on_the_shelf_a_patron_waits_for_holds_it_and_counts_the_use(
+        self, client, db, admin, member, book, queued
+    ):
+        # Catalogued after the holds were placed, so it sits on the shelf while they wait.
+        twin = Book(instance_id=db.get(Book, book["id"]).instance_id, added_by_user_id=admin["user"]["id"])
+        db.add(twin)
+        db.commit()
+        res = client.post(f"{DESK}/return", json={"book_id": twin.id}, headers=member["headers"])
+        assert (res.json()["outcome"], res.json()["held"]["surname"]) == ("held", "Lee"), res.text
+        assert [(row.book_id, row.loaned_to_patron_id) for row in db.query(Pickup)] == [(twin.id, queued[0])]
+        assert _uses(db) == 1
 
     def test_a_desk_renewal_is_409_wanted_while_a_patron_waits(self, client, admin, book, queued):
         res = client.post(f"{DESK}/renew", json={"book_id": book["id"]}, headers=admin["headers"])
@@ -5943,40 +6204,34 @@ class TestAUseRecordedAtTheDesk:
     """`POST /api/loans/desk/use` (analytics A16, INH2): a copy read in the
     building and put back by the desk is counted as a use, with no loan."""
 
-    @staticmethod
-    def _uses(db) -> int:
-        db.expire_all()
-        rows = db.query(TallyMonth).filter(TallyMonth.measure == tallies.Measure.USED_HERE.value)
-        return sum(row.value for row in rows)
-
     def test_a_copy_on_the_shelf_is_counted_and_answered_used(self, client, admin, book, db):
         res = client.post(f"{DESK}/use", json={"book_id": book["id"]}, headers=admin["headers"])
         assert res.status_code == 200, res.text
         answer = res.json()
         assert (answer["outcome"], [copy["book_id"] for copy in answer["copies"]]) == ("used", [book["id"]])
-        assert (self._uses(db), db.query(Loan).count()) == (1, 0)
+        assert (_uses(db), db.query(Loan).count()) == (1, 0)
 
     def test_any_member_records_a_use(self, client, member, book, db):
         res = client.post(f"{DESK}/use", json={"book_id": book["id"]}, headers=member["headers"])
         assert res.status_code == 200, res.text
-        assert self._uses(db) == 1
+        assert _uses(db) == 1
 
     def test_a_copy_out_on_loan_is_409_already_out_and_counts_nothing(self, client, admin, loan, book, db):
         res = client.post(f"{DESK}/use", json={"book_id": book["id"]}, headers=admin["headers"])
         assert (res.status_code, res.json()["detail"]["code"]) == (409, loans_module.ALREADY_OUT)
-        assert self._uses(db) == 0
+        assert _uses(db) == 0
 
     def test_a_private_copy_is_answered_and_counts_nowhere(self, client, member, make_book, db):
         private = make_book(member["headers"], title="A diary", is_private=True)
         res = client.post(f"{DESK}/use", json={"book_id": private["id"]}, headers=member["headers"])
         assert res.json()["outcome"] == "used"
-        assert self._uses(db) == 0
+        assert _uses(db) == 0
 
     def test_a_station_records_a_use(self, client, admin, book, db):
         library_mode(db)
         res = client.post(f"{DESK}/use", json={"book_id": book["id"]}, headers=_station_for(client, admin))
         assert res.status_code == 200, res.text
-        assert self._uses(db) == 1
+        assert _uses(db) == 1
 
     def test_a_scan_naming_two_copies_on_the_shelf_records_none_and_asks_which(
         self, client, admin, make_book, db
@@ -5985,14 +6240,14 @@ class TestAUseRecordedAtTheDesk:
             _a_copy_of(SCANNED_ISBN, make_book(admin["headers"])["id"], db)
         res = client.post(f"{DESK}/use", json={"scanned": SCANNED_ISBN}, headers=admin["headers"])
         assert (res.json()["outcome"], len(res.json()["copies"])) == ("choose", 2)
-        assert self._uses(db) == 0
+        assert _uses(db) == 0
 
     def test_a_lost_copy_is_not_on_the_desks_shelf(self, client, admin, book, db):
         db.query(Book).filter(Book.id == book["id"]).update({Book.ownership: OwnershipStatus.LOST})
         db.commit()
         res = client.post(f"{DESK}/use", json={"book_id": book["id"]}, headers=admin["headers"])
         assert res.status_code == 404, res.text
-        assert self._uses(db) == 0
+        assert _uses(db) == 0
 
     def test_a_scan_naming_one_copy_out_and_one_on_the_shelf_counts_the_one_on_the_shelf(
         self, client, admin, make_book, db
@@ -6002,13 +6257,20 @@ class TestAUseRecordedAtTheDesk:
         res = client.post(f"{DESK}/use", json={"scanned": SCANNED_ISBN}, headers=admin["headers"])
         answer = res.json()
         assert (answer["outcome"], [copy["book_id"] for copy in answer["copies"]]) == ("used", [ids[1]])
-        assert self._uses(db) == 1
+        assert _uses(db) == 1
 
     def test_a_digital_copy_picked_by_id_is_not_on_the_desks_shelf(self, client, admin, make_book, db):
         ebook = make_book(admin["headers"], format="ebook")
         res = client.post(f"{DESK}/use", json={"book_id": ebook["id"]}, headers=admin["headers"])
         assert res.status_code == 404, res.text
-        assert self._uses(db) == 0
+        assert _uses(db) == 0
+
+
+def _uses(db) -> int:
+    """The in house uses tallied (`tallies.Measure.USED_HERE`), the figure A16 reads for INH2."""
+    db.expire_all()
+    rows = db.query(TallyMonth).filter(TallyMonth.measure == tallies.Measure.USED_HERE.value)
+    return sum(row.value for row in rows)
 
 
 def _record_scan(client, headers, patron_id: int, **body):
@@ -6172,6 +6434,20 @@ class TestTheDeskOnTheRecord:
         res = _record_scan(client, member["headers"], patron["id"], scanned=f"{other['card_number']}\n")
         assert (res.json()["outcome"], res.json()["patron_id"]) == ("switch", other["id"])
 
+    def test_a_live_pickups_slip_switches_to_its_patrons_record(
+        self, client, member, admin, make_book, db, patron
+    ):
+        other = _register_patron(client, admin, card_number=accession.card_code(2))
+        pickup = a_pickup(db, make_book(admin["headers"])["id"], patron_id=other["id"])
+        res = _record_scan(client, member["headers"], patron["id"], scanned=pickup.code.lower())
+        assert (res.json()["outcome"], res.json()["patron_id"]) == ("switch", other["id"])
+
+    def test_a_closed_pickups_slip_reads_as_unknown(self, client, member, admin, make_book, db, patron):
+        other = _register_patron(client, admin, card_number=accession.card_code(2))
+        pickup = a_pickup(db, make_book(admin["headers"])["id"], PickupState.CANCELLED, patron_id=other["id"])
+        res = _record_scan(client, member["headers"], patron["id"], scanned=pickup.code)
+        assert res.status_code == 404
+
     def test_an_unknown_card_is_a_404(self, client, member, patron):
         res = _record_scan(client, member["headers"], patron["id"], scanned=accession.card_code(9))
         assert (res.status_code, res.json()["detail"]) == (404, "Patron not found")
@@ -6194,6 +6470,169 @@ class TestTheDeskOnTheRecord:
     def test_a_station_is_refused(self, client, admin, book, patron):
         res = _record_scan(client, _station_for(client, admin), patron["id"], book_id=book["id"])
         assert res.status_code == 401
+
+
+class TestThePhoneHandOff:
+    """A desk hold code from a patron's record holds that patron on the one
+    phone or station that spent it: once, for ten minutes (825 phase 9, Q137)."""
+
+    MINTED_AT = datetime(2026, 12, 11, 10, 0)
+
+    @pytest.fixture
+    def patron(self, client, admin, db) -> dict:
+        library_mode(db)
+        db.commit()
+        return _register_patron(client, admin, card_number=accession.card_code(1))
+
+    @pytest.fixture
+    def clock(self, monkeypatch) -> list[datetime]:
+        """The instant `_now` answers, moved by assigning `clock[0]`."""
+        instant = [self.MINTED_AT]
+        monkeypatch.setattr(loans_module, "_now", lambda: instant[0])
+        return instant
+
+    @staticmethod
+    def _code(client, headers, patron_id: int) -> str:
+        res = client.post(f"{DESK}/patrons/{patron_id}/hold", headers=headers)
+        assert res.status_code == 200, res.text
+        return res.json()["code"]
+
+    @staticmethod
+    def _spend(client, headers, code: str):
+        return client.post(f"{DESK}/hold", json={"code": code}, headers=headers)
+
+    @staticmethod
+    def _held_scan(client, headers, hold: str, **body):
+        return client.post(f"{DESK}/held", json={"hold": hold, **body}, headers=headers)
+
+    def test_a_phone_holding_the_patron_lends_them_a_copy_on_the_shelf(
+        self, client, member, book, db, patron, clock
+    ):
+        hold = self._spend(client, member["headers"], self._code(client, member["headers"], patron["id"]))
+        res = self._held_scan(client, member["headers"], hold.json()["hold"], book_id=book["id"])
+        assert (res.status_code, res.json()["outcome"]) == (200, "lent")
+        assert db.query(Loan).one().loaned_to_patron_id == patron["id"]
+
+    def test_a_station_holding_the_patron_takes_back_their_copy(self, client, admin, book, db, patron, clock):
+        _lend_to_patron(client, admin["headers"], book["id"], patron["id"])
+        station = _station_for(client, admin)
+        hold = self._spend(client, station, self._code(client, admin["headers"], patron["id"]))
+        res = self._held_scan(client, station, hold.json()["hold"], scanned=_labelled(db, book["id"]))
+        assert (res.status_code, res.json()["outcome"]) == (200, "returned")
+        assert db.query(Loan).one().returned_at is not None
+
+    def test_a_code_is_spent_once_so_a_second_phone_holds_nobody(self, client, member, admin, patron, clock):
+        code = self._code(client, member["headers"], patron["id"])
+        first = self._spend(client, member["headers"], code)
+        second = self._spend(client, admin["headers"], code)
+        assert (first.status_code, second.status_code) == (200, 404)
+
+    def test_a_code_spends_until_ten_minutes_and_not_at_ten(self, client, member, admin, patron, clock):
+        other = _register_patron(client, admin, card_number=accession.card_code(2))
+        late, in_time = (self._code(client, member["headers"], someone["id"]) for someone in (patron, other))
+        clock[0] = self.MINTED_AT + desk_holds.HOLD_FOR - timedelta(seconds=1)
+        spent_in_time = self._spend(client, member["headers"], in_time).status_code
+        clock[0] = self.MINTED_AT + desk_holds.HOLD_FOR
+        assert (spent_in_time, self._spend(client, member["headers"], late).status_code) == (200, 404)
+
+    def test_a_hold_with_no_scan_for_ten_minutes_ends(self, client, member, book, db, patron, clock):
+        hold = self._spend(client, member["headers"], self._code(client, member["headers"], patron["id"]))
+        clock[0] = self.MINTED_AT + desk_holds.HOLD_FOR
+        res = self._held_scan(client, member["headers"], hold.json()["hold"], book_id=book["id"])
+        assert (res.status_code, res.json()["detail"]["code"]) == (409, loans_module.HOLD_ENDED)
+        assert db.query(Loan).count() == 0
+
+    @pytest.mark.parametrize(
+        ("later", "status_code"), [(timedelta(minutes=19, seconds=-1), 200), (timedelta(minutes=19), 409)]
+    )
+    def test_a_scan_at_minute_nine_keeps_the_hold_to_minute_nineteen(
+        self, client, member, book, patron, clock, later, status_code
+    ):
+        hold = self._spend(client, member["headers"], self._code(client, member["headers"], patron["id"]))
+        clock[0] = self.MINTED_AT + timedelta(minutes=9)
+        lent = self._held_scan(client, member["headers"], hold.json()["hold"], book_id=book["id"])
+        clock[0] = self.MINTED_AT + later
+        res = self._held_scan(client, member["headers"], hold.json()["hold"], book_id=book["id"])
+        assert (lent.status_code, res.status_code) == (200, status_code)
+
+    def test_a_refused_scan_keeps_the_hold_too(self, client, member, admin, book, make_book, patron, clock):
+        other = _register_patron(client, admin, card_number=accession.card_code(2))
+        _lend_to_patron(client, admin["headers"], book["id"], other["id"])
+        free = make_book(admin["headers"])["id"]
+        hold = self._spend(client, member["headers"], self._code(client, member["headers"], patron["id"]))
+        clock[0] = self.MINTED_AT + timedelta(minutes=9)
+        refused = self._held_scan(client, member["headers"], hold.json()["hold"], book_id=book["id"])
+        clock[0] = self.MINTED_AT + timedelta(minutes=18)
+        kept = self._held_scan(client, member["headers"], hold.json()["hold"], book_id=free)
+        assert (refused.status_code, kept.status_code) == (409, 200)
+
+    def test_a_code_spent_at_minute_nine_holds_to_minute_nineteen(self, client, member, book, patron, clock):
+        code = self._code(client, member["headers"], patron["id"])
+        clock[0] = self.MINTED_AT + timedelta(minutes=9)
+        hold = self._spend(client, member["headers"], code)
+        clock[0] = self.MINTED_AT + timedelta(minutes=18)
+        res = self._held_scan(client, member["headers"], hold.json()["hold"], book_id=book["id"])
+        assert (hold.json()["expires_at"][:16], res.status_code) == ("2026-12-11T10:19", 200)
+
+    def test_the_code_itself_holds_nobody_on_a_device_that_read_it(
+        self, client, member, book, db, patron, clock
+    ):
+        code = self._code(client, member["headers"], patron["id"])
+        self._spend(client, member["headers"], code)
+        res = self._held_scan(client, member["headers"], code, book_id=book["id"])
+        body = res.json()["detail"]
+        assert (res.status_code, body["code"], db.query(Loan).count()) == (409, loans_module.HOLD_ENDED, 0)
+
+    def test_neither_secret_is_stored_as_sent(self, client, member, db, patron, clock):
+        code = self._code(client, member["headers"], patron["id"])
+        hold = self._spend(client, member["headers"], code).json()["hold"]
+        row = db.scalars(select(DeskHoldCode)).one()
+        assert {code, hold} & {row.code_hash, row.hold_hash} == set()
+
+    def test_a_card_scanned_on_a_held_phone_names_nobody(self, client, member, admin, patron, clock):
+        other = _register_patron(client, admin, card_number=accession.card_code(2))
+        hold = self._spend(client, member["headers"], self._code(client, member["headers"], patron["id"]))
+        res = self._held_scan(client, member["headers"], hold.json()["hold"], scanned=other["card_number"])
+        assert (res.json()["outcome"], res.json()["patron_id"]) == ("switch", None)
+
+    def test_a_household_mints_no_code_for_a_member(self, client, member, patron, db):
+        library_mode(db, on=False)
+        db.commit()
+        res = client.post(f"{DESK}/patrons/{patron['id']}/hold", headers=member["headers"])
+        assert res.status_code == 403
+
+    def test_a_new_code_ends_the_unspent_one_before_it(self, client, member, patron, clock):
+        first = self._code(client, member["headers"], patron["id"])
+        second = self._code(client, member["headers"], patron["id"])
+        spent = (self._spend(client, member["headers"], code).status_code for code in (first, second))
+        assert tuple(spent) == (404, 200)
+
+    def test_a_new_code_keeps_the_hold_a_spent_one_gave(self, client, member, book, patron, clock):
+        hold = self._spend(client, member["headers"], self._code(client, member["headers"], patron["id"]))
+        self._code(client, member["headers"], patron["id"])
+        res = self._held_scan(client, member["headers"], hold.json()["hold"], book_id=book["id"])
+        assert (res.status_code, res.json()["outcome"]) == (200, "lent")
+
+    def test_a_station_mints_no_code(self, client, admin, patron):
+        res = client.post(f"{DESK}/patrons/{patron['id']}/hold", headers=_station_for(client, admin))
+        assert res.status_code == 401
+
+    def test_an_admins_station_may_not_lend_a_copy_held_for_another(
+        self, client, admin, book, db, patron, clock
+    ):
+        """Passing another reader's pickup is an admin's own session's (Q106), never a station's."""
+        pickup = a_pickup(db, book["id"], PickupState.READY)
+        station = _station_for(client, admin)
+        hold = self._spend(client, station, self._code(client, admin["headers"], patron["id"]))
+        res = self._held_scan(
+            client, station, hold.json()["hold"], book_id=book["id"], acknowledge_held_for_another=True
+        )
+        db.expire_all()
+        assert (res.status_code, db.get(Pickup, pickup.id).state, db.query(Loan).count()) == (
+            403,
+            PickupState.READY,
+            0,
+        )
 
 
 class TestTheRecordsFeePopup:
@@ -6240,10 +6679,35 @@ class TestTheRecordsFeePopup:
         fee = db.query(Fee).filter(Fee.loan_id.is_not(None)).one()
         assert res.json()["fee"] == {
             "fee_id": fee.id,
+            "patron_id": patron["id"],
             "amount_minor": 250,
             "owed_minor": 350,
             "currency": "EUR",
         }
+
+    @staticmethod
+    def _held_return(client, member, device: dict[str, str], book, patron):
+        code = client.post(f"{DESK}/patrons/{patron['id']}/hold", headers=member["headers"]).json()["code"]
+        hold = client.post(f"{DESK}/hold", json={"code": code}, headers=device).json()["hold"]
+        return client.post(f"{DESK}/held", json={"hold": hold, "book_id": book["id"]}, headers=device)
+
+    def test_a_late_return_on_a_phone_holding_the_patron_answers_its_fee(
+        self, client, admin, member, book, db, patron
+    ):
+        self._late(client, admin, book, patron)
+        res = self._held_return(client, member, member["headers"], book, patron)
+        fee = db.query(Fee).filter(Fee.loan_id.is_not(None)).one()
+        answered = (res.json()["outcome"], res.json()["fee"]["fee_id"], res.json()["fee"]["patron_id"])
+        assert answered == ("returned", fee.id, patron["id"])
+
+    def test_a_late_return_on_a_station_holding_the_patron_shows_no_amount(
+        self, client, admin, member, book, db, patron
+    ):
+        """The counter's own desk shows no money (Q348): the fee is on the ledger, and the record shows it."""
+        self._late(client, admin, book, patron)
+        res = self._held_return(client, member, _station_for(client, admin), book, patron)
+        charged = db.query(Fee).filter(Fee.loan_id.is_not(None)).count()
+        assert (res.json()["outcome"], res.json()["fee"], charged) == ("returned", None, 1)
 
     def test_a_return_past_the_fee_limit_is_still_done(self, client, admin, member, book, db, patron):
         self._late(client, admin, book, patron)

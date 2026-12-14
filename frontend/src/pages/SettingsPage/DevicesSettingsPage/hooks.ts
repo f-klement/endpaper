@@ -29,6 +29,7 @@ import {
   useLetGoOfPrintRole,
   useListPrintRoles,
   useSetPrintLayout,
+  useSetPrintTiming,
 } from "../../../api/generated/endpoints/printing/printing";
 import { useListUsers } from "../../../api/generated/endpoints/users/users";
 import {
@@ -40,6 +41,7 @@ import {
   type PrintLayoutIn,
   type PrintRole,
   type PrintRoleOut,
+  type PrintTiming,
   type StationCodeOut,
   type StationOpen,
   type StationOut,
@@ -298,7 +300,7 @@ export interface UseDeviceRegisterResult {
   rename: (stationId: number, label: string) => void;
   declarePrinter: (stationId: number, printer: PrinterIn) => void;
   removePrinter: (stationId: number, printerId: number) => void;
-  /** Any of the three writes is in flight. */
+  /** Any of the four writes is in flight. */
   isWorking: boolean;
   /** The last write's failure, until another write starts or `clear`. See the module docstring. */
   error: unknown;
@@ -363,7 +365,9 @@ export interface UsePrintRolesResult {
   setLayout: (role: PrintRole, layout: PrintLayoutIn) => void;
   hold: (role: PrintRole, printerId: number) => void;
   letGo: (role: PrintRole, printerId: number) => void;
-  /** Any of the three writes is in flight. */
+  /** When the role's jobs reach a printer: at once, or in batches. */
+  setTiming: (role: PrintRole, timing: PrintTiming) => void;
+  /** Any of the four writes is in flight. */
   isWorking: boolean;
   /** The last write's failure, until another write starts: the server's refusal, said as it says it. */
   actionError: unknown;
@@ -391,11 +395,13 @@ export function usePrintRoles(enabled: boolean): UsePrintRolesResult {
   const laying = useSetPrintLayout({ mutation: refresh });
   const holding = useHoldPrintRole({ mutation: refresh });
   const lettingGo = useLetGoOfPrintRole({ mutation: refresh });
+  const timing = useSetPrintTiming({ mutation: refresh });
   // Each write starts from no failure, so an old one never sits beside a later success.
   const clear = () => {
     laying.reset();
     holding.reset();
     lettingGo.reset();
+    timing.reset();
   };
   return {
     roles: list.data ?? [],
@@ -413,7 +419,16 @@ export function usePrintRoles(enabled: boolean): UsePrintRolesResult {
       clear();
       lettingGo.mutate({ role, printerId });
     },
-    isWorking: laying.isPending || holding.isPending || lettingGo.isPending,
-    actionError: laying.error ?? holding.error ?? lettingGo.error,
+    setTiming: (role, data) => {
+      clear();
+      timing.mutate({ role, data });
+    },
+    isWorking:
+      laying.isPending ||
+      holding.isPending ||
+      lettingGo.isPending ||
+      timing.isPending,
+    actionError:
+      laying.error ?? holding.error ?? lettingGo.error ?? timing.error,
   };
 }

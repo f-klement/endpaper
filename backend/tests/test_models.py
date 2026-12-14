@@ -2804,6 +2804,18 @@ class TestASpineStampClearsWhenTheClassNumberMoves:
 
         assert self._stamps(db, stamped, sibling) == [(None, self.PRINTED), (None, None)]
 
+    def test_a_heading_added_keeps_the_spine_of_an_item_printing_its_own_call_number(self, db, stamped):
+        """Its spine prints that number in place of any heading (ticket 870)."""
+        stamped.call_number = "REF 823.92"
+        db.commit()
+        stamped.spine_label_printed_at = self.PRINTED
+        db.commit()
+
+        stamped.instance.classifications.append(Classification(scheme="lcc", number="QA76"))
+        db.commit()
+
+        assert self._stamps(db, stamped) == [(self.PRINTED, self.PRINTED)]
+
     def test_a_heading_removed_clears_the_spine(self, db, stamped):
         stamped.instance.classifications.clear()
         db.commit()
@@ -3031,6 +3043,50 @@ class TestASpineStampClearsWhenTheClassNumberMoves:
                 .where(Book.id == stamped.id)
                 .ordered_values((Book.instance_id, other.instance_id))
             )
+
+    @pytest.fixture
+    def shelves(self, db, stamped) -> tuple[Collection, Collection]:
+        """A `REF` shelf holding `stamped`, its spine stamp kept, and a shelf
+        with no prefix."""
+        shelf, plain = Collection(name="Reference", call_number_prefix="REF"), Collection(name="Fiction")
+        db.add_all([shelf, plain])
+        db.flush()
+        stamped.collection_id = shelf.id
+        db.commit()
+        stamped.spine_label_printed_at = self.PRINTED
+        db.commit()
+        return shelf, plain
+
+    def test_a_move_off_a_shelf_the_session_never_read_clears_the_spine(self, db, stamped, shelves):
+        """Its old shelf unknown, the move counts: read as unfiled, a copy moved
+        off `REF` onto a shelf with no prefix would keep a label printing `REF`."""
+        db.expire(stamped, ["collection_id"])
+        stamped.collection_id = shelves[1].id
+        db.commit()
+
+        assert self._stamps(db, stamped) == [(None, self.PRINTED)]
+
+    def test_a_bulk_refile_clears_the_spine(self, db, stamped, shelves):
+        db.execute(update(Book).where(Book.id == stamped.id).values(collection_id=shelves[1].id))
+        db.commit()
+
+        assert self._stamps(db, stamped) == [(None, self.PRINTED)]
+
+    def test_a_bulk_own_call_number_is_refused_before_it_runs(self, db, stamped):
+        """Its shelf key is `filing.own_number_key`'s, which no SQL computes."""
+        with pytest.raises(RuntimeError, match="through the ORM"):
+            db.execute(update(Book).where(Book.id == stamped.id).values(call_number="REF 1"))
+        db.rollback()
+
+        assert db.scalar(select(Book.call_number).where(Book.id == stamped.id)) is None
+
+    def test_a_bulk_prefix_is_refused_before_it_runs(self, db, shelves):
+        with pytest.raises(RuntimeError, match="through the ORM"):
+            db.execute(update(Collection).values(call_number_prefix="REF2"))
+        db.rollback()
+
+        prefixes = db.scalars(select(Collection.call_number_prefix).order_by(Collection.id)).all()
+        assert prefixes == ["REF", None]
 
 
 class TestADigitalCopysBasisCarriesItsOwnQualifier:

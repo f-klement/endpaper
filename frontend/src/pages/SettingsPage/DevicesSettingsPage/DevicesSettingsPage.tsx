@@ -4,6 +4,7 @@ import { SettingsSection } from "../../components";
 import AdminSettings from "../components/AdminSettings";
 import SettingsSubPage from "../components/SettingsSubPage";
 import { useSettings } from "../hooks";
+import AutomaticPrintSection from "./components/AutomaticPrintSection";
 import PrintRolesSection from "./components/PrintRolesSection";
 import StationsSection from "./components/StationsSection";
 import {
@@ -40,7 +41,7 @@ export default function DevicesSettingsPage({
   return (
     <SettingsSubPage icon="camera" title={t("settings.devices.title")}>
       <AdminSettings state={state}>
-        {() =>
+        {(settings) =>
           offersStations ? (
             <>
               <SettingsSection title={t("settings.stations")} icon="user">
@@ -64,6 +65,16 @@ export default function DevicesSettingsPage({
                   roles={roles}
                   stations={stations.stations}
                   stocks={register.stocks}
+                />
+              </SettingsSection>
+              <SettingsSection
+                title={t("print.automatic.title")}
+                icon="sparkle"
+              >
+                <AutomaticPrintSection
+                  settings={settings}
+                  isSaving={state.isSaving}
+                  onSave={state.save}
                 />
               </SettingsSection>
             </>

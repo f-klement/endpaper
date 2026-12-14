@@ -1,4 +1,6 @@
 /**
+ * @structural-guard
+ *
  * Tests for src/i18n/de.ts, and specifically for the one property the type
  * cannot see.
  *

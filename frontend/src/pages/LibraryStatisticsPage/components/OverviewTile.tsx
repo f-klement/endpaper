@@ -15,7 +15,7 @@ import {
 } from "../../../api/generated/model";
 import { MeterBar } from "../../../components";
 import { useTranslation, type MessageKey, type Translate } from "../../../i18n";
-import { ORIGIN_LABELS } from "../../types";
+import { ORIGIN_LABELS, PRINT_ROLE_LABELS } from "../../types";
 
 const TITLES: Record<StatisticsMetric, MessageKey> = {
   [StatisticsMetric.copies_held]: "libraryStats.metric.copiesHeld",
@@ -121,6 +121,11 @@ const TITLES: Record<StatisticsMetric, MessageKey> = {
   [StatisticsMetric.reader_app_use]: "libraryStats.metric.readerAppUse",
   [StatisticsMetric.lcp_licences]: "libraryStats.metric.lcpLicences",
   [StatisticsMetric.files_held]: "libraryStats.metric.filesHeld",
+  [StatisticsMetric.device_uptime]: "libraryStats.metric.deviceUptime",
+  [StatisticsMetric.lectern_use]: "libraryStats.metric.lecternUse",
+  [StatisticsMetric.print_volume]: "libraryStats.metric.printVolume",
+  [StatisticsMetric.printer_offline]: "libraryStats.metric.printerOffline",
+  [StatisticsMetric.visitor_devices]: "libraryStats.metric.visitorDevices",
 };
 
 /**
@@ -131,6 +136,18 @@ const PARTIAL: Partial<Record<StatisticsMetric, MessageKey>> = {
   [StatisticsMetric.missing_at_stocktake]: "libraryStats.partialStocktake",
   [StatisticsMetric.found_by_search]: "libraryStats.partialStocktake",
 };
+
+/**
+ * The note under a partial figure. **Printer downtime names the opening
+ * hours only when it is hidden**, which the server does while no hours are
+ * set; with hours set it is still short in a period older than the tallies,
+ * and naming the hours then would hide the real cause.
+ */
+function partialNote(tile: StatisticsTileOut): MessageKey {
+  if (tile.metric === StatisticsMetric.printer_offline && tile.reading.hidden)
+    return "libraryStats.partialOpeningHours";
+  return PARTIAL[tile.metric] ?? "libraryStats.partial";
+}
 
 /**
  * The parts the server sends, by key: the overdue bands
@@ -443,14 +460,29 @@ const METRIC_PARTS: Partial<
     ["revoked_by_endpaper", "libraryStats.part.lcpRevokedByEndpaper"],
     ["unknown", "libraryStats.part.lcpUnknown"],
   ]),
+  [StatisticsMetric.lectern_use]: new Map<string, MessageKey>([
+    ["searches", "libraryStats.part.lecternSearches"],
+    ["requests", "libraryStats.part.lecternRequests"],
+  ]),
+  // The roles by their key, beside `analytics.PRINT_PARTS`, which no role is called.
+  [StatisticsMetric.print_volume]: new Map<string, MessageKey>([
+    ...Object.entries(PRINT_ROLE_LABELS),
+    ["by_hand", "libraryStats.part.printedByHand"],
+    ["lapsed", "libraryStats.part.printLapsed"],
+    ["wait_minutes", "libraryStats.part.printWait"],
+  ]),
+  [StatisticsMetric.visitor_devices]: new Map<string, MessageKey>([
+    ["revoked", "libraryStats.part.revoked"],
+    ["passes_ended", "libraryStats.part.passesEnded"],
+  ]),
 };
 
 /**
  * Figures whose parts are names the library or its readers chose, a
- * category, a postcode area or a search term kept, or a catalogue's own
- * source name: a category called `unknown` or a term typed as `isbn` is that
- * name, so only `METRIC_PARTS` is read for these, never `PARTS`. A
- * catalogue's part is named by `lookupPartName`.
+ * category, a postcode area, a search term kept, a device's label or a
+ * printer's, or a catalogue's own source name: a category called `unknown`
+ * or a term typed as `isbn` is that name, so only `METRIC_PARTS` is read for
+ * these, never `PARTS`. A catalogue's part is named by `lookupPartName`.
  */
 const NAMED_PARTS: ReadonlySet<StatisticsMetric> = new Set([
   StatisticsMetric.station_transactions,
@@ -458,6 +490,8 @@ const NAMED_PARTS: ReadonlySet<StatisticsMetric> = new Set([
   StatisticsMetric.catchment,
   StatisticsMetric.empty_searches,
   StatisticsMetric.lookups,
+  StatisticsMetric.device_uptime,
+  StatisticsMetric.printer_offline,
 ]);
 
 /** A figure written for the reader: a count, or a measure in its unit. */
@@ -533,6 +567,8 @@ const UNITS: Partial<Record<StatisticsMetric, Written>> = {
   [StatisticsMetric.loans_per_open_hour]: hundredths,
   [StatisticsMetric.pickup_times]: minutes,
   [StatisticsMetric.demand_pressure]: hundredths,
+  [StatisticsMetric.device_uptime]: percent,
+  [StatisticsMetric.printer_offline]: minutes,
 };
 
 /**
@@ -559,7 +595,10 @@ const MONEY: ReadonlySet<StatisticsMetric> = new Set([
  * found again stand beside those lost. File loans stand beside those ended
  * early and those that ran out, the files fully lent beside the files with a
  * limit and their days, the downloads beside the loans and the links unused,
- * and the LCP licences issued beside those closed.
+ * and the LCP licences issued beside those closed. A Lectern's sign ins stand
+ * beside the searches and requests made there, the print jobs by role beside
+ * those sent by hand and the leases lapsed, and the Lecterns joined beside
+ * those revoked and the passes ended.
  * Their parts are written as counts, with no bar.
  */
 const ALONGSIDE: ReadonlySet<StatisticsMetric> = new Set([
@@ -581,14 +620,17 @@ const ALONGSIDE: ReadonlySet<StatisticsMetric> = new Set([
   StatisticsMetric.file_saturation,
   StatisticsMetric.file_delivery,
   StatisticsMetric.lcp_licences,
+  StatisticsMetric.lectern_use,
+  StatisticsMetric.print_volume,
+  StatisticsMetric.visitor_devices,
 ]);
 
 /**
  * Parts that measure something other than a share of the tile's figure: the
  * oldest loan kept is an age beside a count of loans, so it is written and
  * drawn with no bar against that count; a request's mean wait for a
- * decision and a pickup's on the counter are in minutes, a hold's in days, and the
- * hours open are sent in minutes. A measure is read before `ALONGSIDE`.
+ * decision, a pickup's on the counter and a print job's in the queue are in
+ * minutes, a hold's in days, and the hours open are sent in minutes. A measure is read before `ALONGSIDE`.
  */
 const MEASURES: ReadonlyMap<string, Written> = new Map([
   ["oldest_returned_days", days],
@@ -596,6 +638,7 @@ const MEASURES: ReadonlyMap<string, Written> = new Map([
   ["open_minutes", hours],
   ["collect_minutes", minutes],
   ["wait_days", days],
+  ["wait_minutes", minutes],
 ]);
 
 /**
@@ -692,7 +735,7 @@ export default function OverviewTile({
       <Headline tile={tile} written={written} signed={inMoney} />
       {partial && (
         <p className="text-xs text-bloom-700 dark:text-bloom-300">
-          {t(PARTIAL[tile.metric] ?? "libraryStats.partial")}
+          {t(partialNote(tile))}
         </p>
       )}
       <Parts
@@ -761,7 +804,12 @@ function Parts({
     MEASURES.get(key) ??
     (ALONGSIDE.has(metric) ? count : value < 0 ? written : undefined);
   const shares = parts.filter((part) => !measureOf(part));
-  const widest = Math.max(total, ...shares.map((part) => part.value), 1);
+  // A percent part is a share of the whole, so its bar is drawn against 100
+  // rather than against the widest part.
+  const widest =
+    written === percent
+      ? 100
+      : Math.max(total, ...shares.map((part) => part.value), 1);
   return (
     <ul className="mt-1 flex flex-col gap-1 text-xs text-paper-700 dark:text-paper-300">
       {parts.map((part) => (

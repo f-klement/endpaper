@@ -76,6 +76,16 @@ function refuseRenewal() {
 const checkouts = () =>
   api.calls.filter((call) => call.url.includes("/desk/checkout"));
 
+/** What a held answer's resolver is until its request is made. */
+function nothing() {}
+
+/** Minutes passing on a fake clock, inside `act` so the timers' renders land. */
+function minutesPass(minutes: number) {
+  act(() => {
+    vi.advanceTimersByTime(minutes * 60 * 1000);
+  });
+}
+
 beforeEach(() => {
   api = mockApi();
   // A held card is read for its fees due mark; owing nothing unless a test says.
@@ -111,6 +121,17 @@ describe("DeskPage", () => {
     expect(api.lastCall("/api/loans/desk/return", "POST")?.body).toEqual({
       scanned: "9780306406157",
     });
+  });
+
+  it("shows a returned copy the server marks as being reshelved as being reshelved, not on the shelf", async () => {
+    api.on("/api/loans/desk/return", {
+      body: { outcome: "done", copies: [copy({ is_reshelving: true })] },
+    });
+    renderWithProviders(<DeskPage canCheckOut={false} />);
+    await scan(ISBN);
+
+    expect(await screen.findByText("Being reshelved")).toBeInTheDocument();
+    expect(screen.queryByText("On the shelf")).not.toBeInTheDocument();
   });
 
   it("says a returned copy is held for the next in line by surname and initial alone", async () => {
@@ -1442,5 +1463,293 @@ describe("recording a use in the building at the desk", () => {
     );
 
     expect(screen.queryByRole("tab", { name: "Used here" })).toBeNull();
+  });
+});
+
+describe("holding a patron by a code off their record", () => {
+  const SPEND = "/api/loans/desk/hold";
+  const HELD = "/api/loans/desk/held";
+  const CODE = "HOLD0123456789ABCDEFGHJK";
+  const HOLDING = /^Holding the patron from their record until/;
+  const FEE = {
+    fee_id: 41,
+    patron_id: 7,
+    amount_minor: 250,
+    owed_minor: 750,
+    currency: "EUR",
+  };
+
+  function spends() {
+    api.on(SPEND, {
+      body: { hold: "the-hold", expires_at: "2026-12-11T10:10:00Z" },
+    });
+  }
+
+  function answers(body: object) {
+    api.on(HELD, { body });
+  }
+
+  async function held() {
+    spends();
+    renderWithProviders(<DeskPage canCheckOut />);
+    await scan(CODE);
+    await screen.findByText(HOLDING);
+  }
+
+  it("spends a code read at the desk and sends each copy then for the patron held", async () => {
+    answers({ outcome: "lent", copies: [copy({ is_out: true })] });
+    await held();
+    await scan(ISBN);
+
+    expect(await screen.findByText("Lent.")).toBeInTheDocument();
+    expect(api.lastCall(SPEND, "POST")?.body).toEqual({ code: CODE });
+    expect(api.lastCall(HELD, "POST")?.body).toEqual({
+      scanned: ISBN,
+      hold: "the-hold",
+    });
+    expect(checkouts()).toHaveLength(0);
+  });
+
+  it("says so where the code was used, ran out or never was", async () => {
+    api.on(SPEND, { status: 404, body: { detail: "No such code." } });
+    renderWithProviders(<DeskPage canCheckOut />);
+    await scan(CODE);
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "This code was used, has run out, or was never made.",
+    );
+  });
+
+  it("does not spend the code again when the camera reads it again", async () => {
+    await held();
+    await scan(CODE);
+
+    const spent = api.calls.filter((call) => call.url.endsWith(SPEND));
+    expect(spent).toHaveLength(1);
+    expect(screen.getByText(HOLDING)).toBeInTheDocument();
+  });
+
+  /**
+   * `held` on a clock faked before the hold's timer starts, so moving it
+   * reaches that timer. The spend is awaited with `vi.waitFor`, which moves
+   * the fake clock 50 ms a poll: far inside a minute.
+   */
+  async function heldOnAFakeClock() {
+    spends();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    renderWithProviders(<DeskPage canCheckOut />);
+    wedge(CODE);
+    await vi.waitFor(() => expect(screen.getByText(HOLDING)).toBeTruthy());
+  }
+
+  it("lets go after ten minutes with no scan", async () => {
+    try {
+      await heldOnAFakeClock();
+      minutesPass(10);
+      expect(screen.queryByText(HOLDING)).toBeNull();
+      expect(screen.getByRole("alert")).toHaveTextContent(
+        "The hold has ended.",
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps the hold ten minutes from a scan at minute nine", async () => {
+    answers({ outcome: "lent", copies: [copy({ is_out: true })] });
+    try {
+      await heldOnAFakeClock();
+      minutesPass(9);
+      wedge(ISBN);
+      minutesPass(9.9);
+      expect(screen.getByText(HOLDING)).toBeInTheDocument();
+      minutesPass(0.1);
+      expect(screen.queryByText(HOLDING)).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("lets go when the server says the hold has ended", async () => {
+    api.on(HELD, {
+      status: 409,
+      body: { detail: { message: "Over.", code: "hold_ended" } },
+    });
+    await held();
+    await scan(ISBN);
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "The hold has ended.",
+    );
+    expect(screen.queryByText(HOLDING)).toBeNull();
+  });
+
+  it("lets go on Let go and serves the desk's own mode again", async () => {
+    await held();
+    await userEvent
+      .setup()
+      .click(screen.getByRole("button", { name: "Let go" }));
+    await scan(ISBN);
+
+    expect(screen.queryByText(HOLDING)).toBeNull();
+    await waitFor(() =>
+      expect(api.calls.some((call) => call.url.includes("/desk/return"))).toBe(
+        true,
+      ),
+    );
+    expect(api.calls.filter((call) => call.url.endsWith(HELD))).toHaveLength(0);
+  });
+
+  it("pops up the fee a held return charged where the server sent one", async () => {
+    answers({ outcome: "returned", copies: [copy()], fee: FEE });
+    await held();
+    await scan(ISBN);
+
+    const popup = await screen.findByRole("dialog", { name: "Fee charged" });
+    expect(popup).toHaveTextContent("This return charged");
+    expect(screen.getByText("Returned.")).toBeInTheDocument();
+  });
+
+  it("shows no amount where the server sent no fee, as to a station", async () => {
+    answers({ outcome: "returned", copies: [copy()], fee: null });
+    await held();
+    await scan(ISBN);
+
+    expect(await screen.findByText("Returned.")).toBeInTheDocument();
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("collects the fee to that fee alone", async () => {
+    answers({ outcome: "returned", copies: [copy()], fee: FEE });
+    api.on("/api/patrons/7/payments", { body: {} });
+    await held();
+    await scan(ISBN);
+    const popup = await screen.findByRole("dialog", { name: "Fee charged" });
+
+    await userEvent
+      .setup()
+      .click(within(popup).getByRole("button", { name: "Collected now" }));
+
+    await waitFor(() =>
+      expect(api.lastCall("/api/patrons/7/payments", "POST")?.body).toEqual(
+        expect.objectContaining({
+          total_minor: 250,
+          method: "cash",
+          fee_ids: [41],
+        }),
+      ),
+    );
+  });
+
+  it("lets go of a card held before the code, so Let go lends the next copy to nobody", async () => {
+    spends();
+    await checkout();
+    await scan(CARD);
+    await scan(CODE);
+    await screen.findByText(HOLDING);
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "Let go" }));
+    await scan(ISBN);
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Scan the card first.",
+    );
+    expect(checkouts()).toHaveLength(0);
+  });
+
+  /** One check out lent on `card`, and nothing sent on a hold. */
+  function lentOnlyOn(card: string) {
+    expect(checkouts().map((call) => call.body)).toEqual([
+      expect.objectContaining({ scanned: ISBN, card_number: card }),
+    ]);
+    expect(api.calls.filter((call) => call.url.endsWith(HELD))).toHaveLength(0);
+    expect(screen.queryByText(HOLDING)).toBeNull();
+  }
+
+  it("lends on a card typed under a hold, never on the patron held", async () => {
+    api.on("/api/loans/desk/checkout", {
+      body: { outcome: "done", copies: [copy({ is_out: true })] },
+    });
+    spends();
+    await checkout();
+    await scan(CODE);
+    await screen.findByText(HOLDING);
+    await userEvent.setup().type(screen.getByLabelText("Library card"), CARD);
+    await scan(ISBN);
+
+    expect(await screen.findByText("Out")).toBeInTheDocument();
+    lentOnlyOn(CARD);
+  });
+
+  it("lends on a card scanned while the code is being spent, never on the patron it holds", async () => {
+    api.on("/api/loans/desk/checkout", {
+      body: { outcome: "done", copies: [copy({ is_out: true })] },
+    });
+    let answer: () => void = nothing;
+    api.on(
+      SPEND,
+      () =>
+        new Promise((resolve) => {
+          answer = () =>
+            resolve({
+              body: { hold: "the-hold", expires_at: "2026-12-11T10:10:00Z" },
+            });
+        }),
+    );
+    await checkout();
+    await scan(CODE);
+    await scan(CARD);
+    answer();
+    // Typing the copy's code yields to the clock on every key, so the
+    // spend's answer is read before the copy is sent.
+    await scan(ISBN);
+
+    expect(await screen.findByText("Out")).toBeInTheDocument();
+    lentOnlyOn(CARD);
+  });
+
+  it("lets go when another mode is chosen, and serves that mode", async () => {
+    api.on("/api/loans/desk/renew", {
+      body: { outcome: "done", copies: [copy()] },
+    });
+    await held();
+    await userEvent.setup().click(screen.getByRole("tab", { name: "Renew" }));
+    await scan(ISBN);
+
+    expect(await screen.findByText("Done.")).toBeInTheDocument();
+    expect(screen.queryByText(HOLDING)).toBeNull();
+    expect(api.calls.filter((call) => call.url.endsWith(HELD))).toHaveLength(0);
+  });
+
+  it("keeps a hold taken after Let go when the last hold's scan is refused late", async () => {
+    let refuse: () => void = nothing;
+    api.on(
+      HELD,
+      () =>
+        new Promise((resolve) => {
+          refuse = () =>
+            resolve({
+              status: 409,
+              body: { detail: { message: "Over.", code: "hold_ended" } },
+            });
+        }),
+    );
+    await held();
+    await scan(ISBN);
+    await userEvent
+      .setup()
+      .click(screen.getByRole("button", { name: "Let go" }));
+    api.on(SPEND, {
+      body: { hold: "the-next-hold", expires_at: "2026-12-11T10:20:00Z" },
+    });
+    await scan("HOLD9876543210ZYXWVTSRQP");
+    await screen.findByText(HOLDING);
+    refuse();
+    answers({ outcome: "lent", copies: [copy({ is_out: true })] });
+    // The next scan's answer is the sign the late refusal was read before it.
+    await scan(OTHER_ISBN);
+
+    expect(await screen.findByText("Lent.")).toBeInTheDocument();
+    expect(screen.getByText(HOLDING)).toBeInTheDocument();
   });
 });

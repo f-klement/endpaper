@@ -25,6 +25,7 @@ import type { LendingWillingness } from "./lendingWillingness.ts";
 export interface BookDetailsUpdate {
   acquisition?: Acquisition | null;
   author?: string | null;
+  call_number?: string | null;
   /**
    * @maxItems 32
    * @items.maxLength 120

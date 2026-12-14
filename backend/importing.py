@@ -63,6 +63,7 @@ import evidence
 import logs
 import marc
 import pending_headings
+import printing
 import recognition
 import tags
 import tallies
@@ -1626,8 +1627,10 @@ class OpdsImport:
         self._db.add(book)
         self._db.flush()
         # Added owned, so numbered on adding as every other door does.
-        book.take_accession()
-        tallies.count_holding(self._db, book, None, datetime.now(UTC).replace(tzinfo=None))
+        at = datetime.now(UTC).replace(tzinfo=None)
+        if book.take_accession():
+            printing.queue_labels(self._db, [book.id], at)
+        tallies.count_holding(self._db, book, None, at)
         index.remember(book)
         return book
 
@@ -1654,13 +1657,19 @@ def _fill_opds_gaps(book: Book, stored: Stored) -> bool:
     evidence.fill_gaps(book, values, withheld=withheld)
     if book.ownership == OwnershipStatus.UNKNOWN:
         book.ownership = OwnershipStatus.OWNED
-        book.take_accession()
-        _count_held(book)
+        _count_held(book, numbered=book.take_accession())
     return _kept_back(book, values, withheld)
 
 
-def _count_held(book: Book) -> None:
-    """Count an unconfirmed Book the feed confirmed as held: a copy added, in the session it is in."""
+def _count_held(book: Book, *, numbered: bool) -> None:
+    """Count an unconfirmed Book the feed confirmed as held: a copy added, in the session it is in.
+
+    And queue its labels where taking it into stock just `numbered` it, as
+    every door that numbers a copy does (`printing.queue_labels`).
+    """
     db = object_session(book)
     if db is not None:
-        tallies.count_holding(db, book, OwnershipStatus.UNKNOWN, datetime.now(UTC).replace(tzinfo=None))
+        at = datetime.now(UTC).replace(tzinfo=None)
+        tallies.count_holding(db, book, OwnershipStatus.UNKNOWN, at)
+        if numbered:
+            printing.queue_labels(db, [book.id], at)

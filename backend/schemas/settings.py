@@ -41,6 +41,11 @@ MAX_NOTICE_LEAD_DAYS = 30
 MIN_HOLD_PAUSE_DAYS = 1
 MAX_HOLD_PAUSE_DAYS = 365
 
+#: How many hours a returned copy reads as being reshelved before it reads as
+#: on the shelf (ticket 859). 0 turns the state off; the ceiling is a week,
+#: past which a copy is lost on the cart rather than on its way back.
+MAX_RESHELVING_HOURS = 168
+
 #: The least timeout a library may give a seeded source, seconds. See
 #: `SourceForkIn` for why it is not `targets.Target`'s exclusive zero.
 TIMEOUT_FLOOR_SECONDS = 0.1
@@ -522,9 +527,17 @@ class SettingsOut(BaseModel):
     #: and library mode leaves it off.
     due_soon_patron_mail_enabled: bool = False
     due_soon_days: int = Field(default=3, ge=MIN_NOTICE_LEAD_DAYS, le=MAX_NOTICE_LEAD_DAYS)
+    #: One mail to a patron as their registration nears its end, from
+    #: `fees.CARD_FEE_DUE_DAYS` before it (ticket 877). Off by default, and
+    #: library mode leaves it off.
+    expiry_patron_mail_enabled: bool = False
     #: The most days after today a hold's pause may end; a longer pause is
     #: refused with 422 at the patron's door and the admin's (owner, Q270).
     hold_pause_max_days: int = Field(default=90, ge=MIN_HOLD_PAUSE_DAYS, le=MAX_HOLD_PAUSE_DAYS)
+    #: How many hours a returned copy reads as being reshelved at the desk
+    #: before it reads as on the shelf (ticket 859): Koha's shelving cart,
+    #: Evergreen's Reshelving. 0, the default, turns the state off.
+    reshelving_hours: int = Field(default=0, ge=0, le=MAX_RESHELVING_HOURS)
     #: In library mode, a line in the overdue digest saying how many pickups
     #: are to fetch and how many holds are to fill, whenever either is above
     #: zero, and the same line sent alone on the hourly tick when the counts
@@ -589,6 +602,15 @@ class SettingsOut(BaseModel):
     #: Whether a library card prints the patron's registration end date, when
     #: their record has one. Off until an admin turns it on (owner, Q57).
     card_shows_valid_until: bool = False
+    #: Whether a copy given its accession number queues a spine and an item
+    #: label to the print queue. Off until an admin turns it on (owner, Q128).
+    print_labels_at_accession: bool = False
+    #: Whether a card number issued, at registration or as a replacement,
+    #: queues a library card. Off until an admin turns it on (owner, Q128).
+    print_card_at_issue: bool = False
+    #: Whether the patron overdue notice queues a printed notice for a patron
+    #: with no usable email address (ticket 876). Off until an admin turns it on.
+    print_overdue_notices: bool = False
 
     #: Whether accounts here belong to people outside the household.
     #:
@@ -792,8 +814,12 @@ class SettingsUpdate(BaseModel):
     #: The patron's due soon notice. See `SettingsOut`.
     due_soon_patron_mail_enabled: bool | None = None
     due_soon_days: int | None = Field(default=None, ge=MIN_NOTICE_LEAD_DAYS, le=MAX_NOTICE_LEAD_DAYS)
+    #: The patron's expiry notice. See `SettingsOut`.
+    expiry_patron_mail_enabled: bool | None = None
     #: The cap on a hold's pause. See `SettingsOut`.
     hold_pause_max_days: int | None = Field(default=None, ge=MIN_HOLD_PAUSE_DAYS, le=MAX_HOLD_PAUSE_DAYS)
+    #: The reshelving time. See `SettingsOut`.
+    reshelving_hours: int | None = Field(default=None, ge=0, le=MAX_RESHELVING_HOURS)
     #: The digest's inbox line. See `SettingsOut`.
     digest_inbox_line_enabled: bool | None = None
 
@@ -844,6 +870,10 @@ class SettingsUpdate(BaseModel):
     public_availability_enabled: bool | None = None
     #: Whether a library card prints the patron's registration end date.
     card_shows_valid_until: bool | None = None
+    #: The automatic print jobs. See `SettingsOut`.
+    print_labels_at_accession: bool | None = None
+    print_card_at_issue: bool | None = None
+    print_overdue_notices: bool | None = None
 
     #: Whether accounts here belong to people outside the household. Turning it
     #: on gates accounts created afterwards and never strands a member already

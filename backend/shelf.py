@@ -75,7 +75,20 @@ from datetime import UTC, datetime
 from enum import Enum
 from typing import TYPE_CHECKING, Any, Self
 
-from sqlalchemy import and_, case, exists, func, inspect, literal, nullslast, or_, select, update
+from sqlalchemy import (
+    ScalarSelect,
+    and_,
+    case,
+    exists,
+    func,
+    inspect,
+    literal,
+    nullsfirst,
+    nullslast,
+    or_,
+    select,
+    update,
+)
 from sqlalchemy.orm import Query, Session, aliased, contains_eager, defaultload, joinedload, selectinload
 from sqlalchemy.orm.util import AliasedClass
 from sqlalchemy.sql import visitors
@@ -104,6 +117,7 @@ from models import (
     Instance,
     Loan,
     LoanRequest,
+    PatronListEntry,
     Pickup,
     Tag,
     User,
@@ -112,6 +126,7 @@ from models import (
     outside_restricted,
     visible_to,
 )
+from models import Collection as CollectionRow
 
 if TYPE_CHECKING:
     # The type alone: `disclosure` reads Books through this module, so a run
@@ -200,7 +215,13 @@ _LOADING_OPTIONS: dict[Loading, tuple[Any, ...]] = {
     # (`routers/labels.py`), never by a query over `classifications` of its
     # own, so the rows a label may print are the rows this shelf admitted.
     # `defaultload` for the reason `PUBLISHED` gives.
-    Loading.LABELLED: (defaultload(Book.instance).selectinload(Instance.classifications),),
+    #
+    # `Book.collection` joined, since each label prints its call number prefix
+    # (ticket 870); a lazy load would be a statement per shelf on the sheet.
+    Loading.LABELLED: (
+        defaultload(Book.instance).selectinload(Instance.classifications),
+        joinedload(Book.collection),
+    ),
     # Without it, sorting a shelf of audiobooks into discs and files costs a
     # statement per audiobook (`routers/stocktakes.py`).
     Loading.PHYSICAL: (selectinload(Book.digital_references),),
@@ -315,6 +336,12 @@ def _division_key(number: Any) -> Any:
 def _shelf_order(scheme: ClassificationScheme) -> tuple[UnaryExpression[Any], ...]:
     """This Book's place on a shelf filed under one scheme.
 
+    **As the call number column draws it** (owner, Q354): the shelf's prefix
+    first (`_prefix_of_the_shelf`), then the copy's own call number where it
+    has one (`books.call_number_key`, `filing.own_number_key`), else the
+    title's class number in this scheme. A copy shelved apart under `REF 3`
+    sorted among its title's 823s read as broken.
+
     **The key is the scheme's own, and that is the whole point.** The
     scheme's row names its rule in `filing.py` and this asks it rather than
     deciding. Only a built in scheme reaches here, whose row is locked to
@@ -389,7 +416,36 @@ def _shelf_order(scheme: ClassificationScheme) -> tuple[UnaryExpression[Any], ..
         )
         .scalar_subquery()
     )
-    return (nullslast(lowest.asc()),)
+    return (
+        nullsfirst(_prefix_of_the_shelf().asc()),
+        nullslast(func.coalesce(Book.call_number_key, lowest).asc()),
+    )
+
+
+def _prefix_of_the_shelf() -> ScalarSelect[str | None]:
+    """The call number prefix of the collection a Book is filed in, as a
+    correlated subquery: null for an unfiled Book and for a shelf with none.
+
+    **Why the shelf orders lead with it** (owner, Q354): the call number
+    column draws `REF 920` for a copy on the reference shelf, so it files
+    among the other `REF` copies rather than among the 920s. Unprefixed first,
+    since that is the main run of the shelves, then each prefix as text.
+
+    Member only, as both shelf sorts are: `PublicBookSort` has neither, since
+    the prefix is withheld from the public record. A Book on a restricted shelf
+    is off every shelf that may not be told the shelf exists (`visible_to`),
+    so its prefix orders nobody's listing who could not see the copy.
+    A subquery rather than a join for `_shelf_order`'s reason.
+
+    Also a held copy's call number in library mode (`held_copies_of`, owner,
+    Q356): read off `seen_by_the_public`, which holds no copy on a restricted
+    shelf, so a restricted shelf's prefix reaches no reader.
+    """
+    return (
+        select(CollectionRow.call_number_prefix)
+        .where(CollectionRow.id == Book.collection_id)
+        .scalar_subquery()
+    )
 
 
 #: Which `BookSort` value asks for which scheme's shelf order.
@@ -623,11 +679,17 @@ class DivisionCount:
 
 @dataclass(frozen=True, slots=True)
 class HeldCopy:
-    """One copy the library holds: which, of what, and where it stands, if anywhere."""
+    """One copy the library holds: which, of what, where it stands, if anywhere,
+    and its call number: its shelf's prefix and its own number, each null for
+    none. The call number is a reader's in library mode (owner, Q356), read
+    off the same public, held copy as the place, so it tells nobody of a copy
+    they could not already see."""
 
     id: int
     instance_id: int
     location: str | None
+    prefix: str | None = None
+    call_number: str | None = None
 
 
 def held_copies_of(db: Session, instance_ids: Collection[int]) -> list[HeldCopy]:
@@ -643,10 +705,14 @@ def held_copies_of(db: Session, instance_ids: Collection[int]) -> list[HeldCopy]
     rows = (
         Shelf.seen_by_the_public(db)
         .where(Book.instance_id.in_(instance_ids), _a_held_copy())
-        .select(Book.id, Book.instance_id, Book.location)
+        .select(
+            Book.id, Book.instance_id, Book.location, _prefix_of_the_shelf().label("prefix"), Book.call_number
+        )
         .order_by(Book.id)
     )
-    return [HeldCopy(row.id, row.instance_id, row.location) for row in rows.all()]
+    return [
+        HeldCopy(row.id, row.instance_id, row.location, row.prefix, row.call_number) for row in rows.all()
+    ]
 
 
 def _a_held_copy(copy: type[Book] | AliasedClass[Book] = Book) -> ColumnElement[bool]:
@@ -1115,7 +1181,8 @@ class Shelf:
         return shelf
 
     def _searching(self, text: str) -> Shelf:
-        """Narrowed to the Books whose title, author or ISBN contains `text`."""
+        """Narrowed to the Books whose title, author or ISBN contains `text`, or,
+        on a member's shelf, a copy's own call number."""
         # **Escaped, and the escape character declared.** A reader searching
         # for `100%` means the four characters, and an unescaped `%` in a
         # LIKE pattern means "anything", so unescaped that search would match
@@ -1133,13 +1200,19 @@ class Shelf:
         # rather than a denial of service: measured on SQLite, a pattern of
         # 400 alternating masks over 200 rows costs the same as five.
         like = f"%{_like_escaped(text)}%"
-        return self.where(
-            or_(
-                Book.title.ilike(like, escape="\\"),
-                Book.author.ilike(like, escape="\\"),
-                Book.isbn.ilike(like, escape="\\"),
-            )
-        )
+        searched: list[Any] = [Book.title, Book.author, Book.isbn]
+        # **A member's shelf alone searches a copy's own call number** (owner,
+        # Q355). `BookFilters.q` is shared with the public catalogue and the
+        # visit page, which show a held copy's number in library mode and
+        # nothing else's; a search there would read every public row, wanted,
+        # withdrawn and unowned copies included, so a stranger could probe a
+        # number those pages never show one query at a time. Keyed on the
+        # viewer being a member, so the public shelf, which has none, and a
+        # patron's never reach it. `tests/routers/test_public.py` pins the
+        # public half.
+        if isinstance(self._viewer_id, int):
+            searched.append(Book.call_number)
+        return self.where(or_(*(column.ilike(like, escape="\\") for column in searched)))
 
     def _narrowed_by_reading(self, filters: BookFilters) -> Shelf:
         """Narrowed by this viewer's own reading state, rating and offers to talk."""
@@ -1755,9 +1828,11 @@ def private_among(db: Session, book_ids: Collection[int]) -> frozenset[int]:
     the caller already holds, so nothing about a Book it did not name can leave
     through it.
 
-    One caller: `lending.prune_closed_before`. `tests/test_shelf.py::
-    test_the_named_ways_past_a_viewer_have_the_callers_they_claim` is what makes
-    a second one a decision rather than an edit.
+    Two callers: `lending.prune_closed_before`, and `printing._how_each_counts`,
+    whose print job counts nowhere where it holds a private copy (design
+    principle 2) and which, counting at the event, has no viewer either.
+    `tests/test_shelf.py::test_the_named_ways_past_a_viewer_have_the_callers_they_claim`
+    is what makes a third one a decision rather than an edit.
     """
     rows = db.query(Book.id).filter(Book.id.in_(book_ids), Book.is_private.is_(True))
     return frozenset(book_id for (book_id,) in rows)
@@ -1828,6 +1903,26 @@ def lent_from(db: Session, collection_id: int) -> bool:
     return bool(db.scalar(select(lent)))
 
 
+def aged_in(db: Session, collection_id: int, added_before: datetime, limit: int) -> list[Book]:
+    """The copies filed in this collection and added before `added_before`,
+    oldest first, `limit` at most, whoever may see them.
+
+    **The ticker's move of a copy out of a New shelf** (ticket 869): an admin's
+    rule moves every copy filed there, a member's private one included, so this
+    reads past a viewer. Nothing it returns is served. A trashed copy is left
+    where it is (Q3 of 869): a restore brings it back to the shelf it was
+    trashed from, and the next tick moves it then. One caller:
+    `ageing.move_aged`.
+    """
+    query = (
+        select(Book)
+        .where(Book.collection_id == collection_id, Book.added_at < added_before, Book.deleted_at.is_(None))
+        .order_by(Book.added_at, Book.id)
+        .limit(limit)
+    )
+    return list(db.scalars(query))
+
+
 def titles_lent_or_held_for(db: Session, patron_id: int) -> dict[int, str]:
     """The title of every Book lent, put aside or asked for this patron, by Book id, whoever may see it.
 
@@ -1863,6 +1958,29 @@ def titles_awaited_by(db: Session, patron_id: int) -> dict[int, str]:
     awaited = select(Hold.instance_id).where(Hold.patron_id == patron_id).scalar_subquery()
     rows = db.execute(select(Instance.id, Instance.title).where(Instance.id.in_(awaited)))
     return dict(rows.tuples().all())
+
+
+def titles_listed_by(db: Session, patron_id: int) -> dict[int, tuple[str, str | None]]:
+    """The title and author of every instance on this patron's own list that the public catalogue shows.
+
+    **Through `Shelf.seen_by_the_public`** (CLAUDE.md rule 2), narrowed to the
+    instances on this patron's own list: a title whose every copy turned
+    private or was trashed, or that a merge moved onto a private keeper, is
+    left out, though its entry is kept and is named again once a copy is
+    public again. A list entry has no end, unlike a hold, so it may not go on
+    naming a title the catalogue no longer shows. **The caller asks the
+    publish switch** (`settings_store.public_catalogue_is_published`), as the
+    public shelf leaves it to the router. Callers: `routers/patron`, for the
+    list and its bound, and `routers/patrons._export_listed`.
+    """
+    listed = select(PatronListEntry.instance_id).where(PatronListEntry.patron_id == patron_id)
+    rows = (
+        Shelf.seen_by_the_public(db)
+        .where(Book.instance_id.in_(listed.scalar_subquery()))
+        .select(Instance.id, Instance.title, Instance.author)
+        .distinct()
+    )
+    return {instance_id: (title, author) for instance_id, title, author in rows}
 
 
 def describes_beyond_its_adder(db: Session, item: Book) -> bool:

@@ -7,7 +7,7 @@
  * last answer until the next scan.
  */
 
-import { useRef, useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 
 import { useQueryClient } from "@tanstack/react-query";
 
@@ -19,6 +19,8 @@ import {
 import { getReadCashUpQueryKey } from "../../api/generated/endpoints/statistics/statistics";
 import {
   useDeskCard,
+  useHeldScan,
+  useSpendHoldCode,
   useDeskCheckout,
   useDeskLost,
   useDeskRenew,
@@ -26,12 +28,16 @@ import {
   useDeskUse,
 } from "../../api/generated/endpoints/loans/loans";
 import type {
+  AccruedFeeOut,
   DeskCardOut,
   DeskCheckoutIn,
   DeskResultOut,
+  HeldScanIn,
+  RecordScanOut,
   PatronFeesOut,
   PaymentMethod,
 } from "../../api/generated/model";
+import { ApiError } from "../../api/mutator";
 import { useInvalidate } from "../../api/invalidate";
 import type { DeskMode } from "./types";
 
@@ -157,8 +163,11 @@ export function useDeskBill(patronId: number): {
 }
 
 export interface UseDeskPaymentResult {
-  /** Send the payment; a second call while one is in flight sends nothing. */
-  pay: (totalMinor: number, method: PaymentMethod) => void;
+  /**
+   * Send the payment, to `feeIds` alone where given; a second call while one
+   * is in flight sends nothing.
+   */
+  pay: (totalMinor: number, method: PaymentMethod, feeIds?: number[]) => void;
   isPaying: boolean;
   error: unknown;
 }
@@ -197,12 +206,17 @@ export function useDeskPayment(
     },
   });
   return {
-    pay: (totalMinor, method) => {
+    pay: (totalMinor, method, feeIds) => {
       if (sending.current) return;
       sending.current = true;
       payment.mutate({
         patronId,
-        data: { total_minor: totalMinor, method, request_key: requestKey },
+        data: {
+          total_minor: totalMinor,
+          method,
+          request_key: requestKey,
+          fee_ids: feeIds,
+        },
       });
     },
     isPaying: payment.isPending,
@@ -229,4 +243,158 @@ function newRequestKey(): string {
   ]
     .map(([from, to]) => hex.slice(from, to).join(""))
     .join("-");
+}
+
+/** A scan sent for the patron a device holds: the record's scan, without the hold. */
+export type HeldScan = Omit<HeldScanIn, "hold">;
+
+/** The `detail.code` of a held scan whose hold is over (`HOLD_ENDED` on the server). */
+const HOLD_ENDED = "hold_ended";
+
+/**
+ * How long a hold lasts with no scan (`desk_holds.HOLD_FOR`, Q347). The
+ * server keeps its own end and refuses a scan past it; this clock only lets
+ * go on screen, so the two may differ by a request's time without harm.
+ */
+export const HOLD_IDLE_MS = 10 * 60 * 1000;
+
+export interface UseDeskHoldResult {
+  /** When the hold this device has ends, as epoch milliseconds, or null where it holds nobody. */
+  until: number | null;
+  /** Spend a hold code read off a patron's record. */
+  take: (code: string) => void;
+  letGo: () => void;
+  scan: (body: HeldScan) => void;
+  /** The last scan, kept so a refusal can be sent again acknowledged. */
+  last: HeldScan | null;
+  result: RecordScanOut | null;
+  /** The last scan's refusal, or the code's where spending it failed. */
+  error: unknown;
+  /** The fee the last return charged, until the popup closes; never sent to a station (Q348). */
+  fee: AccruedFeeOut | null;
+  dismissFee: () => void;
+  /** Whether the last hold ended on its own rather than by Let go. */
+  ended: boolean;
+  isPending: boolean;
+}
+
+/**
+ * The patron this device holds by a desk hold code off their record (ticket
+ * 825 phase 9, Q137). The hold secret lives in this state alone, so a reload
+ * or another device holds nobody. **It ends after ten idle minutes** (Q347):
+ * the spend and every scan answered under it start them again, a refused scan
+ * too, as on the server; the server's `hold_ended` lets go at once.
+ *
+ * **An answer is acted on only while its hold or spend is still the live
+ * one** (`live`): an answer landing after Let go would otherwise open a fee
+ * popup over the desk's own mode, hold the patron again, or let go of a hold
+ * taken since.
+ */
+export function useDeskHold(): UseDeskHoldResult {
+  const invalidate = useInvalidate();
+  const [held, setHeld] = useState<{
+    hold: string;
+    code: string;
+    until: number;
+  } | null>(null);
+  const [ended, setEnded] = useState(false);
+  const [last, setLast] = useState<HeldScan | null>(null);
+  const [fee, setFee] = useState<AccruedFeeOut | null>(null);
+  // The hold secret held, or the code whose spend is awaited.
+  const live = useRef<{ hold: string } | { code: string } | null>(null);
+  const scanning = useHeldScan({
+    mutation: {
+      onSuccess: (answer, { data }) => {
+        if (!isLive(live.current, data)) return;
+        if (answer.fee != null) setFee(answer.fee);
+        if (answer.outcome !== "choose") invalidate.loans();
+      },
+      onError: (error, { data }) => {
+        if (!isLive(live.current, data)) return;
+        if (error instanceof ApiError && error.code === HOLD_ENDED) end();
+      },
+    },
+  });
+  const spending = useSpendHoldCode({
+    mutation: {
+      onSuccess: (answer, { data }) => {
+        if (!isLive(live.current, data)) return;
+        live.current = { hold: answer.hold };
+        scanning.reset();
+        setLast(null);
+        setFee(null);
+        setEnded(false);
+        setHeld({
+          hold: answer.hold,
+          code: data.code,
+          until: Date.now() + HOLD_IDLE_MS,
+        });
+      },
+    },
+  });
+
+  function drop() {
+    live.current = null;
+    setHeld(null);
+    setFee(null);
+  }
+
+  function end() {
+    drop();
+    setEnded(true);
+  }
+
+  // An effect event, so the timer restarts on a new `held` alone and not on
+  // every render's new `end`.
+  const endOnTime = useEffectEvent(end);
+
+  useEffect(() => {
+    if (held === null) return;
+    const timer = setTimeout(() => endOnTime(), held.until - Date.now());
+    return () => clearTimeout(timer);
+  }, [held]);
+
+  return {
+    until: held?.until ?? null,
+    take: (code) => {
+      // The code that gave this hold, read again by a camera still on the
+      // record's screen, is a repeat and ignored: spending it again would be
+      // refused and let go of the patron.
+      if (held !== null && held.code === code) return;
+      drop();
+      live.current = { code };
+      spending.mutate({ data: { code } });
+    },
+    letGo: () => {
+      drop();
+      setEnded(false);
+      scanning.reset();
+      spending.reset();
+    },
+    scan: (body) => {
+      if (held === null) return;
+      setLast(body);
+      // Counted from the send, as the server counts from its read: a clock
+      // counted from the answer would outlast the server's by the round trip.
+      setHeld({ ...held, until: Date.now() + HOLD_IDLE_MS });
+      scanning.mutate({ data: { ...body, hold: held.hold } });
+    },
+    last,
+    result: held === null ? null : (scanning.data ?? null),
+    error: spending.error ?? (held === null ? null : scanning.error),
+    fee,
+    dismissFee: () => setFee(null),
+    ended,
+    isPending: spending.isPending || scanning.isPending,
+  };
+}
+
+/** Whether a request's body names the hold or the code `live` awaits. */
+function isLive(
+  live: { hold: string } | { code: string } | null,
+  sent: { hold: string } | { code: string },
+): boolean {
+  if (live === null) return false;
+  if ("hold" in live) return "hold" in sent && sent.hold === live.hold;
+  return "code" in sent && sent.code === live.code;
 }

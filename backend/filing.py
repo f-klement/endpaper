@@ -366,3 +366,24 @@ def sort_key_under(rule: object, number: str) -> str:
     `ddc` is only the second: passed here it files as text, with no error.
     """
     return rule_named(rule).sort_key(number)
+
+
+def own_number_key(number: str) -> str:
+    """The stored `books.call_number_key` for a copy's own call number.
+
+    **A copy's own number names no scheme** (`models.Book.call_number`), so it
+    files under the first shelf rule that recognises it, Dewey before Library
+    of Congress, and as text under neither. The two never both recognise a
+    number: a Dewey number opens with three digits and an LCC one with a
+    letter. So `823.912` files as Dewey files it, `PR6045` as LCC does, and
+    `REF 3` as the text it is.
+
+    One key for both shelf orders (owner, Q354): `shelf._shelf_order` reads it
+    in place of the title's class key under either scheme. A Dewey own number
+    on an LCC ordered table therefore files as Dewey, before the letters,
+    which is where its text would put it anyway.
+    """
+    for rule in (DEWEY, LIBRARY_OF_CONGRESS):
+        if rule.recognises(number):
+            return rule.sort_key(number)
+    return GENERIC.sort_key(number)

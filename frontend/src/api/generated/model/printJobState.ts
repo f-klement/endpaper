@@ -15,6 +15,7 @@
 export type PrintJobState = (typeof PrintJobState)[keyof typeof PrintJobState];
 
 export const PrintJobState = {
+  waiting: "waiting",
   due: "due",
   claimed: "claimed",
   sent: "sent",

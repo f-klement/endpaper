@@ -93,6 +93,10 @@ import {
   useSearchPatrons,
 } from "../api/generated/endpoints/patrons/patrons";
 import { useReadyPickup } from "../api/generated/endpoints/pickups/pickups";
+import {
+  getListPrintJobsQueryKey,
+  useSendPrintJob,
+} from "../api/generated/endpoints/printing/printing";
 import { useListClassificationSchemes } from "../api/generated/endpoints/settings/settings";
 import {
   AuthMode,
@@ -113,6 +117,7 @@ import {
   type LoanRequestOut,
   type PlannedLabel,
   type PrinterProfileOut,
+  type PrintSendIn,
   type DigitalReferenceIn,
   type DigitalReferenceOut,
   type PatronCategoryOut,
@@ -1782,6 +1787,39 @@ export function useCardPrint(
     },
     isFetchingFile,
     fileError,
+  };
+}
+
+export interface UseSendToLabelPrinterResult {
+  /** Queue this selection as one job of its role, for the role's printer. */
+  send: (job: PrintSendIn) => void;
+  isSending: boolean;
+  /** How many the last send queued; null before one answered. */
+  queued: number | null;
+  error: unknown;
+}
+
+/**
+ * *Send to the label printer* (Q128): the label or card dialog's selection
+ * queued as one job, which the role's printer claims, or a member prints by
+ * hand from the queue. The queue's list is asked again, since it holds the
+ * job now.
+ */
+export function useSendToLabelPrinter(): UseSendToLabelPrinterResult {
+  const queryClient = useQueryClient();
+  const sending = useSendPrintJob({
+    mutation: {
+      onSuccess: () =>
+        void queryClient.invalidateQueries({
+          queryKey: getListPrintJobsQueryKey(),
+        }),
+    },
+  });
+  return {
+    send: (job) => sending.mutate({ data: job }),
+    isSending: sending.isPending,
+    queued: sending.data?.items ?? null,
+    error: sending.error,
   };
 }
 

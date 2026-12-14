@@ -237,10 +237,15 @@ def set_printer_profiles(
 
 def stock_named(db: Session, name: str) -> labels.Stock:
     """The built in or library stock called `name`, or 400. Also what a declared printer is checked by."""
-    stock = labels.STOCKS.get(name) or _own_stocks(db).get(name)
+    stock = stock_called(db, name)
     if stock is None:
         raise HTTPException(status_code=400, detail="Unknown label stock")
     return stock
+
+
+def stock_called(db: Session, name: str) -> labels.Stock | None:
+    """The built in or library stock called `name`, or None where the library has none by that name."""
+    return labels.STOCKS.get(name) or _own_stocks(db).get(name)
 
 
 def _profile(db: Session, name: str | None) -> labels.PrinterProfile:
@@ -276,6 +281,8 @@ def _copy(book: Book) -> labels.Copy:
             labels.Notation(scheme=row.scheme, number=row.number, sort_key=row.sort_key)
             for row in book.classifications
         ),
+        call_number=book.call_number,
+        prefix=book.collection.call_number_prefix if book.collection is not None else None,
     )
 
 

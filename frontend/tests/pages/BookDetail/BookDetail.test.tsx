@@ -2883,6 +2883,7 @@ describe("BookDetail over any answer the schema permits", () => {
         },
         added_at: "0000-01-01T00:00:00.000Z",
         author: "",
+        call_number_prefix: "",
         collection_name: "",
         copy_count: 0,
         cover_url: null,

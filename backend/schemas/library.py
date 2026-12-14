@@ -14,7 +14,9 @@ on one moves to the next open day (`circulation.due_at`), and a month's
 scheduled hours are summed from them (`snapshots`).
 """
 
-from datetime import date, timedelta
+from collections.abc import Iterator
+from contextlib import suppress
+from datetime import date, datetime, timedelta
 from itertools import pairwise
 from typing import Annotated, Any, Final, Self
 from urllib.parse import urlparse
@@ -46,6 +48,14 @@ EXCEPTIONS_MAX: Final = 120
 #: (`OpeningHours.kept_from`).
 EXCEPTIONS_KEPT_DAYS: Final = 400
 
+#: Closures kept at once, each a run of days once or every year: the summer
+#: break, the week between the years, the public holidays that fall on a date.
+CLOSURES_MAX: Final = 60
+
+#: The most days one closure spans, its first and last both counted: a year,
+#: so a read of the days it closes stays bounded.
+CLOSURE_DAYS_MAX: Final = 366
+
 #: A wall clock time on the 24 hour clock, always two digits each side, so that
 #: comparing two as strings compares them as times. `24:00` is not one: no span
 #: runs over midnight, so a library open until midnight closes at `23:59`.
@@ -74,6 +84,18 @@ class OpeningSpan(BaseModel):
         """How long the span is open. Both ends are `HH:MM` on one day (`WallClock`)."""
         opens, closes = (int(clock[:2]) * 60 + int(clock[3:]) for clock in (self.opens, self.closes))
         return closes - opens
+
+
+def _clock(wall_clock: str) -> timedelta:
+    """A `WallClock` as the time since midnight."""
+    return timedelta(hours=int(wall_clock[:2]), minutes=int(wall_clock[3:]))
+
+
+def _overlap(start: datetime, end: datetime, midnight: datetime, span: OpeningSpan) -> int:
+    """The whole seconds `span`, on the day starting at `midnight`, lies between `start` and `end`."""
+    since = max(start, midnight + _clock(span.opens))
+    until = min(end, midnight + _clock(span.closes))
+    return max(0, int((until - since).total_seconds()))
 
 
 def _in_order(spans: list[OpeningSpan]) -> list[OpeningSpan]:
@@ -110,11 +132,79 @@ class DatedHours(BaseModel):
     spans: DayHours = []
 
 
+class Closure(BaseModel):
+    """Days the library is closed, `first` to `last` inclusive: once, or
+    where `yearly` on the same dates every year from `first`'s year on. No
+    `last` is the one day. A yearly closure may run over New Year, Christmas
+    to Epiphany. **One from 29 February closes only in a leap year**, since
+    other years have no such day to start on."""
+
+    first: date
+    last: date | None = None
+    yearly: bool = False
+
+    @model_validator(mode="after")
+    def _a_run_of_days(self) -> Self:
+        if not 0 <= (self.end - self.first).days < CLOSURE_DAYS_MAX:
+            raise ValueError(f"A closure ends on or after its first day, within {CLOSURE_DAYS_MAX} days.")
+        return self
+
+    @property
+    def end(self) -> date:
+        """The last day of the closure's first turn."""
+        return self.first if self.last is None else self.last
+
+    def closes(self, day: date) -> bool:
+        """Whether this closure closes `day`. At most two turns are read, so a
+        reader looping it per day (`OpeningHours.closed_on`) stays cheap."""
+        return any(first <= day <= last for first, last in self._turns(day.year - 1, day.year))
+
+    def days_within(self, start: date, end: date) -> Iterator[date]:
+        """Each day from `start` to `end` inclusive this closure closes."""
+        for first, last in self._turns(start.year - 1, end.year):
+            since, until = max(first, start), min(last, end)
+            yield from (since + timedelta(days=n) for n in range((until - since).days + 1))
+
+    def _turns(self, low: int, high: int) -> Iterator[tuple[date, date]]:
+        """The first and last day of each turn starting in a year from `low`
+        to `high`; the one turn where the closure does not repeat. A turn from
+        the year before `start`'s is asked for because it may run over New
+        Year.
+
+        **A turn ends on `last`'s date moved by the same years, never on
+        `first` plus the first turn's length**: a run over the end of February
+        is a day longer in a leap year, and counting days would shift its last
+        day in every other year. A last day of 29 February ends on 28 February
+        where the year has none."""
+        if not self.yearly:
+            yield self.first, self.end
+            return
+        over = self.end.year - self.first.year
+        for year in range(max(low, self.first.year), high + 1):
+            with suppress(ValueError):
+                yield self.first.replace(year=year), _same_date_in(self.end, year + over)
+
+
+def _same_date_in(day: date, year: int) -> date:
+    """`day`'s month and day in `year`, 28 February for 29 February where
+    `year` is not a leap year. ValueError past `date.max`'s year."""
+    try:
+        return day.replace(year=year)
+    except ValueError:
+        return date(year, 2, 28)
+
+
 class OpeningHours(BaseModel):
-    """The weekly table and the days that differ from it (owner, Q54)."""
+    """The weekly table, the days that differ from it (owner, Q54) and the
+    closures over a run of days or every year (ticket 889).
+
+    **A dated exception outranks a closure, which outranks the week**, so one
+    dated day may open inside a closure: a day's own entry is the most
+    specific thing said about it, as in Koha's calendar."""
 
     week: WeeklyHours
     exceptions: Annotated[list[DatedHours], Field(max_length=EXCEPTIONS_MAX)] = []
+    closures: Annotated[list[Closure], Field(max_length=CLOSURES_MAX)] = []
 
     @model_validator(mode="after")
     def _one_exception_a_day(self) -> Self:
@@ -137,25 +227,76 @@ class OpeningHours(BaseModel):
             return None
 
     def kept_from(self, today: date) -> OpeningHours:
-        """These hours less every exception dated more than
-        `EXCEPTIONS_KEPT_DAYS` before `today`, in date order."""
+        """These hours less every exception dated, and every closure that
+        does not repeat ending, more than `EXCEPTIONS_KEPT_DAYS` before
+        `today`, the exceptions in date order."""
         cutoff = today - timedelta(days=EXCEPTIONS_KEPT_DAYS)
         kept = sorted((each for each in self.exceptions if each.on >= cutoff), key=lambda each: each.on)
-        return OpeningHours(week=self.week, exceptions=kept)
+        closures = [each for each in self.closures if each.yearly or each.end >= cutoff]
+        return OpeningHours(week=self.week, exceptions=kept, closures=closures)
 
     def spans_on(self, day: date) -> list[OpeningSpan]:
         """When the library is open on `day`: a dated exception's spans, or
-        else its weekday's. Empty means closed."""
+        else none where a closure closes it, or else its weekday's. Empty
+        means closed."""
         dated = next((each.spans for each in self.exceptions if each.on == day), None)
         if dated is not None:
             return dated
+        if any(each.closes(day) for each in self.closures):
+            return []
         week = self.week
         return (week.mon, week.tue, week.wed, week.thu, week.fri, week.sat, week.sun)[day.weekday()]
 
     def closed_on(self, day: date) -> bool:
         """Whether the library is closed on `day`: a dated exception with no
-        span, or else a weekday with none."""
+        span, or else a closure, or else a weekday with none."""
         return not self.spans_on(day)
+
+    def open_at(self, wall_clock: datetime) -> bool:
+        """Whether the library is open at `wall_clock`, a reading of the clock
+        where the library is: inside a span of its day, open at the minute it
+        opens and closed at the minute it closes. The caller reads the moment
+        in the library's zone (`printing.open_at`)."""
+        clock = wall_clock.strftime("%H:%M")
+        return any(span.opens <= clock < span.closes for span in self.spans_on(wall_clock.date()))
+
+    def open_seconds(self, start: datetime, end: datetime) -> list[tuple[date, int]]:
+        """Each day the library was open between `start` and `end`, naive
+        readings of its own clock, with the seconds of it inside its spans.
+        What a device away from `start` to `end` missed of opening hours (DEV6).
+
+        Read on the wall clock, so a night the clocks change counts its spans
+        as written. A day with no open second is left out."""
+        found: list[tuple[date, int]] = []
+        day = start.date()
+        while day <= end.date():
+            midnight = datetime.combine(day, datetime.min.time())
+            seconds = sum(_overlap(start, end, midnight, span) for span in self.spans_on(day))
+            if seconds:
+                found.append((day, seconds))
+            day += timedelta(days=1)
+        return found
+
+    def closed_apart_from_the_week(self, today: date) -> set[date]:
+        """The days from `today` on that a dated exception or a closure
+        closes: what a due date computed before they were entered may land on
+        (`circulation.closed_days_due`). A yearly closure's days are read
+        through the `CLOSURE_DAYS_MAX` ahead, since a loan is rarely due
+        further out, and a day a dated exception opens is not one.
+
+        **Every day a closure yields is closed unless a dated exception opens
+        it**, so only that is asked, not `closed_on`: at the bounds that is
+        `CLOSURES_MAX` times `CLOSURE_DAYS_MAX` days, on every editor read."""
+        dated = {each.on for each in self.exceptions if each.on >= today and not each.spans}
+        opened = {each.on for each in self.exceptions if each.spans}
+        ahead = today + timedelta(days=CLOSURE_DAYS_MAX)
+        closed = {
+            day
+            for each in self.closures
+            for day in each.days_within(today, ahead if each.yearly else each.end)
+            if day not in opened
+        }
+        return dated | closed
 
     def closing_on(self, day: date) -> str | None:
         """The wall clock time the library last closes on `day`, or None
@@ -218,9 +359,10 @@ class LibraryEditorOut(LibraryProfile):
     #: (`fees.server_zone`).
     time_zone: str
 
-    #: The days from today on closed by a dated exception that a loan out is
-    #: still due on, in date order (`circulation.closed_days_due`). **Empty with
-    #: no library time zone chosen**, since no due date moves without one.
+    #: The days from today on closed by a dated exception or a closure that a
+    #: loan out is still due on, the earliest first, at most `EXCEPTIONS_MAX`
+    #: (`circulation.closed_days_due`). **Empty with no library time zone
+    #: chosen**, since no due date moves without one.
     closed_days_due: Annotated[list[date], Field(max_length=EXCEPTIONS_MAX)] = []
 
 

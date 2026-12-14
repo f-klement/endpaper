@@ -804,3 +804,72 @@ class TestALookup:
             ("lookup", "google"): 1,
             ("lookup_failed", "google"): 1,
         }
+
+
+MONDAY_MORNINGS = {"week": {"mon": [{"opens": "09:00", "closes": "12:00"}]}}
+
+
+class TestADeviceSeen:
+    """DEV2 and DEV6: what a device's stamp counts of the gap since its last one."""
+
+    @pytest.fixture
+    def opening_hours(self, db):
+        settings_store.set_value(db, SettingKey.LIBRARY_TIME_ZONE, "Europe/Berlin")
+        settings_store.set_json(db, SettingKey.OPENING_HOURS, MONDAY_MORNINGS)
+
+    def test_a_lectern_counts_online_by_the_day_and_away_in_opening_hours(self, db, opening_hours):
+        tallies.count_seen(db, 7, datetime(2026, 11, 30, 7, 0), AT, daily=True)
+
+        assert _counted(db) == {("device_online", "30"): 120, ("device_away_open", ""): 3 * 3600}
+        assert {row.station_id for row in db.query(TallyMonth)} == {7}
+        assert {row.measure for row in db.query(TallyDay)} == {"device_online", "device_away_open"}
+
+    def test_a_members_station_keeps_the_month_alone(self, db, opening_hours):
+        tallies.count_seen(db, 7, datetime(2026, 11, 30, 7, 0), AT, daily=False)
+
+        assert _counted(db) == {("device_online", ""): 120, ("device_away_open", ""): 3 * 3600}
+        assert db.query(TallyDay).count() == 0
+        assert db.query(TallyHour).count() == 0
+
+    def test_a_gap_starting_while_open_counts_away_only_after_the_online_window(self, db, opening_hours):
+        """09:30 to 10:10 in Berlin, both inside the morning's hours: the
+        first two minutes are online, so 38 are away, not 40."""
+        tallies.count_seen(db, 7, datetime(2026, 11, 30, 8, 30), datetime(2026, 11, 30, 9, 10), daily=True)
+
+        assert _counted(db) == {("device_online", "30"): 120, ("device_away_open", ""): 38 * 60}
+
+    def test_with_no_opening_hours_no_time_away_counts(self, db):
+        tallies.count_seen(db, 7, AT - timedelta(minutes=10), AT, daily=True)
+
+        assert _counted(db) == {("device_online", "30"): 120}
+
+    def test_a_gap_inside_the_window_counts_online_alone(self, db):
+        tallies.count_seen(db, 7, AT - timedelta(seconds=70), AT, daily=True)
+
+        assert _counted(db) == {("device_online", "30"): 70}
+
+    def test_a_gap_over_the_turn_of_a_month_counts_online_on_the_later_day(self, db):
+        tallies.count_seen(db, 7, datetime(2026, 11, 30, 23, 59), datetime(2026, 12, 1, 0, 0, 30), daily=True)
+
+        assert {(row.month, row.detail): row.value for row in db.query(TallyMonth)} == {(12, "01"): 90}
+
+
+class TestAPrintJobSent:
+    def test_a_job_counts_its_role_its_wait_and_whether_by_hand(self, db):
+        sent = AT - timedelta(minutes=7, seconds=30)
+        tallies.count_printed(db, "pickup_slip", sent, AT, by_hand=True, lapsed=False, restricted=False)
+
+        assert _counted(db) == {
+            ("printed", "pickup_slip"): 1,
+            ("print_wait_minutes", "pickup_slip"): 7,
+            ("printed_by_hand", "pickup_slip"): 1,
+        }
+
+    def test_a_job_holding_a_restricted_copy_counts_restricted(self, db):
+        tallies.count_printed(db, "spine_label", AT, AT, by_hand=False, lapsed=True, restricted=True)
+
+        assert {(row.measure, row.restricted) for row in db.query(TallyMonth)} == {
+            ("printed", True),
+            ("print_wait_minutes", True),
+            ("print_lapsed", True),
+        }

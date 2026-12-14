@@ -21,6 +21,7 @@ from models import (
     FEE_GRACE_DAYS_MAX,
     FEE_MAX_MINOR,
     PATRON_CATEGORY_NAME_MAX,
+    PAYER_NAME_MAX,
     REQUEST_KEY_MAX,
     SETTLEMENT_REASON_MAX,
 )
@@ -222,6 +223,54 @@ class PaymentIn(BaseModel):
     fee_ids: Annotated[list[RowIdField], Field(min_length=1, max_length=FEES_NAMED_MAX)] | None = None
 
 
+def _a_payer_name(value: str) -> str | None:
+    """A payer's name on one line, or None where nothing is left of it, which names nobody."""
+    return one_line_without_invisible_characters(value) or None
+
+
+class PaymentForAnotherIn(BaseModel):
+    """Money another person brought to the desk for this patron (ticket 825, Q160 to Q162).
+
+    `total_minor`, `method` and `request_key` as on `PaymentIn`; the payment
+    goes to the oldest fees first, since the payer never sees a fee to name.
+    `payer_name` is sent only when the payer agrees to be named: then the
+    receipt and the patron's notice name them, else nobody is named.
+    """
+
+    total_minor: AmountMinor
+    method: PaymentMethod
+    request_key: str = Field(min_length=REQUEST_KEY_MAX, max_length=REQUEST_KEY_MAX, pattern=_CANONICAL_UUID)
+    payer_name: Annotated[str, Field(max_length=PAYER_NAME_MAX), AfterValidator(_a_payer_name)] | None = None
+
+
+class PayForAnotherOut(BaseModel):
+    """What the person paying for another patron is told (Q160): the open
+    total, its currency and how many late items it holds. **Nothing else**:
+    no title, no date, no card and no fee line, so a screen turned across
+    the counter shows nobody's loans. `fees.late_items` says what is counted."""
+
+    currency: str | None
+    currency_exponent: int | None
+    owed_minor: int
+    late_items: int
+
+
+class ReceiptForAnotherOut(BaseModel):
+    """The payer's receipt: the patron as surname and initial, the amount, the
+    date and the library, and the payer's name only where they asked for it.
+    **No title, no card digit and no fee line**: the paper leaves the building
+    with somebody who is not the patron."""
+
+    id: int
+    payee: str
+    library: str
+    currency: str
+    currency_exponent: int
+    total_minor: int
+    taken_at: UtcDateTime
+    payer_name: str | None
+
+
 class WaiverIn(BaseModel):
     """A waiver of one fee: all that is left of it, or `amount_minor` of it, and why."""
 
@@ -313,6 +362,8 @@ class ReceiptOut(BaseModel):
 
     `patron_name` and `card_number` are null once the receipt is anonymised,
     and they and `void_reason` are null at a station. `taken_by` and `voided_by` are usernames.
+    `for_another` marks money another person brought for the patron, and
+    `payer_name` names them where they agreed to be named; null at a station.
     """
 
     id: int
@@ -329,6 +380,8 @@ class ReceiptOut(BaseModel):
     voided_by: str | None
     void_reason: str | None
     lines: list[ReceiptLineOut]
+    for_another: bool = False
+    payer_name: str | None = None
 
 
 class RefundOut(BaseModel):

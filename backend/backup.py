@@ -104,6 +104,7 @@ from models import (
     DbsCollection,
     DegradingEnum,
     DeletedHighlight,
+    DeskHoldCode,
     DeviceAsk,
     DigitalCopy,
     DigitalLoan,
@@ -132,6 +133,8 @@ from models import (
     PatronAccount,
     PatronCategory,
     PatronCode,
+    PatronListEntry,
+    PatronMessage,
     PatronNote,
     PatronSession,
     PatronSignInFailure,
@@ -145,6 +148,7 @@ from models import (
     ReadingProgress,
     ReadwiseBook,
     Receipt,
+    RecordReport,
     Refund,
     RefusedRequest,
     RegisterMonth,
@@ -393,6 +397,10 @@ _TABLES: tuple[tuple[str, Any, Table], ...] = tuple(
         # `_REQUIRED_TABLES` for the reason `quotes` is: an older archive
         # restores with nobody waiting.
         ("holds", Hold),
+        # After the instances and the patrons an entry names. Absent from
+        # `_REQUIRED_TABLES` for the reason `quotes` is: an older archive
+        # restores with every list empty.
+        ("patron_list_entries", PatronListEntry),
         # After the patrons a refusal names. Absent from `_REQUIRED_TABLES` for
         # the reason `quotes` is: an older archive restores with no refusal kept.
         ("refused_requests", RefusedRequest),
@@ -661,6 +669,19 @@ _TABLES: tuple[tuple[str, Any, Table], ...] = tuple(
         ("role_holders", RoleHolder),
         ("print_jobs", PrintJob),
         ("print_job_items", PrintJobItem),
+        # Desk hold codes (Q137), after `patrons`, whom a row names. Carried
+        # for the table's sake and inert: every row ends ten minutes after it
+        # was made, long before an archive is restored. Absent from
+        # `_REQUIRED_TABLES`, like every table added after `FORMAT_VERSION` 1.
+        ("desk_hold_codes", DeskHoldCode),
+        # The notices mailed to each patron (ticket 891), after `patrons`, whom
+        # a row names. Absent from `_REQUIRED_TABLES`, like every table added
+        # after `FORMAT_VERSION` 1.
+        ("patron_messages", PatronMessage),
+        # Reports of a problem with a record (ticket 887), after `books` and
+        # `patrons`, which a row names. Absent from `_REQUIRED_TABLES`, like
+        # every table added after `FORMAT_VERSION` 1.
+        ("record_reports", RecordReport),
         ("settings", Setting),
     )
 )
@@ -778,6 +799,7 @@ def _parse_row(
     _unrecorded_supplier(parsed, table)
     _file_classification(parsed, table, filed_under or {})
     _refuse_a_bad_credential(parsed, table)
+    _file_the_own_number(parsed, table)
     return parsed
 
 
@@ -1067,6 +1089,23 @@ def _file_classification(parsed: dict[str, Any], table: Table, filed_under: dict
         if not isinstance(number, str):
             raise RestoreError(f"A row in {table.name!r} has a number that is not text: {repr(number)[:120]}")
         parsed["sort_key"] = filing.sort_key_under(filed_under.get(parsed.get("scheme") or ""), number)
+
+
+def _file_the_own_number(parsed: dict[str, Any], table: Table) -> None:
+    """A copy's `call_number_key`, recomputed from its own call number rather than trusted.
+
+    The `_file_classification` case for `books`: the key is written by an ORM
+    hook (`models.Book._file_the_own_number`) that a Core insert never fires,
+    and a wrong one is silent, the copy filed out of place on both shelf
+    orders. An archive taken before the column existed carries no key, and
+    this gives it one. A number that is not text gets no key: only a hand
+    edited archive brings one, and a null key files the copy by its title's.
+    """
+    if table.name == "books":
+        number = parsed.get("call_number")
+        parsed["call_number_key"] = (
+            filing.own_number_key(number) if isinstance(number, str) and number else None
+        )
 
 
 def _refuse_a_bad_credential(parsed: dict[str, Any], table: Table) -> None:
@@ -2151,11 +2190,39 @@ def _insert_rows(
             filed_under = {row["code"]: row.get("filing") for row in rows}
         if rows:
             parsers = _temporal_columns(table)
-            db.execute(table.insert(), [_parse_row(row, parsers, table, filed_under) for row in rows])
+            _insert_table(db, table, [_parse_row(row, parsers, table, filed_under) for row in rows])
         restored[name] = len(rows)
 
     restored["book_tags"] = _insert_associations(db, tables)
     return restored
+
+
+def _insert_table(db: Session, table: Table, parsed: list[dict[str, Any]]) -> None:
+    """Insert one table's parsed rows.
+
+    **`collections` names itself** (`moves_to_collection_id`, ticket 869), so
+    its move rules are written once every row is in: a New shelf made before
+    the shelf it moves to holds a lower id, and its rule would fail the foreign
+    key on the way in. The pair goes in together, for
+    `ck_collections_moves_together`.
+    """
+    if table.name != "collections":
+        db.execute(table.insert(), parsed)
+        return
+    rules = [_held_rule(row) for row in parsed]
+    db.execute(table.insert(), parsed)
+    for row_id, days, destination in rules:
+        if destination is not None:
+            db.execute(
+                update(table)
+                .where(table.c.id == row_id)
+                .values(moves_after_days=days, moves_to_collection_id=destination)
+            )
+
+
+def _held_rule(row: dict[str, Any]) -> tuple[int, int | None, int | None]:
+    """A collection row's id and move rule, taken out of the row to write later."""
+    return row["id"], row.pop("moves_after_days", None), row.pop("moves_to_collection_id", None)
 
 
 def _insert_associations(db: Session, tables: dict[str, Any]) -> int:

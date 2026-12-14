@@ -15,7 +15,8 @@ import {
   ScanModes,
   modeAccent,
 } from "../components";
-import { useScannedCopies } from "./hooks";
+import RecordReports from "./components/RecordReports";
+import { useRecordReports, useScannedCopies } from "./hooks";
 
 /** Where a copy opens for correcting: its Book page, in maintenance. */
 function maintainHref(bookId: number): string {
@@ -33,7 +34,8 @@ function maintainHref(bookId: number): string {
  * is created.
  *
  * The record editor is the Book page, never a second one, so every field's
- * validation lives in one place.
+ * validation lives in one place. Under the scan field are the reports patrons
+ * sent about records (ticket 887), each opening its copy here.
  */
 export default function MaintainPage() {
   const { t } = useTranslation();
@@ -42,6 +44,7 @@ export default function MaintainPage() {
   const code = params.get("code");
   const [refused, setRefused] = useState<ScanRefusal | null>(null);
   const scanned = useScannedCopies(code);
+  const reports = useRecordReports();
   const only = scanned.copies?.length === 1 ? scanned.copies[0]! : null;
 
   useEffect(() => {
@@ -75,6 +78,7 @@ export default function MaintainPage() {
           onPick={(bookId) => navigate(maintainHref(bookId))}
         />
       )}
+      <RecordReports {...reports} maintainHref={maintainHref} />
     </div>
   );
 }

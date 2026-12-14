@@ -1,10 +1,24 @@
 import { useState, type FormEvent } from "react";
 
 import { EmptyState, ErrorState, Spinner } from "../../components";
-import { useTranslation } from "../../i18n";
+import { useTranslation, type MessageKey } from "../../i18n";
+import { inReadersWords } from "../refusals";
 import CollectionCard from "./components/CollectionCard";
 import { useCollections, type UseCollectionsResult } from "./hooks";
 import { Page, PageHeader } from "../components";
+
+/**
+ * The move rule's refusals in the reader's words, by the `code` each 409 of
+ * `backend/routers/collections.py` carries.
+ */
+const REFUSALS: Readonly<Record<string, MessageKey>> = {
+  moves_to_itself: "collections.refusedMovesToItself",
+  moves_from_restricted: "collections.refusedMovesFromRestricted",
+  moves_to_restricted: "collections.refusedMovesToRestricted",
+  moves_in_a_loop: "collections.refusedMovesInALoop",
+  moved_to: "collections.refusedMovedTo",
+  moves_on: "collections.refusedMovesOn",
+};
 
 /**
  * The library's collections: make one, rename one, delete one, browse one.
@@ -36,7 +50,9 @@ export default function CollectionsPage({ isAdmin }: { isAdmin: boolean }) {
     collections.createError ??
     collections.renameError ??
     collections.removeError ??
-    collections.setAccessError;
+    collections.setPrefixError ??
+    collections.setAccessError ??
+    collections.setMovesError;
 
   return (
     <Page width="narrow">
@@ -56,7 +72,7 @@ export default function CollectionsPage({ isAdmin }: { isAdmin: boolean }) {
       {writeError != null && (
         <div className="mb-4">
           <ErrorState
-            error={writeError}
+            error={inReadersWords(writeError, t, REFUSALS)}
             fallback={t("common.somethingWentWrong")}
           />
         </div>
@@ -131,7 +147,9 @@ function CollectionList({
   const busy =
     collections.isRenaming ||
     collections.isRemoving ||
-    collections.isSettingAccess;
+    collections.isSettingAccess ||
+    collections.isSettingMoves ||
+    collections.isSettingPrefix;
   return (
     <div className="grid gap-3 sm:grid-cols-2">
       {collections.collections.map((collection) => (
@@ -140,10 +158,13 @@ function CollectionList({
           collection={collection}
           isBusy={busy}
           onRename={collections.rename}
+          onSetPrefix={collections.setPrefix}
           onDelete={collections.remove}
           // Only an admin marks a shelf; a member is answered 403, so the
           // control is not offered rather than offered and refused.
           onSetAccess={isAdmin ? collections.setAccess : undefined}
+          onSetMoves={isAdmin ? collections.setMoves : undefined}
+          collections={collections.collections}
         />
       ))}
     </div>

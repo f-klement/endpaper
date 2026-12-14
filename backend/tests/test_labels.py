@@ -292,6 +292,25 @@ class TestWhatALabelCarries:
         [placed] = labels.layout([_copy(1, classifications=both)], LabelKind.SPINE, SPINE_STOCK, DDC).placed
         assert _texts(placed)[:2] == ["823", ".914"]
 
+    def test_a_copy_s_own_call_number_prints_in_place_of_its_class_number(self):
+        [placed] = labels.layout([_copy(1, call_number="823.92")], LabelKind.SPINE, SPINE_STOCK, DDC).placed
+        assert _texts(placed) == ["823", ".92", "LEG"]
+
+    def test_a_copy_with_its_own_call_number_prints_on_a_sheet_of_a_scheme_it_has_no_number_in(self):
+        copy = _copy(1, number=None, call_number="PR6062")
+        [placed] = labels.layout([copy], LabelKind.SPINE, SPINE_STOCK, DDC).placed
+        assert _texts(placed)[0] == "PR6062"
+
+    def test_the_collection_s_prefix_is_the_spine_s_top_line(self):
+        [placed] = labels.layout([_copy(1, prefix="REF")], LabelKind.SPINE, SPINE_STOCK, DDC).placed
+        assert _texts(placed) == ["REF", "823", ".914", "LEG"]
+
+    def test_an_item_label_prints_the_prefix_before_its_call_number(self):
+        options = labels.Options(call_number=True)
+        copy = _copy(1, prefix="REF")
+        [placed] = labels.layout([copy], LabelKind.ITEM, ITEM_STOCK, DDC, options=options).placed
+        assert "REF 823.914" in _texts(placed)
+
     def test_a_long_title_is_shortened_to_the_label_s_width(self):
         title = "A Very Long Title " * 20
         [placed] = labels.layout([_copy(1, title=title)], LabelKind.ITEM, ITEM_STOCK, DDC).placed

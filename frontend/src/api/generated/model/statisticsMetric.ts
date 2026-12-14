@@ -106,4 +106,9 @@ export const StatisticsMetric = {
   reader_app_use: "reader_app_use",
   lcp_licences: "lcp_licences",
   files_held: "files_held",
+  device_uptime: "device_uptime",
+  lectern_use: "lectern_use",
+  print_volume: "print_volume",
+  printer_offline: "printer_offline",
+  visitor_devices: "visitor_devices",
 } as const;

@@ -23,6 +23,7 @@ export interface SettingsUpdate {
   digest_inbox_line_enabled?: boolean | null;
   due_soon_days?: number | null;
   due_soon_patron_mail_enabled?: boolean | null;
+  expiry_patron_mail_enabled?: boolean | null;
   goodreads_lookup_enabled?: boolean | null;
   google_books_api_key?: string | null;
   google_books_enabled?: boolean | null;
@@ -54,9 +55,13 @@ export interface SettingsUpdate {
   overdue_webhook_url?: string | null;
   pickup_lapsing_lead_days?: number | null;
   pickup_patron_mail_enabled?: boolean | null;
+  print_card_at_issue?: boolean | null;
+  print_labels_at_accession?: boolean | null;
+  print_overdue_notices?: boolean | null;
   public_availability_enabled?: boolean | null;
   public_catalogue_enabled?: boolean | null;
   public_catalogue_indexing_enabled?: boolean | null;
+  reshelving_hours?: number | null;
   sru_server_enabled?: boolean | null;
   telegram_bot_token?: string | null;
   telegram_chat_id?: string | null;

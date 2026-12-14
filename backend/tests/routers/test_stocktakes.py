@@ -4,14 +4,14 @@ import json
 
 import pytest
 from fastapi import HTTPException
-from sqlalchemy import event
+from sqlalchemy import event, select
 
 import accession
 import models
 import settings_store
 from database import engine
-from enums import LIVE_PICKUP_STATES, BookFormat, OwnershipStatus, SettingKey
-from models import Book, Collection, Stocktake, StocktakeSighting
+from enums import LIVE_PICKUP_STATES, BookFormat, OwnershipStatus, PrintRole, SettingKey
+from models import Book, Collection, PrintJob, PrintJobItem, Stocktake, StocktakeSighting
 from routers import stocktakes
 from routers.books import FILING_INTO_A_MARKED_COLLECTION
 from schemas import StocktakeSightingsIn
@@ -298,6 +298,22 @@ class TestTickingACopy:
         assert _tick(client, member["headers"], _start(client, member["headers"]), book_id).status_code == 200
         db.expire_all()
         assert db.get(Book, book_id).accession == accession.mint(book_id)
+
+    def test_a_tick_that_numbers_a_copy_queues_its_labels(self, client, member, make_book, db):
+        """Owner, Q128: numbered here, so labelled as at every other door."""
+        book_id = _unnumbered(make_book, member, db)
+        settings_store.set_value(db, SettingKey.PRINT_LABELS_AT_ACCESSION, "true")
+
+        assert _tick(client, member["headers"], _start(client, member["headers"]), book_id).status_code == 200
+        queued = db.execute(
+            select(PrintJob.role, PrintJobItem.book_id)
+            .join(PrintJobItem, PrintJobItem.job_id == PrintJob.id)
+            .order_by(PrintJob.id)
+        ).all()
+        assert [tuple(row) for row in queued] == [
+            (PrintRole.SPINE_LABEL.value, book_id),
+            (PrintRole.ITEM_LABEL.value, book_id),
+        ]
 
     def test_a_tick_stores_the_copys_number_as_a_search_sighting(self, client, member, make_book, db):
         book_id, code = _shelved(make_book, member, db)

@@ -7,15 +7,17 @@
  */
 
 /**
- * A plain paper sheet a declared printer is loaded with, rather than a label stock.
+ * A plain paper a declared printer is loaded with, rather than a label stock.
  *
- * The office sizes Q115 names; a slip's cut layout (ticket 825) is drawn
- * onto one of these. A printer loaded with labels names a stock instead
- * (`models.Printer`).
+ * The office sheets and the two thermal rolls Q115 names; a slip format
+ * (`SlipFormat`) is drawn onto one of these. A printer loaded with labels
+ * names a stock instead (`models.Printer`).
  */
 export type PaperSize = (typeof PaperSize)[keyof typeof PaperSize];
 
 export const PaperSize = {
   a4: "a4",
   a5: "a5",
+  roll_80: "roll_80",
+  roll_58: "roll_58",
 } as const;

@@ -24,4 +24,5 @@ export const OverdueSender = {
   pickup_ready: "pickup_ready",
   pickup_lapsing: "pickup_lapsing",
   due_soon: "due_soon",
+  expiry: "expiry",
 } as const;

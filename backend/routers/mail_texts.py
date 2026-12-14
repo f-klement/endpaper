@@ -190,6 +190,7 @@ _PREVIEWS: Final[Mapping[str, Preview]] = {
     "ready": _notice_preview("ready"),
     "lapsing": _notice_preview("lapsing"),
     "dueSoon": _notice_preview("dueSoon"),
+    "expiry": lambda voice, _linked: notifications.expiry_mail_text(voice, SAMPLE_NAME, SAMPLE_DAY),
     "verify": lambda voice, _linked: accounts.verification_mail_text(
         voice, mail_text.datum(SAMPLE_USERNAME), mail_text.datum(SAMPLE_CODE)
     ),
@@ -220,6 +221,10 @@ _PREVIEWS: Final[Mapping[str, Preview]] = {
     ),
     "lecternFilings": lambda voice, _linked: patron_access.typed_filings_page_text(
         voice, LECTERN_TYPED_FILING_LIMIT.max_attempts
+    ),
+    "printOutage": lambda voice, _linked: notifications.print_outage_text(voice, 4),
+    "paidForYou": lambda voice, _linked: patron_access.paid_for_you_text(
+        voice, SAMPLE_NAME, mail_text.amount(voice, 1250, SAMPLE_CURRENCY), SAMPLE_DAY, None
     ),
     "monthlyReport": _monthly_preview,
     "weeklyReport": _weekly_preview,

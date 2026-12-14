@@ -3,8 +3,10 @@ import { Link } from "react-router-dom";
 
 import {
   LabelRefusal,
+  PrintRole,
   type CardPlanOut,
   type LabelStockOut,
+  type PrintSendIn,
 } from "../../../api/generated/model";
 import { ApiError } from "../../../api/mutator";
 import { Button, Modal } from "../../../components";
@@ -16,6 +18,7 @@ import SheetPickers, {
   type SheetForm,
   type SheetWords,
 } from "../../components/SheetPickers";
+import SendToLabelPrinter from "../../components/SendToLabelPrinter";
 import {
   useCardPrint,
   useCardSheets,
@@ -205,6 +208,19 @@ function PlanSummary({ plan }: { plan: CardPlanOut }) {
   );
 }
 
+/**
+ * The patrons the plan shown places, as one card job; null while the plan is
+ * not the one for the choices, or places nobody.
+ */
+function sendOf(print: UseCardPrintResult): PrintSendIn | null {
+  const placed = print.isPlanning ? [] : (print.plan?.cards ?? []);
+  if (placed.length === 0) return null;
+  return {
+    role: PrintRole.library_card,
+    patron_ids: [...new Set(placed.map((card) => card.patron_id))],
+  };
+}
+
 /** Download the PDF, and what became of the last try. */
 function DownloadAction({ print }: { print: UseCardPrintResult }) {
   const { t } = useTranslation();
@@ -222,6 +238,7 @@ function DownloadAction({ print }: { print: UseCardPrintResult }) {
         >
           {t("labels.download")}
         </Button>
+        <SendToLabelPrinter job={sendOf(print)} />
       </div>
       {print.fileError != null && (
         <p

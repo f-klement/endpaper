@@ -61,7 +61,15 @@ from accounts import RESET_CODE_TTL, generate_code, normalise_code, spend_a_comp
 from auth import hash_password, verify_password
 from config import auth_mode, secret_key
 from database import SessionLocal, log_on_commit
-from enums import AuthMode, CodeDelivery, ContactNotice, PasswordSetVia, PatronCodePurpose, SettingKey
+from enums import (
+    AuthMode,
+    CodeDelivery,
+    ContactNotice,
+    PasswordSetVia,
+    PatronCodePurpose,
+    PatronMessageKind,
+    SettingKey,
+)
 from models import (
     Book,
     Patron,
@@ -70,6 +78,7 @@ from models import (
     PatronSession,
     PatronSignInFailure,
     Pickup,
+    Receipt,
     User,
     ValidationCaller,
 )
@@ -319,7 +328,8 @@ _RESET_MAILS_KEY: Final = "reset mails"
 class AskedResets:
     """What a forgotten password request leaves to send: the mails, and whether to page."""
 
-    mails: list[MailParts]
+    #: Each mail with the patron it goes to, for their message log.
+    mails: list[tuple[int, MailParts]]
     #: This request's mail reached `RESET_MAIL_CEILING`.
     page: bool = False
 
@@ -350,12 +360,12 @@ def request_reset(db: Session, name_or_address: str, now: datetime) -> AskedRese
         for account, patron in rows
         if account.username == wanted or (patron.email or "").strip().lower() == wanted
     ]
-    mails: list[MailParts] = []
+    mails: list[tuple[int, MailParts]] = []
     page = False
     for account, patron in held:
         mail, reached = _reset_mail(db, account, patron, now)
         page = page or reached
-        mails.extend([mail] if mail is not None else [])
+        mails.extend([(patron.id, mail)] if mail is not None else [])
     db.commit()
     return AskedResets(mails, page)
 
@@ -698,6 +708,49 @@ def lectern_request_text(
     return mail_text.say(voice, "lecternRequest.subject"), body
 
 
+def paid_for_you_notice(db: Session, patron: Patron, receipt: Receipt) -> MailParts | None:
+    """Tell a patron that somebody paid toward their fees at the desk, or None if it cannot go (Q161).
+
+    **The amount and the library's day, and the payer only where they agreed
+    to be named**: never a title nor a fee line, since the patron owes the
+    payer no account of what the money settled, and never the member who
+    took it. At the patron's own address alone, as `password_notice` goes.
+    """
+    config = _mail_to(db, patron)
+    if config is None:
+        return None
+    voice = mail_text.voice(db)
+    day = receipt.taken_at.replace(tzinfo=UTC).astimezone(fees.zone(db) or UTC).date()
+    amount = mail_text.amount(voice, receipt.total_minor, receipt.currency)
+    payer = None if receipt.payer_name is None else mail_text.datum(receipt.payer_name)
+    subject, body = paid_for_you_text(voice, patron.full_name, amount, day, payer)
+    return config, subject, body
+
+
+def paid_for_you_text(
+    voice: mail_text.Voice,
+    name: str | None,
+    amount: mail_text.Datum,
+    day: date,
+    payer: mail_text.Datum | None,
+) -> tuple[mail_text.Said, mail_text.Said]:
+    """The payment notice in `voice`, subject and body: a greeting, who paid what and when, the record."""
+    greeting = (
+        mail_text.say(voice, "patron.greeting", name=mail_text.datum(name))
+        if name
+        else mail_text.say(voice, "patron.greetingUnnamed")
+    )
+    paid_on = mail_text.long_date(voice, day)
+    said = (
+        mail_text.say(voice, "paidForYou.body", amount=amount, date=paid_on)
+        if payer is None
+        else mail_text.say(voice, "paidForYou.bodyNamed", payer=payer, amount=amount, date=paid_on)
+    )
+    record = mail_text.say(voice, "paidForYou.record")
+    lines = [greeting, "", said, "", record, *mail_text.closing(voice, "paidForYou")]
+    return mail_text.say(voice, "paidForYou.subject"), mail_text.lines(lines)
+
+
 def unknown_cards_page_text(voice: mail_text.Voice, count: int) -> tuple[mail_text.Said, mail_text.Said]:
     """The page about a Lectern closed to typed cards after `count` unknown numbers, in `voice`."""
     text = mail_text.say(voice, "page.lecternUnknownCards.text", count=count)
@@ -716,6 +769,8 @@ class _Typed:
 
     mail: MailParts | None = None
     page: tuple[mail_text.Said, mail_text.Said] | None = None
+    #: The holder the mail goes to, for their message log.
+    patron_id: int | None = None
 
 
 def file_typed_request(lectern_id: int, book_id: int, card_number: str, at: datetime) -> None:
@@ -740,7 +795,7 @@ def file_typed_request(lectern_id: int, book_id: int, card_number: str, at: date
         return
     if typed.page is not None:
         notifications.page_admins_off_the_request(*typed.page)
-    _send_typed(typed.mail)
+    _send_typed(typed)
 
 
 def _file_typed(db: Session, lectern_id: int, book_id: int, card_number: str, at: datetime) -> _Typed:
@@ -764,7 +819,9 @@ def _file_typed(db: Session, lectern_id: int, book_id: int, card_number: str, at
         return _Typed(page=page)
     outcome = _typed_outcome(db, patron.id, book, at)
     db.commit()
-    return _Typed(mail=lectern_request_notice(db, patron, book.title, outcome), page=page)
+    return _Typed(
+        mail=lectern_request_notice(db, patron, book.title, outcome), page=page, patron_id=patron.id
+    )
 
 
 def _closing_page(
@@ -820,18 +877,20 @@ def _typed_outcome(db: Session, patron_id: int, book: Book, at: datetime) -> Lec
     return "filed" if isinstance(filed, Pickup) else "queued"
 
 
-def _send_typed(mail: MailParts | None) -> None:
-    """Send the holder's mail, if there is one; a failure is logged by type, never raised."""
-    if mail is None:
+def _send_typed(typed: _Typed) -> None:
+    """Send the holder's mail, if any, and log it on their record; a failure is logged, never raised."""
+    if typed.mail is None or typed.patron_id is None:
         return
     try:
-        mailer.send(*mail)
+        mailer.send(*typed.mail)
     except Exception as error:  # noqa: BLE001  after the response, so it reaches nobody
         logger.error(
             "Could not mail a card's holder about a typed request: %s",
             type(error).__name__,
             extra=logs.event("patron_mail.failed", error=type(error).__name__),
         )
+        return
+    patrons.log_sent(typed.patron_id, PatronMessageKind.TYPED_REQUEST)
 
 
 #: A stand in recipient, so the transport can be judged once for a whole page of
@@ -1153,6 +1212,8 @@ def sign_in(
     session = PatronSession(account_id=account.id, device_id=device, started_at=now, last_seen_at=now)
     account.last_sign_in_at = now
     db.add(session)
+    door = tallies.SearchDoor.PUBLIC if device is None else tallies.SearchDoor.LECTERN
+    tallies.count(db, tallies.Measure.SIGN_IN, now, tallies.Dims(detail=door.value))
     db.commit()
     logger.info(
         "Patron account id %d signed in, session id %d",

@@ -164,12 +164,13 @@ UNMARKED_WITHHELD: dict[str, str] = {
 
 #: The calls that publish a withheld column, because the sweep runs in library
 #: mode, and the columns each publishes: `location`, by `LibraryBookOut` (owner,
-#: Q32 of the onboarding design). Each column's marked value is struck from that
+#: Q32 of the onboarding design), and `call_number`, by its `call_numbers` (owner,
+#: Q356). Each column's marked value is struck from that
 #: call's response before the withheld sweep reads it, so every other withheld
 #: column, and the location on every other call, is still swept.
 PUBLISHED_IN_LIBRARY_MODE: dict[str, tuple[str, ...]] = {
-    "GET /api/public/books": ("location",),
-    "GET /api/public/books/{book_id}": ("location",),
+    "GET /api/public/books": ("location", "call_number"),
+    "GET /api/public/books/{book_id}": ("location", "call_number"),
 }
 
 #: Query strings applied to every call, rather than one per route.
@@ -303,6 +304,10 @@ UNAUTHENTICATED: dict[str, str] = {
         "copy, answering the time it was filed, whether it queued and their own place, and "
         "nothing of the copy, 401 without a session"
     ),
+    "POST /api/patron/reports": (
+        "the signed in patron telling the library what is wrong with a copy the public catalogue "
+        "shows, 404 for any other copy, answering nothing but an empty 204, 401 without a session"
+    ),
     "POST /api/patron/requests/withdraw": (
         "withdrawing the signed in patron's own live request, with no body, 401 without a session"
     ),
@@ -322,6 +327,18 @@ UNAUTHENTICATED: dict[str, str] = {
     "PUT /api/patron/holds/{hold_id}": (
         "the signed in patron setting the two dates on one of their own waiting holds, 404 for "
         "any other hold, answering their own Waiting list, 401 without a session"
+    ),
+    "GET /api/patron/list": (
+        "the signed in patron's own private list, by title, author and the day kept, titled "
+        "through `shelf.titles_listed_by` for the session's patron alone, 401 without a session"
+    ),
+    "POST /api/patron/list": (
+        "the signed in patron keeping the title of a copy the public catalogue shows, 404 for "
+        "any other copy, answering that one entry, 401 without a session"
+    ),
+    "DELETE /api/patron/list/{entry_id}": (
+        "taking one title off the signed in patron's own list, with no body, 404 for any other "
+        "entry, 401 without a session"
     ),
     "PUT /api/patron/forgetting": (
         "the signed in patron's own switch to forget their returned loans, 401 without a session"

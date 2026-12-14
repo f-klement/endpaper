@@ -23,6 +23,7 @@ export * from "./pickups/pickups.ts";
 export * from "./printing/printing.ts";
 export * from "./public/public.ts";
 export * from "./readwise/readwise.ts";
+export * from "./record-reports/record-reports.ts";
 export * from "./settings/settings.ts";
 export * from "./stations/stations.ts";
 export * from "./statistics/statistics.ts";

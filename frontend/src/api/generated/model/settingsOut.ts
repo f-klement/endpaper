@@ -24,6 +24,7 @@ export interface SettingsOut {
    */
   due_soon_days?: number;
   due_soon_patron_mail_enabled?: boolean;
+  expiry_patron_mail_enabled?: boolean;
   goodreads_lookup_enabled: boolean;
   google_books_api_key_from_env?: boolean;
   google_books_api_key_preview: string;
@@ -74,10 +75,18 @@ export interface SettingsOut {
    */
   pickup_lapsing_lead_days?: number;
   pickup_patron_mail_enabled?: boolean;
+  print_card_at_issue?: boolean;
+  print_labels_at_accession?: boolean;
+  print_overdue_notices?: boolean;
   public_availability_enabled?: boolean;
   public_catalogue_enabled?: boolean;
   public_catalogue_indexing_enabled?: boolean;
   public_catalogue_published?: boolean;
+  /**
+   * @minimum 0
+   * @maximum 168
+   */
+  reshelving_hours?: number;
   setup_pending?: boolean;
   sru_server_enabled?: boolean;
   telegram_bot_token_from_env?: boolean;

@@ -99,3 +99,42 @@ export function headingText(heading: {
 }): string {
   return heading.label ?? heading.number;
 }
+
+/**
+ * Each held copy's call number as its spine label reads it (owner, Q356): its
+ * shelf's prefix, then its own number, else `classNumbers`, the title's class
+ * numbers as the caller draws them. The order `BookTable`'s call number cell
+ * follows, so a reader and a member read one copy alike. Empty for a title
+ * whose copies carry neither, which the server leaves out.
+ */
+export function copyCallNumbers(
+  marks:
+    | readonly { prefix?: string | null; number?: string | null }[]
+    | undefined,
+  classNumbers = "",
+): string[] {
+  return (marks ?? []).map((mark) =>
+    [mark.prefix, mark.number || classNumbers].filter(Boolean).join(" "),
+  );
+}
+
+/** The schemes that place a book on a shelf, as the library table's call number column reads them. */
+const SHELF_SCHEMES: ReadonlySet<string> = new Set([
+  ClassificationScheme.ddc,
+  ClassificationScheme.lcc,
+]);
+
+/**
+ * A title's class numbers in the schemes that place it on a shelf, each named,
+ * as a reader's page draws them under a copy with no own number: what
+ * `copyCallNumbers` takes as its `classLine`.
+ */
+export function classLine(
+  classifications: readonly { scheme: string; number: string }[] | undefined,
+  t: Translate,
+): string {
+  return (classifications ?? [])
+    .filter((entry) => SHELF_SCHEMES.has(entry.scheme))
+    .map((entry) => `${schemeLabel(entry.scheme, t)} ${entry.number}`)
+    .join(" · ");
+}

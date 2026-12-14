@@ -86,6 +86,7 @@ from models import (
     PatronAccount,
     PatronCategory,
     PendingHeading,
+    Printer,
     Receipt,
     Refund,
     SearchTerm,
@@ -420,6 +421,22 @@ def _digital(code: str, grains: frozenset[Grain], *sources: Source) -> Metric:
     )
 
 
+def _device(code: str, privacy: Privacy, *sources: Source) -> Metric:
+    """A figure of the joined devices and their printers over the whole months of the period (design 4.11).
+
+    Its parts are a month row's key, a station or a detail (Q214 B), so it
+    takes no grain finer than the month, and nothing narrows it.
+    """
+    return Metric(
+        code=code,
+        tab=StatisticsTab.DEVICES,
+        sources=frozenset(sources),
+        grains=_MONTH_GRAINS,
+        filters=_TALLY_FILTERS,
+        privacy=privacy,
+    )
+
+
 #: Every figure, by its key. Sources name only what is built: a tally or a
 #: snapshot joins a metric's sources with the phase that writes it.
 METRICS: Final[Mapping[StatisticsMetric, Metric]] = MappingProxyType(
@@ -619,6 +636,13 @@ METRICS: Final[Mapping[StatisticsMetric, Metric]] = MappingProxyType(
         StatisticsMetric.READER_APP_USE: _digital("DIG6", _MONTH_GRAINS, Source.TALLY),
         StatisticsMetric.LCP_LICENCES: _digital("DIG7", _MONTH_GRAINS, Source.TALLY),
         StatisticsMetric.FILES_HELD: _state_now(StatisticsTab.DIGITAL, "DIG8", _RECORD_FILTERS),
+        # A station is one member's, so its time online and away is an admin's alone (Q302).
+        StatisticsMetric.DEVICE_UPTIME: _device("DEV2", Privacy.SYSTEM, Source.TALLY),
+        StatisticsMetric.LECTERN_USE: _device("DEV4", Privacy.ITEM_FREE, Source.TALLY),
+        # A job count names no copy, as money's counts do not (`tallies.count_printed`).
+        StatisticsMetric.PRINT_VOLUME: _device("DEV5", Privacy.ITEM_FREE, Source.TALLY),
+        StatisticsMetric.PRINTER_OFFLINE: _device("DEV6", Privacy.SYSTEM, Source.TALLY, Source.LIVE),
+        StatisticsMetric.VISITOR_DEVICES: _device("DEV7", Privacy.ITEM_FREE, Source.TALLY, Source.LIVE),
     }
 )
 
@@ -2770,6 +2794,252 @@ def _station_transactions(ask: _Ask) -> Reading:
     return Reading(sum(counted.values()), parts, complete=complete)
 
 
+def _device_uptime(ask: _Ask) -> Reading:
+    """DEV2: the percent of the whole months read each device was online, by its label; the value their mean.
+
+    A device's share is of the time it was joined in those months up to now:
+    from its joining to its revocation or the end of its pass. Every device
+    joined then is a part, one never seen at 0. Two sharing a label read as
+    one, their seconds online over their seconds joined, as DEV3 sums them;
+    one deleted since is no part, its joining gone with it.
+    """
+    rows, complete = _month_sums(ask, TallyMonth.station_id, (tallies.Measure.DEVICE_ONLINE,))
+    online = {station_id: value or 0 for station_id, value in rows}
+    window = _months_read(ask)
+    seconds: dict[str, Counter[str]] = {}
+    if window is not None:
+        for station in _joined_in(ask, *window):
+            summed = seconds.setdefault(station.label, Counter())
+            summed.update(online=online.get(station.id, 0), joined=_joined_seconds(station, *window))
+    shares = {label: _share(summed["online"], summed["joined"]) for label, summed in seconds.items()}
+    value = round(sum(shares.values()) / len(shares)) if shares else 0
+    return Reading(value, tuple(sorted(shares.items())), complete=complete)
+
+
+def _months_read(ask: _Ask) -> tuple[datetime, datetime] | None:
+    """The first and end instants of the whole months inside the period, naive UTC, ending by now."""
+    months = _whole_months(ask.span)
+    if months is None:
+        return None
+    first, last = months
+    return _instant(ask.db, _first_of(first)), min(_instant(ask.db, _first_of(last + 1)), ask.now)
+
+
+def _joined_in(ask: _Ask, start: datetime, end: datetime) -> list[Station]:
+    """The devices joined at some instant between `start` and `end`, by label."""
+    return list(
+        ask.db.scalars(
+            select(Station)
+            .where(Station.enrolled_at.is_not(None), Station.enrolled_at < end, Station.expires_at > start)
+            .where(or_(Station.revoked_at.is_(None), Station.revoked_at > start))
+            .order_by(Station.label, Station.id)
+        )
+    )
+
+
+def _joined_seconds(station: Station, start: datetime, end: datetime) -> int:
+    """The seconds between `start` and `end` that `station` was joined, its pass live and not revoked."""
+    since = max(start, station.enrolled_at or end)
+    until = min(end, *(stamp for stamp in (station.revoked_at, station.expires_at) if stamp is not None))
+    return max(0, int((until - since).total_seconds()))
+
+
+def _share(online: int, joined: int) -> int:
+    """`online` seconds as a percent of `joined`, at most 100; 0 where it was joined for none."""
+    return min(100, round(100 * online / joined)) if joined else 0
+
+
+@dataclass(frozen=True)
+class DeviceDays:
+    """One Lectern's share online of each day read, in percent, by its label now and its id."""
+
+    station_id: int
+    label: str
+    shares: tuple[int, ...]
+
+
+@dataclass(frozen=True)
+class DeviceUptime:
+    """DEV2 per Lectern per day: the first day read, and each Lectern's shares from it on."""
+
+    first: date | None
+    devices: tuple[DeviceDays, ...]
+    complete: bool
+
+
+def device_uptime(db: Session, chosen: Period, now: datetime) -> DeviceUptime:
+    """DEV2 per Lectern per day over the whole months inside `chosen`, up to today (design 4.11's strip).
+
+    **Lecterns alone** (owner, Q361): a Lectern acts as nobody, while a
+    member's station is that member's presence, which keeps no day at all
+    (`tallies.count_seen`). A day's share is of the time the Lectern was
+    joined that day, as the tile's is of the months (`_device_uptime`).
+    Admins alone (Q302): the router refuses everybody else, so this reads
+    every row.
+    """
+    ask = _Ask(db, chosen, now, admin=True)
+    window = _months_read(ask)
+    if window is None:
+        return DeviceUptime(None, (), complete=False)
+    # The last day is the one holding the window's last instant: today, or a month's last day.
+    first, last = today(db, window[0]), today(db, window[1] - timedelta(microseconds=1))
+    days = [first + timedelta(days=offset) for offset in range(max((last - first).days + 1, 0))]
+    bounds = [min(_instant(db, day), now) for day in [*days, first + timedelta(days=len(days))]]
+    online = _online_by_day(ask)
+    devices = tuple(
+        DeviceDays(
+            station.id,
+            station.label,
+            tuple(
+                _share(online[station.id, day], _joined_seconds(station, bounds[at], bounds[at + 1]))
+                for at, day in enumerate(days)
+            ),
+        )
+        for station in _joined_in(ask, *window)
+        if station.kind == StationKind.VISITOR
+    )
+    return DeviceUptime(first, devices, _tallied_whole(ask) and _month_aligned(chosen))
+
+
+def _online_by_day(ask: _Ask) -> Counter[tuple[int, date]]:
+    """Each Lectern's seconds online on each day of the whole months read, from the month rows' day detail.
+
+    A member's station's rows carry no day, so they are left out here.
+    """
+    months = _whole_months(ask.span)
+    found: Counter[tuple[int, date]] = Counter()
+    if months is None:
+        return found
+    index = TallyMonth.year * 12 + TallyMonth.month - 1
+    keys = (TallyMonth.station_id, TallyMonth.year, TallyMonth.month, TallyMonth.detail)
+    rows = (
+        ask.db.query(*keys, func.sum(TallyMonth.value))
+        .filter(TallyMonth.measure == tallies.Measure.DEVICE_ONLINE.value, index.between(*months))
+        .filter(TallyMonth.detail != tallies.NONE_CODE)
+        .group_by(*keys)
+        .all()
+    )
+    for station_id, year, month, day, value in rows:
+        found[station_id, date(year, month, int(day))] += value or 0
+    return found
+
+
+def _lectern_use(ask: _Ask) -> Reading:
+    """DEV4: patrons signed in at a Lectern in the period, beside the searches and the requests made there.
+
+    A request is a card typed at a Lectern (`PICKUP_FILED` and `HOLD_PLACED`
+    under `lectern`) or one a patron signed in there filed (`LECTERN_REQUEST`).
+    """
+    lectern = tallies.SearchDoor.LECTERN.value
+    sign_ins, complete = _detail_counts(ask, tallies.Measure.SIGN_IN)
+    searches, _ = _detail_counts(ask, tallies.Measure.SEARCH)
+    pickups, _ = _detail_counts(ask, tallies.Measure.PICKUP_FILED)
+    holds, _ = _detail_counts(ask, tallies.Measure.HOLD_PLACED)
+    requests = pickups.get(lectern, 0) + holds.get(lectern, 0)
+    requests += _month_total(ask, tallies.Measure.LECTERN_REQUEST)
+    parts = (("searches", searches.get(lectern, 0)), ("requests", requests))
+    return Reading(sign_ins.get(lectern, 0), parts, complete=complete)
+
+
+def _detail_counts(ask: _Ask, measure: tallies.Measure) -> tuple[dict[str, int], bool]:
+    """`measure` over the whole months of the period by its detail, and whether that is all of it."""
+    rows, complete = _month_sums(ask, TallyMonth.detail, (measure,))
+    return {code: value or 0 for code, value in rows}, complete
+
+
+def _month_total(ask: _Ask, measure: tallies.Measure) -> int:
+    """`measure` over the whole months of the period, every detail together."""
+    return sum(_detail_counts(ask, measure)[0].values())
+
+
+#: DEV5's parts beside the roles: no `PrintRole` takes one of these names.
+PRINT_PARTS: Final = ("by_hand", "lapsed", "wait_minutes")
+
+
+def _print_volume(ask: _Ask) -> Reading:
+    """DEV5: print jobs sent in the period, by role, beside those sent by hand,
+    the leases that lapsed, and the mean wait from queueing in whole minutes."""
+    printed, complete = _detail_counts(ask, tallies.Measure.PRINTED)
+    total = sum(printed.values())
+    wait = _month_total(ask, tallies.Measure.PRINT_WAIT_MINUTES)
+    by_hand, lapsed, mean = (
+        _month_total(ask, tallies.Measure.PRINTED_BY_HAND),
+        _month_total(ask, tallies.Measure.PRINT_LAPSED),
+        wait // total if total else 0,
+    )
+    beside = tuple(zip(PRINT_PARTS, (by_hand, lapsed, mean), strict=True))
+    return Reading(total, tuple(sorted(printed.items())) + beside, complete=complete)
+
+
+def _printer_offline(ask: _Ask) -> Reading:
+    """DEV6: the minutes each printer's station was away while the library was open, in the whole months read.
+
+    Each printer declared now, as "station label / printer name", on a
+    station not revoked. A station away now adds the gap since it was last
+    seen, up to the end of its pass, which its next stamp would count
+    (`tallies.count_seen`). The value sums the stations, so one with two
+    printers counts its minutes once. **No value, marked partial, while no
+    opening hours or no zone are set** (owner, Q362): no second can be
+    called open then, and none was counted.
+    """
+    if tallies.opening(ask.db) is None:
+        return Reading(0, complete=False, withheld=True)
+    rows, complete = _month_sums(ask, TallyMonth.station_id, (tallies.Measure.DEVICE_AWAY_OPEN,))
+    away = Counter({station_id: value or 0 for station_id, value in rows})
+    window = _months_read(ask)
+    minutes: dict[str, int] = {}
+    by_station: dict[int, int] = {}
+    for printer, station in ask.db.execute(
+        select(Printer, Station)
+        .join(Station, Printer.station_id == Station.id)
+        .where(Station.revoked_at.is_(None))
+    ).tuples():
+        seconds = away[station.id] + (_away_now(ask, station, *window) if window is not None else 0)
+        minutes[f"{station.label} / {printer.name}"] = by_station[station.id] = seconds // 60
+    return Reading(sum(by_station.values()), tuple(sorted(minutes.items())), complete=complete)
+
+
+def _away_now(ask: _Ask, station: Station, start: datetime, end: datetime) -> int:
+    """The open seconds between `start` and `end` of the gap `station` is away in now, not yet counted.
+
+    The gap ends with the pass: a station whose pass ran out is never seen
+    again (joining again makes a new one), so nothing would settle it.
+    """
+    seen = station.last_seen_at or station.enrolled_at
+    if seen is None:
+        return 0
+    until = min(end, station.expires_at or end)
+    return sum(
+        seconds
+        for _, seconds in tallies.open_seconds(ask.db, max(start, seen + tallies.ONLINE_WITHIN), until)
+    )
+
+
+def _visitor_devices(ask: _Ask) -> Reading:
+    """DEV7: Lecterns joined in the whole months read, beside those revoked and the passes that ran out.
+
+    A pass ran out where it ended in those months, up to now, without being
+    revoked first; that is read from the stations now, a revocation since
+    leaving it counted. No pass is renewed: a Lectern whose pass ends is
+    joined again as a new device, and counts as joined.
+    """
+    kind = StationKind.VISITOR.value
+    joined, complete = _detail_counts(ask, tallies.Measure.DEVICE_JOINED)
+    revoked, _ = _detail_counts(ask, tallies.Measure.DEVICE_REVOKED)
+    window = _months_read(ask)
+    ended = 0
+    if window is not None:
+        start, end = window
+        ended = (
+            ask.db.query(func.count(Station.id))
+            .filter(Station.kind == kind, Station.expires_at >= start, Station.expires_at < end)
+            .filter(or_(Station.revoked_at.is_(None), Station.revoked_at > Station.expires_at))
+            .scalar()
+        ) or 0
+    parts = (("revoked", revoked.get(kind, 0)), ("passes_ended", ended))
+    return Reading(joined.get(kind, 0), parts, complete=complete)
+
+
 # ── Discovery and the lookups (design 4.16, HRS7, CAT10) ──────────────────────
 
 
@@ -3989,6 +4259,11 @@ _READERS: Final[Mapping[StatisticsMetric, Callable[[_Ask], Reading]]] = MappingP
         StatisticsMetric.READER_APP_USE: _reader_app_use,
         StatisticsMetric.LCP_LICENCES: _lcp_licences,
         StatisticsMetric.FILES_HELD: _files_held,
+        StatisticsMetric.DEVICE_UPTIME: _device_uptime,
+        StatisticsMetric.LECTERN_USE: _lectern_use,
+        StatisticsMetric.PRINT_VOLUME: _print_volume,
+        StatisticsMetric.PRINTER_OFFLINE: _printer_offline,
+        StatisticsMetric.VISITOR_DEVICES: _visitor_devices,
     }
 )
 

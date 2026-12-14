@@ -1,10 +1,10 @@
-/** Tests for src/pages/SettingsPage/DevicesSettingsPage/components/QrCode.tsx. */
+/** Tests for src/components/QrCode.tsx. */
 
 import { screen } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 
-import QrCode from "../../../../../src/pages/SettingsPage/DevicesSettingsPage/components/QrCode";
-import { renderLocalised } from "../../../../utils";
+import QrCode from "../../src/components/QrCode";
+import { renderLocalised } from "../utils";
 
 function modules(value: string): string[] {
   const { unmount } = renderLocalised(<QrCode value={value} label="code" />);

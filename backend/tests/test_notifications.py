@@ -25,6 +25,7 @@ from zoneinfo import ZoneInfo
 import httpx
 import pytest
 import respx
+from sqlalchemy import select
 from sqlalchemy.exc import OperationalError
 
 import circulation
@@ -33,11 +34,32 @@ import mail_text
 import mailer
 import notifications
 import patrons
+import printing
 import settings_store
 from database import SessionLocal, engine
-from enums import FeePer, Locale, OverdueNotifyReason, OverdueSender, PickupState, SettingKey, Ticker
+from enums import (
+    FeePer,
+    Locale,
+    OverdueNotifyReason,
+    OverdueSender,
+    PickupState,
+    PrintRole,
+    SettingKey,
+    Ticker,
+)
 from mail_text import Said
-from models import Book, Loan, MailTextOverride, Patron, Pickup, TallyMonth, User
+from models import (
+    Book,
+    Loan,
+    MailTextOverride,
+    Patron,
+    PatronMessage,
+    Pickup,
+    PrintJob,
+    PrintJobItem,
+    TallyMonth,
+    User,
+)
 from schemas.fees import FeeTermsIn
 from tests.conftest import forget_any_encryption_key
 from tests.helpers import a_minute_ago, a_pickup, rendered_records
@@ -740,6 +762,21 @@ async def test_a_purge_beats_under_its_modules_name(db, monkeypatch):
     await _ticks(monkeypatch, purge)
     db.expire_all()
     assert settings_store.heartbeats(db)[Ticker.SNAPSHOTS].ok is False
+
+
+async def test_a_purge_runs_off_the_event_loop(db, monkeypatch):
+    """A batch of copies moved off a New shelf would stall every request on the loop."""
+    ran_on: list[int] = []
+
+    def purge(_db, _now) -> None:
+        ran_on.append(threading.get_ident())
+
+    purge.__module__ = "ageing"
+    await _ticks(monkeypatch, purge)
+    db.expire_all()
+    (thread,) = ran_on
+    assert thread != threading.get_ident()
+    assert settings_store.heartbeats(db)[Ticker.AGEING].ok is True
 
 
 async def test_a_chore_is_awaited_on_the_tick_and_beats_under_its_modules_name(db, monkeypatch):
@@ -2245,6 +2282,8 @@ class TestEverySenderSettingIsOwned:
             SettingKey.DIGEST_INBOX_LINE_ENABLED,
             # The last desk counts sent, a record like the one above (owner, Q287).
             SettingKey.DESK_LINE_SENT,
+            # The print outage last told, the same kind of record (Q123).
+            SettingKey.PRINT_OUTAGE_TOLD,
         }
         owned = {key for keys in notifications._CONFIGURED_BY.values() for key in keys}
         read = set()
@@ -2372,6 +2411,74 @@ def _patron_entry(result):
     return next(entry for entry in result["senders"] if entry["sender"] is OverdueSender.PATRON_MAIL)
 
 
+def _posted(db, loan):
+    """`loan`, its patron given a postal address a letter can reach."""
+    patron = loan.loaned_to_patron
+    patron.street, patron.postcode, patron.city = "Main Street", "1010", "Vienna"
+    db.commit()
+    return loan
+
+
+def _queued_notices(db) -> list[int | None]:
+    """The patrons every printed overdue notice job names, in the order they were queued."""
+    return list(
+        db.scalars(
+            select(PrintJobItem.patron_id)
+            .join(PrintJob)
+            .where(PrintJob.role == PrintRole.OVERDUE_NOTICE)
+            .order_by(PrintJobItem.id)
+        )
+    )
+
+
+class TestThePrintedNotice:
+    """`notice_letters`: what a printed overdue notice says, read as it prints (ticket 876)."""
+
+    def test_a_letter_goes_to_the_postal_address_and_names_what_is_overdue(self, db, admin, lend_to_patron):
+        loan = lend_to_patron(name="Lee", email=None, title="Dune")
+        patron = loan.loaned_to_patron
+        patron.given_names, patron.street, patron.house_number = "Ada", "Main Street", "4"
+        patron.postcode, patron.city = "1010", "Vienna"
+        db.commit()
+
+        (letter,) = notifications.notice_letters(db, db.get(User, admin["user"]["id"]), [patron.id], now())
+
+        assert letter.address == ("Ada Lee", "Main Street 4", "1010 Vienna")
+        assert any("Dune" in line for line in letter.body)
+
+    def test_a_part_of_the_address_left_blank_leaves_no_gap(self, db, admin, lend_to_patron):
+        loan = lend_to_patron(name="Lee", email=None, title="Dune")
+        patron = loan.loaned_to_patron
+        patron.street, patron.postcode = "Main Street", "1010"
+        db.commit()
+
+        (letter,) = notifications.notice_letters(db, db.get(User, admin["user"]["id"]), [patron.id], now())
+
+        assert letter.address == ("Lee", "Main Street", "1010")
+
+    def test_a_patron_with_nothing_overdue_any_more_gets_no_letter(self, db, admin, lend_to_patron):
+        loan = lend_to_patron(name="Lee", email=None, title="Dune")
+        loan.returned_at = now()
+        db.commit()
+
+        viewer = db.get(User, admin["user"]["id"])
+        assert notifications.notice_letters(db, viewer, [loan.loaned_to_patron_id], now()) == []
+
+    def test_a_title_the_printing_admin_may_not_see_prints_as_untitled(
+        self, db, admin, member, lend_to_patron
+    ):
+        loan = lend_to_patron(name="Lee", email=None, title="Diary")
+        book = db.get(Book, loan.book_id)
+        book.is_private, book.added_by_user_id = True, member["user"]["id"]
+        db.commit()
+
+        viewer = db.get(User, admin["user"]["id"])
+        (letter,) = notifications.notice_letters(db, viewer, [loan.loaned_to_patron_id], now())
+
+        assert not any("Diary" in line for line in letter.body)
+        assert any("Untitled" in line for line in letter.body)
+
+
 class TestThePatronsOwnNotice:
     @pytest.mark.asyncio
     async def test_each_patron_is_mailed_their_own_loans_and_no_one_elses(
@@ -2431,6 +2538,96 @@ class TestThePatronsOwnNotice:
         assert _patron_entry(result)["reason"] is OverdueNotifyReason.NO_ADDRESS
         db.refresh(loan)
         assert (loan.notified_at, loan.patron_notified_at) == (None, None)
+
+    @pytest.mark.asyncio
+    async def test_a_patron_with_no_address_goes_to_the_print_queue_where_paper_is_asked_for(
+        self, db, patron_mail_on, lend_to_patron, sent_mail
+    ):
+        """Ticket 876: queued as a printed notice, stamped like a patron mailed, and no fault reported."""
+        settings_store.set_value(db, SettingKey.PRINT_OVERDUE_NOTICES, "true")
+        loan = _posted(db, lend_to_patron(name="Ada", email=None, title="Dune"))
+
+        result = await notifications.run_digest(patron_mail_on)
+
+        db.refresh(loan)
+        assert sent_mail == []
+        assert _queued_notices(db) == [loan.loaned_to_patron_id]
+        assert (_patron_entry(result)["reason"], loan.patron_notified_at is not None) == (None, True)
+
+    @pytest.mark.asyncio
+    async def test_a_patron_with_no_postal_address_either_is_still_reported_where_paper_is_asked_for(
+        self, db, patron_mail_on, lend_to_patron, sent_mail
+    ):
+        """A letter with nowhere to go is no notice: the fault stays, so staff add an address."""
+        settings_store.set_value(db, SettingKey.PRINT_OVERDUE_NOTICES, "true")
+        loan = lend_to_patron(name="Ada", email=None, title="Dune")
+        loan.loaned_to_patron.street = "Main Street"
+        db.commit()
+
+        result = await notifications.run_digest(patron_mail_on)
+
+        db.refresh(loan)
+        assert _queued_notices(db) == []
+        reported = (_patron_entry(result)["reason"], loan.patron_notified_at)
+        assert reported == (OverdueNotifyReason.NO_ADDRESS, None)
+
+    @pytest.mark.asyncio
+    async def test_a_patron_with_an_email_address_is_mailed_and_not_queued_where_paper_is_asked_for(
+        self, db, patron_mail_on, lend_to_patron, sent_mail
+    ):
+        settings_store.set_value(db, SettingKey.PRINT_OVERDUE_NOTICES, "true")
+        _posted(db, lend_to_patron(name="Ada", email="ada@example.org", title="Dune"))
+
+        await notifications.run_digest(patron_mail_on)
+
+        mailed = [config.recipients for config, *_ in sent_mail]
+        assert (mailed, _queued_notices(db)) == ([("ada@example.org",)], [])
+
+    @pytest.mark.asyncio
+    async def test_a_mail_server_failure_does_not_keep_a_later_patron_off_the_paper(
+        self, db, patron_mail_on, lend_to_patron, monkeypatch
+    ):
+        settings_store.set_value(db, SettingKey.PRINT_OVERDUE_NOTICES, "true")
+        lend_to_patron(name="Ada", email="ada@example.org", title="Dune")
+        later = _posted(db, lend_to_patron(name="Bo", email=None, title="Emma"))
+
+        def send(config, subject, body):
+            raise smtplib.SMTPServerDisconnected("gone")
+
+        monkeypatch.setattr(mailer, "send", send)
+        await notifications.run_digest(patron_mail_on)
+
+        assert _queued_notices(db) == [later.loaned_to_patron_id]
+
+    @pytest.mark.asyncio
+    async def test_a_loan_falling_overdue_while_a_notice_waits_is_chased_once_that_notice_is_printed(
+        self, db, admin, patron_mail_on, lend_to_patron, sent_mail
+    ):
+        """The waiting letter may have been drawn already, so the new loan is not stamped as told."""
+        settings_store.set_value(db, SettingKey.PRINT_OVERDUE_NOTICES, "true")
+        first = _posted(db, lend_to_patron(name="Ada", email=None, title="Dune"))
+        await notifications.run_digest(patron_mail_on)
+        book = Book(title="Emma", added_by_user_id=admin["user"]["id"])
+        db.add(book)
+        db.flush()
+        later = Loan(
+            book_id=book.id,
+            loaned_to_patron_id=first.loaned_to_patron_id,
+            loaned_by_user_id=admin["user"]["id"],
+            due_at=now() - timedelta(days=1),
+        )
+        db.add(later)
+        db.commit()
+
+        waiting = await notifications.run_digest(patron_mail_on)
+        db.refresh(later)
+        assert (_patron_entry(waiting)["reason"], later.patron_notified_at) == (None, None)
+
+        (job_id,) = db.scalars(select(PrintJob.id))
+        assert printing.printed_by_hand(db, db.get(User, admin["user"]["id"]), job_id, now())
+        await notifications.run_digest(patron_mail_on)
+        db.refresh(later)
+        assert later.patron_notified_at is not None
 
     @pytest.mark.asyncio
     async def test_a_loan_is_mailed_once_per_reminder_interval(
@@ -2518,6 +2715,7 @@ class TestThePatronsOwnNotice:
             OverdueSender.PICKUP_READY,
             OverdueSender.PICKUP_LAPSING,
             OverdueSender.DUE_SOON,
+            OverdueSender.EXPIRY,
         )
 
     @pytest.mark.asyncio
@@ -3915,3 +4113,385 @@ class TestTheDeskLineAlone:
             await notifications.run_desk_line(configured)
         payload = json.loads(route.calls[0].request.content)
         assert (payload["event"], payload["inbox"]) == ("desk_counts", {"to_fetch": 0, "to_fill": 1})
+
+
+class TestThePrintOutageLine:
+    """Ticket 825, Q123: the staff channels hear once per outage, with a count alone."""
+
+    AT = datetime(2026, 12, 1, 9, 0)
+
+    @pytest.fixture
+    def told(self, monkeypatch) -> list[dict]:
+        """What `tell_staff` was handed; a channel takes the line unless `self.refused` says not."""
+        said: list[dict] = []
+        self.refused = False
+
+        async def tell_staff(_db, _subject, _text, *, event, data) -> bool:
+            if self.refused:
+                return False
+            said.append({"event": event, "data": dict(data)})
+            return True
+
+        monkeypatch.setattr(notifications, "tell_staff", tell_staff)
+        return said
+
+    async def _stranded(self, db, minutes: int, count: int = 1) -> None:
+        await notifications.run_print_outage_line(db, self.AT + timedelta(minutes=minutes), count)
+
+    async def test_the_channels_hear_once_after_a_quarter_hour_with_the_count_alone(self, db, told):
+        for minutes in (0, 14, 15, 16, 60):
+            await self._stranded(db, minutes, count=3)
+        assert told == [{"event": "print_outage", "data": {"waiting": 3}}]
+
+    async def test_fourteen_minutes_into_an_outage_nobody_has_heard(self, db, told):
+        for minutes in (0, 14):
+            await self._stranded(db, minutes)
+        assert told == []
+
+    async def test_the_mail_says_how_many_things_wait(self, db, mail_on, sent_mail):
+        for minutes in (0, 15):
+            await self._stranded(db, minutes, count=3)
+        [(_config, subject, body, _thread)] = sent_mail
+        assert (subject, "3 things to print have waited" in body) == (
+            "Print jobs waiting, no printer online",
+            True,
+        )
+
+    async def test_a_channel_that_failed_does_not_send_the_line_again_where_another_took_it(
+        self, configured, mail_on, monkeypatch
+    ):
+        def refuse(_config, _subject, _body):
+            raise smtplib.SMTPServerDisconnected("gone")
+
+        monkeypatch.setattr(mailer, "send", refuse)
+        with respx.mock as mock:
+            route = mock.post(HOOK).mock(return_value=httpx.Response(200))
+            for minutes in (0, 15, 16):
+                await self._stranded(configured, minutes, count=2)
+        payload = json.loads(route.calls[0].request.content)
+        assert (route.call_count, payload["event"], payload["waiting"]) == (1, "print_outage", 2)
+
+    async def test_an_outage_ended_and_begun_again_is_told_again(self, db, told):
+        for minutes, count in ((0, 1), (15, 1), (16, 0), (20, 1), (35, 1)):
+            await self._stranded(db, minutes, count)
+        assert len(told) == 2
+
+    async def test_a_line_no_channel_took_is_tried_again_on_the_next_tick(self, db, told):
+        await self._stranded(db, 0)
+        self.refused = True
+        await self._stranded(db, 15)
+        self.refused = False
+        await self._stranded(db, 16)
+        assert len(told) == 1
+
+    async def test_a_send_that_raised_after_the_claim_is_sent_on_the_next_tick(self, db, told, monkeypatch):
+        real = notifications.print_outage_text
+
+        def broken(_voice, _stranded):
+            raise RuntimeError("the text broke")
+
+        await self._stranded(db, 0)
+        monkeypatch.setattr(notifications, "print_outage_text", broken)
+        with pytest.raises(RuntimeError, match="the text broke"):
+            await self._stranded(db, 15)
+        monkeypatch.setattr(notifications, "print_outage_text", real)
+        await self._stranded(db, 16)
+        await self._stranded(db, 17)
+        assert len(told) == 1
+
+    async def test_a_send_cancelled_after_the_claim_is_sent_on_the_next_tick(self, db, monkeypatch):
+        """A container stopping on the tick cancels the send while it is parked."""
+        said: list[int] = []
+        parked = asyncio.Event()
+
+        async def tell_staff(_db, _subject, _text, *, event, data) -> bool:
+            if not parked.is_set():
+                parked.set()
+                await asyncio.Event().wait()
+            said.append(data["waiting"])
+            return True
+
+        monkeypatch.setattr(notifications, "tell_staff", tell_staff)
+        await self._stranded(db, 0)
+        send = asyncio.create_task(self._stranded(db, 15))
+        await parked.wait()
+        send.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await send
+        await self._stranded(db, 16)
+        await self._stranded(db, 17)
+        assert said == [1]
+
+    async def test_two_callers_at_once_send_the_line_once(self, db, monkeypatch):
+        """The ticker and the circulation prune both run the line on the loop:
+        one landing while the other's send is in flight must not send again."""
+        said: list[int] = []
+        delivered = asyncio.Event()
+
+        async def tell_staff(_db, _subject, _text, *, event, data) -> bool:
+            said.append(data["waiting"])
+            if len(said) == 1:
+                await delivered.wait()
+            return True
+
+        monkeypatch.setattr(notifications, "tell_staff", tell_staff)
+        await self._stranded(db, 0)
+        at = self.AT + timedelta(minutes=15)
+        first = asyncio.create_task(notifications.run_print_outage_line(db, at, 1))
+        for _ in range(100):
+            if said:
+                break
+            await asyncio.sleep(0)
+        with SessionLocal() as other:
+            await notifications.run_print_outage_line(other, at, 1)
+        delivered.set()
+        await first
+
+        assert said == [1]
+
+
+class TestThePrintTicker:
+    async def test_a_failed_pass_is_logged_and_the_next_pass_runs(self, db, monkeypatch):
+        """A raise would end the task silently for the life of the container."""
+        passes: list[str] = []
+
+        def release(_db, _at) -> None:
+            passes.append("release")
+            if passes.count("release") == 1:
+                raise RuntimeError("the release broke")
+            if passes.count("release") == 3:
+                raise asyncio.CancelledError
+
+        def stranded(_db, _at) -> int:
+            passes.append("stranded")
+            return 0
+
+        monkeypatch.setattr(notifications, "PRINT_TICK_SECONDS", 0)
+        with rendered_records() as records, pytest.raises(asyncio.CancelledError):
+            await notifications.print_ticker(release, stranded)
+
+        assert passes == ["release", "release", "stranded", "release"]
+        assert sum(record.get("event") == "print_ticker.failed" for record in records) == 1
+
+
+# ── The expiry notice (ticket 877) ────────────────────────────────────────────
+
+
+@pytest.fixture
+def expiry_on(db):
+    """The expiry notice on, over a mail server, with every other notice left off."""
+    settings_store.set_value(db, SettingKey.EXPIRY_PATRON_MAIL_ENABLED, "true")
+    settings_store.set_value(db, SettingKey.MAIL_SERVER, "smtp.example.org")
+    settings_store.set_value(db, SettingKey.MAIL_DEFAULT_SENDER, "library@example.org")
+    return db
+
+
+@pytest.fixture
+def ending_in(db):
+    """A new patron whose registration ends this many days from today, in UTC."""
+
+    def _patron(days: int | None, *, name: str = "Ada", email: str | None = "ada@example.org") -> Patron:
+        ends = None if days is None else now().date() + timedelta(days=days)
+        patron = Patron(card_number=f"C-{name}", surname=name, email=email, expires_on=ends)
+        db.add(patron)
+        db.commit()
+        db.refresh(patron)
+        return patron
+
+    return _patron
+
+
+class TestTheExpiryNotice:
+    async def test_a_patron_whose_registration_ends_soon_is_mailed_its_end(
+        self, expiry_on, ending_in, sent_mail
+    ):
+        patron = ending_in(10)
+
+        assert await notifications.run_expiry_notices(expiry_on) == 1
+
+        [(config, subject, body, _thread)] = sent_mail
+        ends = mail_text.long_date(mail_text.voice(expiry_on), patron.expires_on)
+        assert (config.recipients, subject, ends in body) == (
+            ("ada@example.org",),
+            "Your library registration ends soon",
+            True,
+        )
+
+    async def test_an_end_told_is_not_mailed_again(self, expiry_on, ending_in, sent_mail):
+        ending_in(10)
+
+        await notifications.run_expiry_notices(expiry_on)
+        assert await notifications.run_expiry_notices(expiry_on) == 0
+        assert len(sent_mail) == 1
+
+    async def test_a_renewal_that_moves_the_end_is_told_again_when_it_nears(
+        self, expiry_on, ending_in, sent_mail
+    ):
+        patron = ending_in(10)
+        await notifications.run_expiry_notices(expiry_on)
+
+        renewed = now().date() + timedelta(days=20)
+        patron.expires_on = renewed
+        expiry_on.commit()
+
+        assert await notifications.run_expiry_notices(expiry_on) == 1
+        assert mail_text.long_date(mail_text.voice(expiry_on), renewed) in sent_mail[-1][2]
+
+    async def test_nothing_is_mailed_while_its_switch_is_off(self, patron_mail_on, ending_in, sent_mail):
+        ending_in(10)
+
+        assert await notifications.run_expiry_notices(patron_mail_on) == 0
+        assert sent_mail == []
+
+    def test_only_an_end_within_the_days_and_not_yet_passed_is_selected(self, db, ending_in):
+        within = ending_in(30, name="Ada")
+        ending_in(31, name="Bo")
+        ending_in(-1, name="Cy")
+        ending_in(None, name="Di")
+
+        assert notifications.expiring_for_patrons(db, now().date(), fees.CARD_FEE_DUE_DAYS) == [within]
+
+    def test_an_end_of_today_is_selected(self, db, ending_in):
+        today = ending_in(0)
+
+        assert notifications.expiring_for_patrons(db, now().date(), fees.CARD_FEE_DUE_DAYS) == [today]
+
+    async def test_a_patron_with_no_address_is_passed_over_for_that_end_and_the_row_stays_sound(
+        self, expiry_on, ending_in, sent_mail
+    ):
+        """Email is optional on a patron, so a paper only one must not hold the row red for a month."""
+        unaddressed = ending_in(10, name="Ada", email=None)
+        ending_in(10, name="Bo", email="bo@example.org")
+
+        with rendered_records() as records:
+            assert await notifications.run_expiry_notices(expiry_on) == 1
+
+        expiry_on.refresh(unaddressed)
+        [(config, _subject, _body, _thread)] = sent_mail
+        [passed_over] = [record for record in records if record["event"] == "reminder.unaddressed"]
+        assert config.recipients == ("bo@example.org",)
+        assert unaddressed.expiry_notified_on == unaddressed.expires_on
+        assert (passed_over["sender"], passed_over["count"]) == (OverdueSender.EXPIRY.value, 1)
+        assert stored_health(expiry_on)[OverdueSender.EXPIRY.value]["sent"] is True
+
+    async def test_a_patron_whose_end_moves_while_the_mails_go_out_is_not_stamped(
+        self, expiry_on, ending_in, sent_mail, monkeypatch
+    ):
+        """Stamped with the old end, the new one would never be told."""
+        patron = ending_in(10)
+        post = notifications._post_letters
+
+        async def renewed_meanwhile(db, *args):
+            delivered = await post(db, *args)
+            patron.expires_on = now().date() + timedelta(days=20)
+            db.flush()
+            return delivered
+
+        monkeypatch.setattr(notifications, "_post_letters", renewed_meanwhile)
+
+        assert await notifications.run_expiry_notices(expiry_on) == 1
+        expiry_on.refresh(patron)
+        assert patron.expiry_notified_on is None
+
+    async def test_the_day_is_the_librarys_not_utcs(self, expiry_on, sent_mail, monkeypatch):
+        """At 22:00 UTC on 10 March it is already 11 March in Auckland."""
+        instant = datetime(2026, 3, 10, 22, 0, tzinfo=UTC)
+
+        class _Clock(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return instant.astimezone(tz) if tz is not None else instant.replace(tzinfo=None)
+
+        monkeypatch.setattr(notifications, "datetime", _Clock)
+        settings_store.set_value(expiry_on, SettingKey.LIBRARY_TIME_ZONE, "Pacific/Auckland")
+        for name, ends in [("Ada", date(2026, 3, 10)), ("Bo", date(2026, 4, 10))]:
+            email = f"{name.lower()}@example.org"
+            expiry_on.add(Patron(card_number=f"C-{name}", surname=name, email=email, expires_on=ends))
+        expiry_on.commit()
+
+        await notifications.run_expiry_notices(expiry_on)
+
+        assert [config.recipients for config, *_ in sent_mail] == [("bo@example.org",)]
+
+
+# ── The message log per patron (ticket 891) ──────────────────────────────────
+
+
+def _logged(db) -> list[tuple[int, str]]:
+    return [(row.patron_id, row.kind) for row in db.query(PatronMessage).order_by(PatronMessage.id)]
+
+
+class TestTheMessageLog:
+    async def test_a_delivered_overdue_notice_is_logged_for_its_patron(
+        self, patron_mail_on, lend_to_patron, sent_mail
+    ):
+        loan = lend_to_patron(name="Ada", email="ada@example.org", title="Dune")
+
+        await notifications.run_digest(patron_mail_on)
+
+        assert _logged(patron_mail_on) == [(loan.loaned_to_patron_id, "patron_mail")]
+
+    async def test_each_patron_a_run_reached_is_logged_once(self, patron_mail_on, lend_to_patron, sent_mail):
+        """Two rows in one statement: the Postgres arm binds the select's parameters per row."""
+        ada = lend_to_patron(name="Ada", email="ada@example.org", title="Dune")
+        bo = lend_to_patron(name="Bo", email="bo@example.org", title="Emma")
+
+        await notifications.run_digest(patron_mail_on)
+
+        assert sorted(_logged(patron_mail_on)) == sorted(
+            [(ada.loaned_to_patron_id, "patron_mail"), (bo.loaned_to_patron_id, "patron_mail")]
+        )
+
+    async def test_an_overdue_notice_the_server_refused_is_not_logged(
+        self, patron_mail_on, lend_to_patron, monkeypatch
+    ):
+        ada = lend_to_patron(name="Ada", email="ada@example.org", title="Dune")
+        lend_to_patron(name="Bo", email="bo@example.org", title="Emma")
+        _mail_to(monkeypatch, failing=("bo@example.org",), error=smtplib.SMTPRecipientsRefused({}))
+
+        await notifications.run_digest(patron_mail_on)
+
+        assert _logged(patron_mail_on) == [(ada.loaned_to_patron_id, "patron_mail")]
+
+    async def test_a_due_soon_notice_is_logged_as_its_own_kind(self, due_soon_on, lend_to_patron, sent_mail):
+        loan = lend_to_patron(name="Ada", email="ada@example.org", title="Dune", days_late=-2)
+
+        await notifications.run_due_soon_notices(due_soon_on)
+
+        assert _logged(due_soon_on) == [(loan.loaned_to_patron_id, "due_soon")]
+
+    async def test_an_expiry_notice_is_logged_as_its_own_kind(self, expiry_on, ending_in, sent_mail):
+        patron = ending_in(10)
+
+        await notifications.run_expiry_notices(expiry_on)
+
+        assert _logged(expiry_on) == [(patron.id, "expiry")]
+
+    async def test_a_ready_notice_is_logged_only_for_the_patron_it_reached(
+        self, ready_mail_on, ready_for, monkeypatch
+    ):
+        ada = ready_for(name="Ada", email="ada@example.org", title="Dune")
+        ready_for(name="Bo", email="bo@example.org", title="Emma")
+        _mail_to(monkeypatch, failing=("bo@example.org",), error=smtplib.SMTPRecipientsRefused({}))
+
+        await notifications.run_ready_notices(ready_mail_on)
+
+        assert _logged(ready_mail_on) == [(ada.loaned_to_patron_id, "pickup_ready")]
+
+    async def test_a_patron_erased_while_the_mails_went_out_is_logged_nothing(
+        self, ready_mail_on, ready_for, monkeypatch
+    ):
+        """Logged as an object, the row would fail the foreign key at the commit."""
+        patron_id = ready_for(name="Ada", email="ada@example.org", title="Dune").loaned_to_patron_id
+        post = notifications._post_letters
+
+        async def erased_meanwhile(db, *args):
+            patrons.erase(db, [patron_id], now())
+            return await post(db, *args)
+
+        monkeypatch.setattr(notifications, "_post_letters", erased_meanwhile)
+        _mail_to(monkeypatch)
+
+        await notifications.run_ready_notices(ready_mail_on)
+
+        assert _logged(ready_mail_on) == []

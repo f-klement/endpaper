@@ -582,11 +582,13 @@ def _walking_tests(source: str, package: str = "tests") -> tuple[dict[str, set[s
         for node in ast.walk(tree)
         if isinstance(node, ast.Call) and (populations := _populations_of(node, names))
     }
-    # The declarations name the walking tests, so read as a mention they would walk too.
+    # The declarations name the walking tests, so read as a mention they would walk too;
+    # `STRUCTURAL_GUARDS` names them as `TREE_GUARDS` does and is held out alike.
     statements = [
         s
         for s in tree.body
-        if not isinstance(s, (ast.Import, ast.ImportFrom)) and "TREE_GUARDS" not in _bound(s)
+        if not isinstance(s, (ast.Import, ast.ImportFrom))
+        and not {"TREE_GUARDS", "STRUCTURAL_GUARDS"} & _bound(s)
     ]
     reads: dict[str, set[str]] = {}
     for statement in statements:
@@ -760,6 +762,16 @@ class TestEveryWalkSaysWhichTestsMakeIt:
             "from tests.corpus import application_modules\n"
             'TREE_GUARDS = {"TestA": ("application_modules",)}\n'
             "class TestA:\n    def test_a(self):\n        application_modules()\n"
+        )
+
+        assert _misdeclared(source) is None
+
+    def test_a_structural_opt_in_naming_a_walker_is_not_itself_a_walk(self) -> None:
+        source = (
+            "from tests.corpus import suite_modules\n"
+            'TREE_GUARDS = {"TestA": ("suite_modules",)}\n'
+            'STRUCTURAL_GUARDS = ("TestA",)\n'
+            "class TestA:\n    def test_a(self):\n        suite_modules()\n"
         )
 
         assert _misdeclared(source) is None

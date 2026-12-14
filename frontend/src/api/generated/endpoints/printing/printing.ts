@@ -23,11 +23,16 @@ import type {
 
 import type {
   HTTPValidationError,
+  NoticesPdfIn,
   PrintJobOut,
   PrintLayoutIn,
   PrintRole,
   PrintRoleOut,
+  PrintSendIn,
+  PrintTiming,
   Refusal,
+  SlipsPdfIn,
+  SlipsPrintedIn,
 } from "../../model";
 
 import { customFetch } from "../../../mutator.ts";
@@ -98,6 +103,9 @@ export const getListPrintJobsUrl = () => {
  * The jobs the caller may print by hand, oldest first, with how many items each has left.
  *
  * Library cards to an admin alone: a card's sheet carries the full card number.
+ * Each job says whether it is stranded: a printer holds its role, none is
+ * online, and a holder would claim it now. So the queue can say which jobs
+ * only a member will print, counting as the staff channels' outage line does.
  * @summary List Print Jobs
  */
 export const listPrintJobs = async (
@@ -146,6 +154,9 @@ export type ListPrintJobsQueryError = Refusal;
  * The jobs the caller may print by hand, oldest first, with how many items each has left.
  *
  * Library cards to an admin alone: a card's sheet carries the full card number.
+ * Each job says whether it is stranded: a printer holds its role, none is
+ * online, and a holder would claim it now. So the queue can say which jobs
+ * only a member will print, counting as the staff channels' outage line does.
  * @summary List Print Jobs
  */
 export function useListPrintJobs<
@@ -174,6 +185,9 @@ export function useListPrintJobs<
  * The jobs the caller may print by hand, oldest first, with how many items each has left.
  *
  * Library cards to an admin alone: a card's sheet carries the full card number.
+ * Each job says whether it is stranded: a printer holds its role, none is
+ * online, and a holder would claim it now. So the queue can say which jobs
+ * only a member will print, counting as the staff channels' outage line does.
  * @summary List Print Jobs
  */
 export function useListPrintJobs<
@@ -202,6 +216,9 @@ export function useListPrintJobs<
  * The jobs the caller may print by hand, oldest first, with how many items each has left.
  *
  * Library cards to an admin alone: a card's sheet carries the full card number.
+ * Each job says whether it is stranded: a printer holds its role, none is
+ * online, and a holder would claim it now. So the queue can say which jobs
+ * only a member will print, counting as the staff channels' outage line does.
  * @summary List Print Jobs
  */
 export function useListPrintJobs<
@@ -222,6 +239,9 @@ export function useListPrintJobs<
  * The jobs the caller may print by hand, oldest first, with how many items each has left.
  *
  * Library cards to an admin alone: a card's sheet carries the full card number.
+ * Each job says whether it is stranded: a printer holds its role, none is
+ * online, and a holder would claim it now. So the queue can say which jobs
+ * only a member will print, counting as the staff channels' outage line does.
  * @summary List Print Jobs
  */
 export function useListPrintJobs<
@@ -248,6 +268,116 @@ export function useListPrintJobs<
   return withQueryKey(query, queryOptions.queryKey);
 }
 
+export const getSendPrintJobUrl = () => {
+  return `/api/print/jobs`;
+};
+
+/**
+ * *Send to the label printer*: the selected copies' labels, or the selected patrons' cards, as one job.
+ *
+ * The job waits for the role's printer, or for a member printing it by hand.
+ * A copy is kept where a label door would print it: one the caller sees,
+ * owned, and numbered for an item label. Every other copy, and a patron who
+ * does not exist, is left out; 404 when nothing is left. 403 for the card
+ * role to anyone but an admin, since a card carries the full card number.
+ * Rationed on the label PDF's counter, since each send is a sheet.
+ * @summary Send Print Job
+ */
+export const sendPrintJob = async (
+  printSendIn: PrintSendIn,
+  options?: Parameters<typeof customFetch>[1],
+): Promise<PrintJobOut> => {
+  return customFetch<PrintJobOut>(getSendPrintJobUrl(), {
+    ...options,
+    method: "POST",
+    headers: getHeaders(
+      { "Content-Type": "application/json" },
+      options?.headers,
+    ),
+    body: JSON.stringify(printSendIn),
+  });
+};
+
+export const getSendPrintJobMutationKey = () => ["sendPrintJob"] as const;
+
+export const getSendPrintJobMutationOptions = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof sendPrintJob>>,
+    TError,
+    SendPrintJobMutationVariables,
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof sendPrintJob>>,
+  TError,
+  SendPrintJobMutationVariables,
+  TContext
+> => {
+  const mutationKey = getSendPrintJobMutationKey();
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof sendPrintJob>>,
+    SendPrintJobMutationVariables
+  > = (props) => {
+    const { data } = props ?? {};
+
+    return sendPrintJob(data, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type SendPrintJobMutationResult = NonNullable<
+  Awaited<ReturnType<typeof sendPrintJob>>
+>;
+export type SendPrintJobMutationBody = PrintSendIn;
+export type SendPrintJobMutationError = Refusal | HTTPValidationError;
+export type SendPrintJobMutationVariables = { data: PrintSendIn };
+
+/**
+ * *Send to the label printer*: the selected copies' labels, or the selected patrons' cards, as one job.
+ *
+ * The job waits for the role's printer, or for a member printing it by hand.
+ * A copy is kept where a label door would print it: one the caller sees,
+ * owned, and numbered for an item label. Every other copy, and a patron who
+ * does not exist, is left out; 404 when nothing is left. 403 for the card
+ * role to anyone but an admin, since a card carries the full card number.
+ * Rationed on the label PDF's counter, since each send is a sheet.
+ * @summary Send Print Job
+ */
+export const useSendPrintJob = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(
+  options?: {
+    mutation?: UseMutationOptions<
+      Awaited<ReturnType<typeof sendPrintJob>>,
+      TError,
+      SendPrintJobMutationVariables,
+      TContext
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseMutationResult<
+  Awaited<ReturnType<typeof sendPrintJob>>,
+  TError,
+  SendPrintJobMutationVariables,
+  TContext
+> => {
+  return useMutation(getSendPrintJobMutationOptions(options), queryClient);
+};
 export const getMarkPrintJobPrintedUrl = (jobId: number) => {
   return `/api/print/jobs/${jobId}/printed`;
 };
@@ -343,12 +473,124 @@ export const useMarkPrintJobPrinted = <
     queryClient,
   );
 };
+export const getNoticesPdfUrl = () => {
+  return `/api/print/notices/pdf`;
+};
+
+/**
+ * These overdue notice jobs as one PDF, a letter per patron for a window envelope (ticket 876).
+ *
+ * Admin only, since a notice carries a patron's postal address and loans.
+ * 404 when none of the jobs is a notice job left to print, and in a
+ * household; 409 when no patron in them has a loan still overdue, saying
+ * that marking the job printed clears it. Marks nothing printed: the admin
+ * does once the paper is out, at `/jobs/{job_id}/printed`. Named by date
+ * alone, never by a patron. Rationed on the label PDF's counter.
+ * @summary Notices Pdf
+ */
+export const noticesPdf = async (
+  noticesPdfIn: NoticesPdfIn,
+  options?: Parameters<typeof customFetch>[1],
+): Promise<Blob> => {
+  return customFetch<Blob>(getNoticesPdfUrl(), {
+    ...options,
+    method: "POST",
+    headers: getHeaders(
+      { "Content-Type": "application/json" },
+      options?.headers,
+    ),
+    body: JSON.stringify(noticesPdfIn),
+  });
+};
+
+export const getNoticesPdfMutationKey = () => ["noticesPdf"] as const;
+
+export const getNoticesPdfMutationOptions = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof noticesPdf>>,
+    TError,
+    NoticesPdfMutationVariables,
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof noticesPdf>>,
+  TError,
+  NoticesPdfMutationVariables,
+  TContext
+> => {
+  const mutationKey = getNoticesPdfMutationKey();
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof noticesPdf>>,
+    NoticesPdfMutationVariables
+  > = (props) => {
+    const { data } = props ?? {};
+
+    return noticesPdf(data, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type NoticesPdfMutationResult = NonNullable<
+  Awaited<ReturnType<typeof noticesPdf>>
+>;
+export type NoticesPdfMutationBody = NoticesPdfIn;
+export type NoticesPdfMutationError = Refusal | HTTPValidationError;
+export type NoticesPdfMutationVariables = { data: NoticesPdfIn };
+
+/**
+ * These overdue notice jobs as one PDF, a letter per patron for a window envelope (ticket 876).
+ *
+ * Admin only, since a notice carries a patron's postal address and loans.
+ * 404 when none of the jobs is a notice job left to print, and in a
+ * household; 409 when no patron in them has a loan still overdue, saying
+ * that marking the job printed clears it. Marks nothing printed: the admin
+ * does once the paper is out, at `/jobs/{job_id}/printed`. Named by date
+ * alone, never by a patron. Rationed on the label PDF's counter.
+ * @summary Notices Pdf
+ */
+export const useNoticesPdf = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(
+  options?: {
+    mutation?: UseMutationOptions<
+      Awaited<ReturnType<typeof noticesPdf>>,
+      TError,
+      NoticesPdfMutationVariables,
+      TContext
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseMutationResult<
+  Awaited<ReturnType<typeof noticesPdf>>,
+  TError,
+  NoticesPdfMutationVariables,
+  TContext
+> => {
+  return useMutation(getNoticesPdfMutationOptions(options), queryClient);
+};
 export const getListPrintRolesUrl = () => {
   return `/api/print/roles`;
 };
 
 /**
- * Every print role: what it prints on, which printers hold it, and how many jobs wait. Admin only.
+ * Every print role a printer may hold: what it prints on, its printers, how many jobs wait. Admin only.
+ *
+ * The overdue notice is left out: it takes no layout and is printed by hand.
  * @summary List Print Roles
  */
 export const listPrintRoles = async (
@@ -394,7 +636,9 @@ export type ListPrintRolesQueryResult = NonNullable<
 export type ListPrintRolesQueryError = Refusal;
 
 /**
- * Every print role: what it prints on, which printers hold it, and how many jobs wait. Admin only.
+ * Every print role a printer may hold: what it prints on, its printers, how many jobs wait. Admin only.
+ *
+ * The overdue notice is left out: it takes no layout and is printed by hand.
  * @summary List Print Roles
  */
 export function useListPrintRoles<
@@ -420,7 +664,9 @@ export function useListPrintRoles<
   queryKey: DataTag<QueryKey, TData, TError>;
 };
 /**
- * Every print role: what it prints on, which printers hold it, and how many jobs wait. Admin only.
+ * Every print role a printer may hold: what it prints on, its printers, how many jobs wait. Admin only.
+ *
+ * The overdue notice is left out: it takes no layout and is printed by hand.
  * @summary List Print Roles
  */
 export function useListPrintRoles<
@@ -446,7 +692,9 @@ export function useListPrintRoles<
   queryKey: DataTag<QueryKey, TData, TError>;
 };
 /**
- * Every print role: what it prints on, which printers hold it, and how many jobs wait. Admin only.
+ * Every print role a printer may hold: what it prints on, its printers, how many jobs wait. Admin only.
+ *
+ * The overdue notice is left out: it takes no layout and is printed by hand.
  * @summary List Print Roles
  */
 export function useListPrintRoles<
@@ -464,7 +712,9 @@ export function useListPrintRoles<
   queryKey: DataTag<QueryKey, TData, TError>;
 };
 /**
- * Every print role: what it prints on, which printers hold it, and how many jobs wait. Admin only.
+ * Every print role a printer may hold: what it prints on, its printers, how many jobs wait. Admin only.
+ *
+ * The overdue notice is left out: it takes no layout and is printed by hand.
  * @summary List Print Roles
  */
 export function useListPrintRoles<
@@ -496,11 +746,13 @@ export const getSetPrintLayoutUrl = (role: PrintRole) => {
 };
 
 /**
- * Lay a role out on a paper size or a label stock. Admin only.
+ * Lay a role out as a slip format or on a label stock. Admin only.
  *
  * Every role back. 400 for a stock the library does not have; 409 for a
- * paper size on a label role or a stock on a slip, and while a holder is
- * loaded with anything else.
+ * slip format on a label role or a stock on a slip, for a slip layout its
+ * format does not take (Card on a strip, or a strip's layouts on a wider
+ * slip), and while a holder is loaded with anything else. A slip with no
+ * layout named takes its format's default: Tail on a strip, Card otherwise.
  * @summary Set Print Layout
  */
 export const setPrintLayout = async (
@@ -570,11 +822,13 @@ export type SetPrintLayoutMutationVariables = {
 };
 
 /**
- * Lay a role out on a paper size or a label stock. Admin only.
+ * Lay a role out as a slip format or on a label stock. Admin only.
  *
  * Every role back. 400 for a stock the library does not have; 409 for a
- * paper size on a label role or a stock on a slip, and while a holder is
- * loaded with anything else.
+ * slip format on a label role or a stock on a slip, for a slip layout its
+ * format does not take (Card on a strip, or a strip's layouts on a wider
+ * slip), and while a holder is loaded with anything else. A slip with no
+ * layout named takes its format's default: Tail on a strip, Card otherwise.
  * @summary Set Print Layout
  */
 export const useSetPrintLayout = <
@@ -797,4 +1051,325 @@ export const useHoldPrintRole = <
   TContext
 > => {
   return useMutation(getHoldPrintRoleMutationOptions(options), queryClient);
+};
+export const getSetPrintTimingUrl = (role: PrintRole) => {
+  return `/api/print/roles/${role}/timing`;
+};
+
+/**
+ * Time a role's jobs: at once, or in batches with the batch size and the two waits. Admin only.
+ *
+ * Every role back. Batches are kept on a layout placing one per sheet but
+ * never wait there (`printing.due`), so changing the layout later needs no
+ * second change here.
+ * @summary Set Print Timing
+ */
+export const setPrintTiming = async (
+  role: PrintRole,
+  printTiming: PrintTiming,
+  options?: Parameters<typeof customFetch>[1],
+): Promise<PrintRoleOut[]> => {
+  return customFetch<PrintRoleOut[]>(getSetPrintTimingUrl(role), {
+    ...options,
+    method: "PUT",
+    headers: getHeaders(
+      { "Content-Type": "application/json" },
+      options?.headers,
+    ),
+    body: JSON.stringify(printTiming),
+  });
+};
+
+export const getSetPrintTimingMutationKey = () => ["setPrintTiming"] as const;
+
+export const getSetPrintTimingMutationOptions = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof setPrintTiming>>,
+    TError,
+    SetPrintTimingMutationVariables,
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof setPrintTiming>>,
+  TError,
+  SetPrintTimingMutationVariables,
+  TContext
+> => {
+  const mutationKey = getSetPrintTimingMutationKey();
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof setPrintTiming>>,
+    SetPrintTimingMutationVariables
+  > = (props) => {
+    const { role, data } = props ?? {};
+
+    return setPrintTiming(role, data, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type SetPrintTimingMutationResult = NonNullable<
+  Awaited<ReturnType<typeof setPrintTiming>>
+>;
+export type SetPrintTimingMutationBody = PrintTiming;
+export type SetPrintTimingMutationError = Refusal | HTTPValidationError;
+export type SetPrintTimingMutationVariables = {
+  role: PrintRole;
+  data: PrintTiming;
+};
+
+/**
+ * Time a role's jobs: at once, or in batches with the batch size and the two waits. Admin only.
+ *
+ * Every role back. Batches are kept on a layout placing one per sheet but
+ * never wait there (`printing.due`), so changing the layout later needs no
+ * second change here.
+ * @summary Set Print Timing
+ */
+export const useSetPrintTiming = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(
+  options?: {
+    mutation?: UseMutationOptions<
+      Awaited<ReturnType<typeof setPrintTiming>>,
+      TError,
+      SetPrintTimingMutationVariables,
+      TContext
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseMutationResult<
+  Awaited<ReturnType<typeof setPrintTiming>>,
+  TError,
+  SetPrintTimingMutationVariables,
+  TContext
+> => {
+  return useMutation(getSetPrintTimingMutationOptions(options), queryClient);
+};
+export const getSlipsPdfUrl = () => {
+  return `/api/print/slips/pdf`;
+};
+
+/**
+ * These slip jobs' slips as one PDF, in the stack order, laid out as the admin chose (route (a)).
+ *
+ * 404 when none of the jobs is a slip job the caller may print; 409 when no
+ * slip in them can be drawn. Marks nothing printed: the caller does once
+ * the paper is out, at `/slips/printed`. Named by date alone, never by a
+ * patron. Rationed on the label PDF's counter, since it is the same work.
+ * @summary Slips Pdf
+ */
+export const slipsPdf = async (
+  slipsPdfIn: SlipsPdfIn,
+  options?: Parameters<typeof customFetch>[1],
+): Promise<Blob> => {
+  return customFetch<Blob>(getSlipsPdfUrl(), {
+    ...options,
+    method: "POST",
+    headers: getHeaders(
+      { "Content-Type": "application/json" },
+      options?.headers,
+    ),
+    body: JSON.stringify(slipsPdfIn),
+  });
+};
+
+export const getSlipsPdfMutationKey = () => ["slipsPdf"] as const;
+
+export const getSlipsPdfMutationOptions = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof slipsPdf>>,
+    TError,
+    SlipsPdfMutationVariables,
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof slipsPdf>>,
+  TError,
+  SlipsPdfMutationVariables,
+  TContext
+> => {
+  const mutationKey = getSlipsPdfMutationKey();
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof slipsPdf>>,
+    SlipsPdfMutationVariables
+  > = (props) => {
+    const { data } = props ?? {};
+
+    return slipsPdf(data, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type SlipsPdfMutationResult = NonNullable<
+  Awaited<ReturnType<typeof slipsPdf>>
+>;
+export type SlipsPdfMutationBody = SlipsPdfIn;
+export type SlipsPdfMutationError = Refusal | HTTPValidationError;
+export type SlipsPdfMutationVariables = { data: SlipsPdfIn };
+
+/**
+ * These slip jobs' slips as one PDF, in the stack order, laid out as the admin chose (route (a)).
+ *
+ * 404 when none of the jobs is a slip job the caller may print; 409 when no
+ * slip in them can be drawn. Marks nothing printed: the caller does once
+ * the paper is out, at `/slips/printed`. Named by date alone, never by a
+ * patron. Rationed on the label PDF's counter, since it is the same work.
+ * @summary Slips Pdf
+ */
+export const useSlipsPdf = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(
+  options?: {
+    mutation?: UseMutationOptions<
+      Awaited<ReturnType<typeof slipsPdf>>,
+      TError,
+      SlipsPdfMutationVariables,
+      TContext
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseMutationResult<
+  Awaited<ReturnType<typeof slipsPdf>>,
+  TError,
+  SlipsPdfMutationVariables,
+  TContext
+> => {
+  return useMutation(getSlipsPdfMutationOptions(options), queryClient);
+};
+export const getMarkSlipsPrintedUrl = () => {
+  return `/api/print/slips/printed`;
+};
+
+/**
+ * Mark the slip jobs a slips PDF printed as printed, once the paper is out.
+ *
+ * Sent the same body as the PDF, so the jobs marked are those it printed
+ * whole; one with a slip it left out stays listed. 404 when none of them is
+ * a slip job the caller may print. A job already marked, by another member
+ * or a printer, stays as it was.
+ * @summary Mark Slips Printed
+ */
+export const markSlipsPrinted = async (
+  slipsPrintedIn: SlipsPrintedIn,
+  options?: Parameters<typeof customFetch>[1],
+): Promise<void> => {
+  return customFetch<void>(getMarkSlipsPrintedUrl(), {
+    ...options,
+    method: "POST",
+    headers: getHeaders(
+      { "Content-Type": "application/json" },
+      options?.headers,
+    ),
+    body: JSON.stringify(slipsPrintedIn),
+  });
+};
+
+export const getMarkSlipsPrintedMutationKey = () =>
+  ["markSlipsPrinted"] as const;
+
+export const getMarkSlipsPrintedMutationOptions = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof markSlipsPrinted>>,
+    TError,
+    MarkSlipsPrintedMutationVariables,
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof markSlipsPrinted>>,
+  TError,
+  MarkSlipsPrintedMutationVariables,
+  TContext
+> => {
+  const mutationKey = getMarkSlipsPrintedMutationKey();
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof markSlipsPrinted>>,
+    MarkSlipsPrintedMutationVariables
+  > = (props) => {
+    const { data } = props ?? {};
+
+    return markSlipsPrinted(data, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type MarkSlipsPrintedMutationResult = NonNullable<
+  Awaited<ReturnType<typeof markSlipsPrinted>>
+>;
+export type MarkSlipsPrintedMutationBody = SlipsPrintedIn;
+export type MarkSlipsPrintedMutationError = Refusal | HTTPValidationError;
+export type MarkSlipsPrintedMutationVariables = { data: SlipsPrintedIn };
+
+/**
+ * Mark the slip jobs a slips PDF printed as printed, once the paper is out.
+ *
+ * Sent the same body as the PDF, so the jobs marked are those it printed
+ * whole; one with a slip it left out stays listed. 404 when none of them is
+ * a slip job the caller may print. A job already marked, by another member
+ * or a printer, stays as it was.
+ * @summary Mark Slips Printed
+ */
+export const useMarkSlipsPrinted = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(
+  options?: {
+    mutation?: UseMutationOptions<
+      Awaited<ReturnType<typeof markSlipsPrinted>>,
+      TError,
+      MarkSlipsPrintedMutationVariables,
+      TContext
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseMutationResult<
+  Awaited<ReturnType<typeof markSlipsPrinted>>,
+  TError,
+  MarkSlipsPrintedMutationVariables,
+  TContext
+> => {
+  return useMutation(getMarkSlipsPrintedMutationOptions(options), queryClient);
 };

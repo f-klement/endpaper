@@ -6,6 +6,7 @@
  * OpenAPI spec version: 1.0.0
  */
 import type { BookFormat } from "./bookFormat.ts";
+import type { CopyCallNumberOut } from "./copyCallNumberOut.ts";
 import type { PublicClassificationOut } from "./publicClassificationOut.ts";
 import type { PublicOnlineLinkOut } from "./publicOnlineLinkOut.ts";
 import type { PublicTagOut } from "./publicTagOut.ts";
@@ -28,6 +29,7 @@ import type { RecordOrigin } from "./recordOrigin.ts";
 export interface LibraryBookOut {
   author?: string | null;
   authors?: string[];
+  call_numbers?: CopyCallNumberOut[];
   categories?: string[];
   classifications?: PublicClassificationOut[];
   cover_url?: string | null;

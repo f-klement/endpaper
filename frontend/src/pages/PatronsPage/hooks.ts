@@ -12,15 +12,21 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useRef, useState } from "react";
 
 import { useListBooks } from "../../api/generated/endpoints/books/books";
-import { useRecordScan } from "../../api/generated/endpoints/loans/loans";
+import {
+  useMintHoldCode,
+  useRecordScan,
+} from "../../api/generated/endpoints/loans/loans";
 import {
   getFeeLogQueryKey,
   getGetPatronFeesQueryKey,
   getGetReceiptQueryKey,
+  getPayForAnotherViewQueryKey,
   useChargeByHand,
   useGetPatronFees,
   useGiveRefund,
+  usePayForAnotherView,
   useTakePayment,
+  useTakePaymentForAnother,
   useVoidReceipt,
   useVoidRefund,
   useWaiveFee,
@@ -33,6 +39,7 @@ import {
   getGetPatronQueryKey,
   getGetPatronRecordQueryKey,
   useAddPatronNote,
+  useBatchEditPatrons,
   useClosePatronAccount,
   useDeletePatron,
   useDeletePatronNote,
@@ -40,6 +47,7 @@ import {
   useGetPatronRecord,
   useInvitePatron,
   useReplaceCard,
+  useRenewPatron,
   useSendPatronReset,
   useUpdatePatron,
 } from "../../api/generated/endpoints/patrons/patrons";
@@ -47,8 +55,11 @@ import {
   type AccruedFeeOut,
   type BookOut,
   CodeDelivery,
+  type DeskHoldCodeOut,
   type HandChargeIn,
   type HoldPlacedOut,
+  type PatronBatchEdit,
+  type PatronBatchOut,
   PatronCodePurpose,
   type PatronCodeOut,
   type PatronCreate,
@@ -57,7 +68,9 @@ import {
   type PatronRecordOut,
   type PatronRegisteredOut,
   type PatronUpdatedOut,
+  type PayForAnotherOut,
   type PaymentMethod,
+  type ReceiptForAnotherOut,
   type ReceiptOut,
   type RecordScanIn,
   type RecordScanOut,
@@ -199,6 +212,44 @@ export function usePatronWrites(): UsePatronWritesResult {
       registration.reset();
       update.reset();
     },
+  };
+}
+
+export interface UsePatronBatchEditResult {
+  /** Set the body's category, expiry or both on its patrons; `onDone` receives the counts. */
+  edit: (body: PatronBatchEdit, onDone: (done: PatronBatchOut) => void) => void;
+  isEditing: boolean;
+  error: unknown;
+}
+
+/**
+ * One category and one expiry set on many patrons (ticket 882). Drops the
+ * searches and the card plans, whose rows show both, and each patron's own
+ * record, as a single edit does for its one.
+ */
+export function usePatronBatchEdit(): UsePatronBatchEditResult {
+  const queryClient = useQueryClient();
+  const batch = useBatchEditPatrons({
+    mutation: {
+      onSuccess: (_, { data }) => {
+        void queryClient.invalidateQueries(EVERY_PATRON_SEARCH);
+        void queryClient.invalidateQueries({ queryKey: EVERY_CARD_PLAN });
+        for (const patronId of data.patron_ids) {
+          void queryClient.invalidateQueries({
+            queryKey: getGetPatronQueryKey(patronId),
+          });
+          void queryClient.invalidateQueries({
+            queryKey: getGetPatronRecordQueryKey(patronId),
+          });
+        }
+      },
+    },
+  });
+  return {
+    edit: (body, onDone) =>
+      batch.mutate({ data: body }, { onSuccess: (done) => onDone(done) }),
+    isEditing: batch.isPending,
+    error: batch.error,
   };
 }
 
@@ -480,6 +531,84 @@ export function useRefund(
   };
 }
 
+/** What paying for another patron holds: what the payer may be told, the send, and how it went. */
+export interface UsePayForAnotherResult {
+  /** The open total, its currency and the late items: nothing else (Q160). */
+  owing: PayForAnotherOut | undefined;
+  isLoading: boolean;
+  loadError: unknown;
+  refetch: () => void;
+  /**
+   * Send the payment, oldest fees first, naming `payerName` where the payer
+   * asked to be named; a second call while one is in flight sends nothing.
+   */
+  pay: (
+    totalMinor: number,
+    method: PaymentMethod,
+    payerName: string | null,
+  ) => void;
+  isPaying: boolean;
+  error: unknown;
+}
+
+/**
+ * Money another person brought for this patron (ticket 825 phase 10): the
+ * pay view's own read, never the bill, and the payment it takes.
+ *
+ * **Keyed, guarded and told of its outcome as `usePayment` is**, for its
+ * reasons: a double click or a retry after a lost answer is one receipt.
+ * Once taken it drops the record, whose total and payment lines moved, and
+ * what a payment moves on the desk's bill.
+ */
+export function usePayForAnother(
+  patronId: number,
+  onPaid: (receipt: ReceiptForAnotherOut) => void,
+): UsePayForAnotherResult {
+  const [requestKey] = useState(newRequestKey);
+  const sending = useRef(false);
+  const refresh = useRefreshLedger();
+  const queryClient = useQueryClient();
+  const view = usePayForAnotherView(patronId, { query: { staleTime: 0 } });
+  const payment = useTakePaymentForAnother({
+    mutation: {
+      onSuccess: (receipt) => {
+        refresh(patronId);
+        for (const queryKey of [
+          getPayForAnotherViewQueryKey(patronId),
+          getGetPatronRecordQueryKey(patronId),
+        ]) {
+          void queryClient.invalidateQueries({ queryKey });
+        }
+        onPaid(receipt);
+      },
+      onError: () => {
+        sending.current = false;
+      },
+    },
+  });
+  return {
+    owing: view.data,
+    isLoading: view.isLoading,
+    loadError: view.error,
+    refetch: () => void view.refetch(),
+    pay: (totalMinor, method, payerName) => {
+      if (sending.current) return;
+      sending.current = true;
+      payment.mutate({
+        patronId,
+        data: {
+          total_minor: totalMinor,
+          method,
+          request_key: requestKey,
+          payer_name: payerName,
+        },
+      });
+    },
+    isPaying: payment.isPending,
+    error: payment.error,
+  };
+}
+
 /**
  * A fresh UUID, version 4.
  *
@@ -608,6 +737,48 @@ export function usePatronRecordLoss(patronId: number): UseLoanLossResult {
       queryKey: getGetPatronFeesQueryKey(patronId),
     });
   });
+}
+
+/** A free registration's renewal from the record (ticket 877). */
+export interface UseRenewalResult {
+  /** Renew from the end the record shows, which the server checks is still the end. */
+  renew: (expiresOn: string) => void;
+  isRenewing: boolean;
+  error: unknown;
+}
+
+/**
+ * Renew a patron no card fee is charged for, a year on, from their record.
+ *
+ * **Every answer drops the record, a refusal too**: `registration_moved`
+ * means another desk renewed first, and the record then shows the end it set
+ * rather than offering the year again. A renewal also drops the admin's
+ * record, every search (each shows the expiry) and every card plan (which
+ * prints it).
+ */
+export function useRenewal(patronId: number): UseRenewalResult {
+  const queryClient = useQueryClient();
+  const renewal = useRenewPatron({
+    mutation: {
+      onSettled: () =>
+        void queryClient.invalidateQueries({
+          queryKey: getGetPatronRecordQueryKey(patronId),
+        }),
+      onSuccess: () => {
+        void queryClient.invalidateQueries(EVERY_PATRON_SEARCH);
+        void queryClient.invalidateQueries({ queryKey: EVERY_CARD_PLAN });
+        void queryClient.invalidateQueries({
+          queryKey: getGetPatronQueryKey(patronId),
+        });
+      },
+    },
+  });
+  return {
+    renew: (expiresOn) =>
+      renewal.mutate({ patronId, data: { expires_on: expiresOn } }),
+    isRenewing: renewal.isPending,
+    error: renewal.error,
+  };
 }
 
 /** The staff notes' writes: a member adds, an admin also edits and deletes. */
@@ -822,6 +993,30 @@ export function useRecordDesk(
     isScanning: mutation.isPending,
     fee,
     dismissFee: () => setFee(null),
+  };
+}
+
+/** A desk hold code for one patron, for their record to show as a QR code. */
+export interface UsePhoneHandOffResult {
+  /** Ask for a new code; it cancels the last one shown, if unspent. */
+  mint: () => void;
+  code: DeskHoldCodeOut | null;
+  error: unknown;
+  isMinting: boolean;
+}
+
+/**
+ * The record's hand off to a phone or station (ticket 825 phase 9, Q137): a
+ * code the first device to read it spends, within ten minutes, to hold this
+ * patron. Nothing is cached, since the code is a secret shown once.
+ */
+export function usePhoneHandOff(patronId: number): UsePhoneHandOffResult {
+  const minting = useMintHoldCode();
+  return {
+    mint: () => minting.mutate({ patronId }),
+    code: minting.data ?? null,
+    error: minting.error,
+    isMinting: minting.isPending,
   };
 }
 

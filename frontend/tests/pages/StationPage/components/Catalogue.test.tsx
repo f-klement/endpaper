@@ -58,6 +58,21 @@ describe("the station's Catalogue mode", () => {
     expect(screen.getByText("2 of 3 in · Shelf: A1, B2")).toBeInTheDocument();
   });
 
+  it("draws a held copy's call number beside where it stands", async () => {
+    api.on(/\/api\/visit\/books/, {
+      body: page([
+        record({ call_numbers: [{ prefix: "REF", number: "920 SMI" }] }),
+      ]),
+    });
+    renderWithProviders(<Catalogue />);
+
+    expect(
+      await screen.findByText(
+        "2 of 3 in · Shelf: A1, B2 · Call number: REF 920 SMI",
+      ),
+    ).toBeInTheDocument();
+  });
+
   it("draws the call number beside the author and the year", async () => {
     renderWithProviders(<Catalogue />);
 

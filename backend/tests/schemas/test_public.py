@@ -121,6 +121,14 @@ WITHHELD: dict[str, str] = {
         "enumerates is the grouping this field withholds"
     ),
     "collection_name": "the name the household gave that shelf",
+    "call_number_prefix": (
+        "the mark the household gave that shelf, which names the grouping `collection_name` withholds"
+    ),
+    "call_number": (
+        "where this household shelves one copy apart from its title, a shelf "
+        "mark of the copy as `location` is, and withheld for its reason; library "
+        "mode publishes a held copy's as `LibraryBookOut.call_numbers`"
+    ),
     "added_at": "when this household acquired it",
     "accession": (
         "the number on this household's label for the object, which is how it "
@@ -287,6 +295,11 @@ VISIT_ADDS: dict[str, str] = {
         "in a household, and the visit router answers only in library mode, "
         "where it holds a shelf mark a reader needs to walk to the book"
     ),
+    "call_numbers": (
+        "the call numbers of those public copies, each shelf's prefix and the copy's own number "
+        "(owner, Q356): what a reader needs to find the shelf, read off the same held copies as "
+        "`locations`, so a copy on a restricted shelf or a private one names nothing"
+    ),
 }
 
 
@@ -307,9 +320,12 @@ class TestEveryFieldOnVisitBookOutIsClassified:
         assert set(VISIT_ADDS) & set(WITHHELD) == set()
 
 
-class TestLibraryModeAddsTheLocationAndNothingElse:
-    def test_the_library_record_adds_exactly_the_titles_locations(self):
-        assert set(LibraryBookOut.model_fields) - set(PublicBookOut.model_fields) == {"locations"}
+class TestLibraryModeAddsTheLocationAndCallNumbersAndNothingElse:
+    def test_the_library_record_adds_exactly_the_titles_locations_and_call_numbers(self):
+        assert set(LibraryBookOut.model_fields) - set(PublicBookOut.model_fields) == {
+            "locations",
+            "call_numbers",
+        }
 
     def test_the_household_record_still_withholds_it(self):
         assert "location" not in PublicBookOut.model_fields

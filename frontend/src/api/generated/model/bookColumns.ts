@@ -39,6 +39,7 @@ export interface BookColumns {
   added_by?: UserOut | null;
   author: string | null;
   authors?: string[];
+  call_number?: string | null;
   categories?: string[];
   classifications?: ClassificationOut[];
   collection_id?: number | null;

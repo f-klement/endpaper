@@ -79,7 +79,9 @@ from schemas.collection import (
     CollectionAccessIn,
     CollectionAssign,
     CollectionCreate,
+    CollectionMovesIn,
     CollectionOut,
+    CollectionPrefixIn,
     CollectionUpdate,
 )
 from schemas.common import DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE, MAX_ROW_ID, Page
@@ -192,6 +194,8 @@ from schemas.opds import (
 from schemas.patron import (
     LecternRequestIn,
     LoanPatronOut,
+    PatronBatchEdit,
+    PatronBatchOut,
     PatronContactIn,
     PatronContactOut,
     PatronCreate,
@@ -204,6 +208,7 @@ from schemas.patron import (
     PatronOut,
     PatronRegister,
     PatronRegisteredOut,
+    PatronRenewalIn,
     PatronSearch,
     PatronUpdate,
     PatronUpdatedOut,
@@ -239,6 +244,8 @@ from schemas.patron_card import (
     PatronHoldOut,
     PatronHoldsOut,
     PatronLateLoanOut,
+    PatronListedOut,
+    PatronListOut,
     PatronOwnFeesOut,
     PatronReceiptLineOut,
     PatronReceiptOut,
@@ -247,6 +254,7 @@ from schemas.patron_card import (
 )
 from schemas.progress import ProgressCreate, ProgressOut
 from schemas.public import (
+    CopyCallNumberOut,
     LibraryBookOut,
     PublicAvailability,
     PublicAvailabilityOut,
@@ -263,6 +271,7 @@ from schemas.readwise import (
     ReadwiseTokenIn,
     ReadwiseWaitingOut,
 )
+from schemas.record_report import RecordReportIn, RecordReportOut
 from schemas.registry import CatalogueRegistryOut, ProbeEvidenceOut, RegistryEntryOut, SourceTestIn
 from schemas.settings import (
     CatalogueRosterEventOut,
@@ -427,10 +436,13 @@ __all__ = [
     "CollectionAccessIn",
     "CollectionAssign",
     "CollectionCreate",
+    "CollectionMovesIn",
     "CollectionOut",
+    "CollectionPrefixIn",
     "CollectionStat",
     "CollectionUpdate",
     "ConfirmedIdentifierOut",
+    "CopyCallNumberOut",
     "CopyCreate",
     "CoverBackfillOut",
     "CoverImageOut",
@@ -532,6 +544,8 @@ __all__ = [
     "OwnershipUpdate",
     "Page",
     "PatronAccountOut",
+    "PatronBatchEdit",
+    "PatronBatchOut",
     "PatronCardLoanOut",
     "PatronCardOut",
     "PatronCodeOut",
@@ -554,6 +568,8 @@ __all__ = [
     "PatronJoin",
     "PatronJoinedOut",
     "PatronLateLoanOut",
+    "PatronListOut",
+    "PatronListedOut",
     "PatronLoanOut",
     "PatronMeOut",
     "PatronOut",
@@ -564,6 +580,7 @@ __all__ = [
     "PatronRefundOut",
     "PatronRegister",
     "PatronRegisteredOut",
+    "PatronRenewalIn",
     "PatronRequestIn",
     "PatronRequestOut",
     "PatronReset",
@@ -600,6 +617,8 @@ __all__ = [
     "ReadwiseSyncOut",
     "ReadwiseTokenIn",
     "ReadwiseWaitingOut",
+    "RecordReportIn",
+    "RecordReportOut",
     "RecoveryPhraseIn",
     "RecoveryPhraseOut",
     "RefusedAssertionOut",

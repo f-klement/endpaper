@@ -105,3 +105,27 @@ class TestTheCardNumber:
             )
         ]
         assert accepted == []
+
+
+class TestThePickupCode:
+    def test_every_drawn_code_reads_as_a_pickup_code(self):
+        drawn = [accession.pickup_code() for _ in range(500)]
+        assert [code for code in drawn if not accession.is_pickup_code(code)] == []
+
+    def test_any_one_character_changed_is_refused(self):
+        code = accession.pickup_code()
+        changed = [
+            code[:at] + other + code[at + 1 :]
+            for at in range(len(code))
+            for other in accession.PICKUP_ALPHABET
+            if other != code[at]
+        ]
+        assert [typed for typed in changed if accession.is_pickup_code(typed)] == []
+
+    def test_lower_case_and_a_wedges_return_still_read(self):
+        code = accession.pickup_code()
+        assert accession.is_pickup_code(f"{code.lower()}\n")
+
+    def test_a_minted_card_or_accession_number_is_no_pickup_code(self):
+        codes = (accession.card_code(2), accession.mint(7))
+        assert [code for code in codes if accession.is_pickup_code(code)] == []

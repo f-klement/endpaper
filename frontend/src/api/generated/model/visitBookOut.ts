@@ -6,6 +6,7 @@
  * OpenAPI spec version: 1.0.0
  */
 import type { BookFormat } from "./bookFormat.ts";
+import type { CopyCallNumberOut } from "./copyCallNumberOut.ts";
 import type { PublicClassificationOut } from "./publicClassificationOut.ts";
 import type { PublicOnlineLinkOut } from "./publicOnlineLinkOut.ts";
 import type { PublicTagOut } from "./publicTagOut.ts";
@@ -14,10 +15,10 @@ import type { RecordOrigin } from "./recordOrigin.ts";
 /**
  * One catalogue record as a reader standing in the library sees it.
  *
- * **The public record and three facts about the copies on the shelves**, and
+ * **The public record and four facts about the copies on the shelves**, and
  * nothing else (owner, Q19 of ticket 825). It extends `PublicBookOut` rather
  * than `BookOut`, so the floor is what the internet is already shown and a
- * field added to `BookOut` reaches neither. What the three add, and why each
+ * field added to `BookOut` reaches neither. What the four add, and why each
  * is safe, is `tests/schemas/test_public.py::VISIT_ADDS`.
  *
  * **For the title, as `PublicAvailabilityOut` is**: every public copy of this
@@ -31,6 +32,7 @@ import type { RecordOrigin } from "./recordOrigin.ts";
 export interface VisitBookOut {
   author?: string | null;
   authors?: string[];
+  call_numbers?: CopyCallNumberOut[];
   categories?: string[];
   classifications?: PublicClassificationOut[];
   copies?: number;

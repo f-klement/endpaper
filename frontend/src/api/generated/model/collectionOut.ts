@@ -25,6 +25,9 @@ export interface CollectionOut {
   access: CollectionAccess;
   /** @minimum 0 */
   book_count?: number;
+  call_number_prefix?: string | null;
   id: number;
+  moves_after_days?: number | null;
+  moves_to_collection_id?: number | null;
   name: string;
 }

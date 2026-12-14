@@ -25,6 +25,8 @@ import type {
   CardPlanOut,
   CardRequest,
   HTTPValidationError,
+  PatronBatchEdit,
+  PatronBatchOut,
   PatronCodeOut,
   PatronCreate,
   PatronExportOut,
@@ -37,6 +39,7 @@ import type {
   PatronRecordOut,
   PatronRegister,
   PatronRegisteredOut,
+  PatronRenewalIn,
   PatronSearch,
   PatronUpdate,
   PatronUpdatedOut,
@@ -324,9 +327,11 @@ export const getExportPatronUrl = (patronId: number) => {
  *
  * Admin only. The register's record with contact and account, every loan
  * retention keeps, every fee with its settlements, every receipt, refund and
- * loan request, every pickup and hold, every typed card request refused, the
+ * loan request, every pickup and hold, every title on their private list,
+ * every typed card request refused, the
  * account's sessions and codes, the years
- * the patron borrowed in, and every staff note; the file's `left_out` says
+ * the patron borrowed in, every notice mailed to them, every report of a
+ * problem with a record not yet done, and every staff note; the file's `left_out` says
  * what it does not carry and why. Each loan, each fee on one, each loan
  * request, each pickup and each hold is titled even where the copy is
  * another member's private book (Q234, Q238).
@@ -389,9 +394,11 @@ export type ExportPatronQueryError = Refusal | HTTPValidationError;
  *
  * Admin only. The register's record with contact and account, every loan
  * retention keeps, every fee with its settlements, every receipt, refund and
- * loan request, every pickup and hold, every typed card request refused, the
+ * loan request, every pickup and hold, every title on their private list,
+ * every typed card request refused, the
  * account's sessions and codes, the years
- * the patron borrowed in, and every staff note; the file's `left_out` says
+ * the patron borrowed in, every notice mailed to them, every report of a
+ * problem with a record not yet done, and every staff note; the file's `left_out` says
  * what it does not carry and why. Each loan, each fee on one, each loan
  * request, each pickup and each hold is titled even where the copy is
  * another member's private book (Q234, Q238).
@@ -426,9 +433,11 @@ export function useExportPatron<
  *
  * Admin only. The register's record with contact and account, every loan
  * retention keeps, every fee with its settlements, every receipt, refund and
- * loan request, every pickup and hold, every typed card request refused, the
+ * loan request, every pickup and hold, every title on their private list,
+ * every typed card request refused, the
  * account's sessions and codes, the years
- * the patron borrowed in, and every staff note; the file's `left_out` says
+ * the patron borrowed in, every notice mailed to them, every report of a
+ * problem with a record not yet done, and every staff note; the file's `left_out` says
  * what it does not carry and why. Each loan, each fee on one, each loan
  * request, each pickup and each hold is titled even where the copy is
  * another member's private book (Q234, Q238).
@@ -463,9 +472,11 @@ export function useExportPatron<
  *
  * Admin only. The register's record with contact and account, every loan
  * retention keeps, every fee with its settlements, every receipt, refund and
- * loan request, every pickup and hold, every typed card request refused, the
+ * loan request, every pickup and hold, every title on their private list,
+ * every typed card request refused, the
  * account's sessions and codes, the years
- * the patron borrowed in, and every staff note; the file's `left_out` says
+ * the patron borrowed in, every notice mailed to them, every report of a
+ * problem with a record not yet done, and every staff note; the file's `left_out` says
  * what it does not carry and why. Each loan, each fee on one, each loan
  * request, each pickup and each hold is titled even where the copy is
  * another member's private book (Q234, Q238).
@@ -492,9 +503,11 @@ export function useExportPatron<
  *
  * Admin only. The register's record with contact and account, every loan
  * retention keeps, every fee with its settlements, every receipt, refund and
- * loan request, every pickup and hold, every typed card request refused, the
+ * loan request, every pickup and hold, every title on their private list,
+ * every typed card request refused, the
  * account's sessions and codes, the years
- * the patron borrowed in, and every staff note; the file's `left_out` says
+ * the patron borrowed in, every notice mailed to them, every report of a
+ * problem with a record not yet done, and every staff note; the file's `left_out` says
  * what it does not carry and why. Each loan, each fee on one, each loan
  * request, each pickup and each hold is titled even where the copy is
  * another member's private book (Q234, Q238).
@@ -826,6 +839,134 @@ export const useEditPatronNote = <
 > => {
   return useMutation(getEditPatronNoteMutationOptions(options), queryClient);
 };
+export const getRenewPatronUrl = (patronId: number) => {
+  return `/api/patron-records/${patronId}/renewal`;
+};
+
+/**
+ * Renew a free patron's registration for a year, from the later of its
+ * end and today, in one action (ticket 877); counted as an edit moving the
+ * end later is. `expires_on` is the end the viewer saw.
+ *
+ * **A member in library mode may**, as they register a patron (Q231) and
+ * charge the yearly card fee (Q267): the year is the rule's, not a
+ * judgement. Never at a station: no `station_route` mark, as registration
+ * has none.
+ *
+ * **409** `registration_moved` where the end is no longer the one sent, so a
+ * second click renews nothing; `no_expiry` for a registration with no end;
+ * `card_fee_open` while a card fee is unsettled, whose payment moves the end;
+ * `card_fee_charges` where a yearly card fee is charged instead; `not_due`
+ * before `fees.CARD_FEE_DUE_DAYS` ahead of the end, when the record offers
+ * no Renew either.
+ * @summary Renew Patron
+ */
+export const renewPatron = async (
+  patronId: number,
+  patronRenewalIn: PatronRenewalIn,
+  options?: Parameters<typeof customFetch>[1],
+): Promise<PatronRecordOut> => {
+  return customFetch<PatronRecordOut>(getRenewPatronUrl(patronId), {
+    ...options,
+    method: "POST",
+    headers: getHeaders(
+      { "Content-Type": "application/json" },
+      options?.headers,
+    ),
+    body: JSON.stringify(patronRenewalIn),
+  });
+};
+
+export const getRenewPatronMutationKey = () => ["renewPatron"] as const;
+
+export const getRenewPatronMutationOptions = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof renewPatron>>,
+    TError,
+    RenewPatronMutationVariables,
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof renewPatron>>,
+  TError,
+  RenewPatronMutationVariables,
+  TContext
+> => {
+  const mutationKey = getRenewPatronMutationKey();
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof renewPatron>>,
+    RenewPatronMutationVariables
+  > = (props) => {
+    const { patronId, data } = props ?? {};
+
+    return renewPatron(patronId, data, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type RenewPatronMutationResult = NonNullable<
+  Awaited<ReturnType<typeof renewPatron>>
+>;
+export type RenewPatronMutationBody = PatronRenewalIn;
+export type RenewPatronMutationError = Refusal | HTTPValidationError;
+export type RenewPatronMutationVariables = {
+  patronId: number;
+  data: PatronRenewalIn;
+};
+
+/**
+ * Renew a free patron's registration for a year, from the later of its
+ * end and today, in one action (ticket 877); counted as an edit moving the
+ * end later is. `expires_on` is the end the viewer saw.
+ *
+ * **A member in library mode may**, as they register a patron (Q231) and
+ * charge the yearly card fee (Q267): the year is the rule's, not a
+ * judgement. Never at a station: no `station_route` mark, as registration
+ * has none.
+ *
+ * **409** `registration_moved` where the end is no longer the one sent, so a
+ * second click renews nothing; `no_expiry` for a registration with no end;
+ * `card_fee_open` while a card fee is unsettled, whose payment moves the end;
+ * `card_fee_charges` where a yearly card fee is charged instead; `not_due`
+ * before `fees.CARD_FEE_DUE_DAYS` ahead of the end, when the record offers
+ * no Renew either.
+ * @summary Renew Patron
+ */
+export const useRenewPatron = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(
+  options?: {
+    mutation?: UseMutationOptions<
+      Awaited<ReturnType<typeof renewPatron>>,
+      TError,
+      RenewPatronMutationVariables,
+      TContext
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseMutationResult<
+  Awaited<ReturnType<typeof renewPatron>>,
+  TError,
+  RenewPatronMutationVariables,
+  TContext
+> => {
+  return useMutation(getRenewPatronMutationOptions(options), queryClient);
+};
 export const getRegisterPatronUrl = () => {
   return `/api/patron-registrations`;
 };
@@ -939,12 +1080,14 @@ export const getFindPatronsUrl = () => {
 };
 
 /**
- * The patrons a member at the desk finds by name, or by their whole card or its last four.
+ * The patrons a member at the desk finds by name, by their whole card or its last four, or by a slip.
  *
  * No email and no card prefix are matched, and a row carries the name, the
  * card's last four and its expiry alone: `patrons.find_for_member` says why.
- * At most 25 rows, `more` saying the term needs narrowing; there is no next
- * page. A POST with the term in its body for `search_patrons`' reason.
+ * **A live pickup's code scanned from its slip finds its patron alone**
+ * (`lending.patron_of_pickup_code`); a closed one's is searched as any term
+ * is. At most 25 rows, `more` saying the term needs narrowing; there is no
+ * next page. A POST with the term in its body for `search_patrons`' reason.
  * @summary Find Patrons
  */
 export const findPatrons = async (
@@ -999,12 +1142,14 @@ export type FindPatronsQueryResult = NonNullable<
 export type FindPatronsQueryError = Refusal | HTTPValidationError;
 
 /**
- * The patrons a member at the desk finds by name, or by their whole card or its last four.
+ * The patrons a member at the desk finds by name, by their whole card or its last four, or by a slip.
  *
  * No email and no card prefix are matched, and a row carries the name, the
  * card's last four and its expiry alone: `patrons.find_for_member` says why.
- * At most 25 rows, `more` saying the term needs narrowing; there is no next
- * page. A POST with the term in its body for `search_patrons`' reason.
+ * **A live pickup's code scanned from its slip finds its patron alone**
+ * (`lending.patron_of_pickup_code`); a closed one's is searched as any term
+ * is. At most 25 rows, `more` saying the term needs narrowing; there is no
+ * next page. A POST with the term in its body for `search_patrons`' reason.
  * @summary Find Patrons
  */
 export function useFindPatrons<
@@ -1031,12 +1176,14 @@ export function useFindPatrons<
   queryKey: DataTag<QueryKey, TData, TError>;
 };
 /**
- * The patrons a member at the desk finds by name, or by their whole card or its last four.
+ * The patrons a member at the desk finds by name, by their whole card or its last four, or by a slip.
  *
  * No email and no card prefix are matched, and a row carries the name, the
  * card's last four and its expiry alone: `patrons.find_for_member` says why.
- * At most 25 rows, `more` saying the term needs narrowing; there is no next
- * page. A POST with the term in its body for `search_patrons`' reason.
+ * **A live pickup's code scanned from its slip finds its patron alone**
+ * (`lending.patron_of_pickup_code`); a closed one's is searched as any term
+ * is. At most 25 rows, `more` saying the term needs narrowing; there is no
+ * next page. A POST with the term in its body for `search_patrons`' reason.
  * @summary Find Patrons
  */
 export function useFindPatrons<
@@ -1063,12 +1210,14 @@ export function useFindPatrons<
   queryKey: DataTag<QueryKey, TData, TError>;
 };
 /**
- * The patrons a member at the desk finds by name, or by their whole card or its last four.
+ * The patrons a member at the desk finds by name, by their whole card or its last four, or by a slip.
  *
  * No email and no card prefix are matched, and a row carries the name, the
  * card's last four and its expiry alone: `patrons.find_for_member` says why.
- * At most 25 rows, `more` saying the term needs narrowing; there is no next
- * page. A POST with the term in its body for `search_patrons`' reason.
+ * **A live pickup's code scanned from its slip finds its patron alone**
+ * (`lending.patron_of_pickup_code`); a closed one's is searched as any term
+ * is. At most 25 rows, `more` saying the term needs narrowing; there is no
+ * next page. A POST with the term in its body for `search_patrons`' reason.
  * @summary Find Patrons
  */
 export function useFindPatrons<
@@ -1087,12 +1236,14 @@ export function useFindPatrons<
   queryKey: DataTag<QueryKey, TData, TError>;
 };
 /**
- * The patrons a member at the desk finds by name, or by their whole card or its last four.
+ * The patrons a member at the desk finds by name, by their whole card or its last four, or by a slip.
  *
  * No email and no card prefix are matched, and a row carries the name, the
  * card's last four and its expiry alone: `patrons.find_for_member` says why.
- * At most 25 rows, `more` saying the term needs narrowing; there is no next
- * page. A POST with the term in its body for `search_patrons`' reason.
+ * **A live pickup's code scanned from its slip finds its patron alone**
+ * (`lending.patron_of_pickup_code`); a closed one's is searched as any term
+ * is. At most 25 rows, `more` saying the term needs narrowing; there is no
+ * next page. A POST with the term in its body for `search_patrons`' reason.
  * @summary Find Patrons
  */
 export function useFindPatrons<
@@ -1217,6 +1368,113 @@ export const useCreatePatron = <
   TContext
 > => {
   return useMutation(getCreatePatronMutationOptions(options), queryClient);
+};
+export const getBatchEditPatronsUrl = () => {
+  return `/api/patrons/batch`;
+};
+
+/**
+ * Set one category, one expiry or both on every patron selected (ticket 882).
+ *
+ * Refused whole, with the 409 `category_unavailable` of a single edit, for a
+ * category no patron may be given, so a batch never lands half. An expiry
+ * moved later counts a renewal per patron, as a single edit does; a
+ * household drops the category as it does there.
+ * @summary Batch Edit Patrons
+ */
+export const batchEditPatrons = async (
+  patronBatchEdit: PatronBatchEdit,
+  options?: Parameters<typeof customFetch>[1],
+): Promise<PatronBatchOut> => {
+  return customFetch<PatronBatchOut>(getBatchEditPatronsUrl(), {
+    ...options,
+    method: "POST",
+    headers: getHeaders(
+      { "Content-Type": "application/json" },
+      options?.headers,
+    ),
+    body: JSON.stringify(patronBatchEdit),
+  });
+};
+
+export const getBatchEditPatronsMutationKey = () =>
+  ["batchEditPatrons"] as const;
+
+export const getBatchEditPatronsMutationOptions = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof batchEditPatrons>>,
+    TError,
+    BatchEditPatronsMutationVariables,
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof batchEditPatrons>>,
+  TError,
+  BatchEditPatronsMutationVariables,
+  TContext
+> => {
+  const mutationKey = getBatchEditPatronsMutationKey();
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof batchEditPatrons>>,
+    BatchEditPatronsMutationVariables
+  > = (props) => {
+    const { data } = props ?? {};
+
+    return batchEditPatrons(data, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type BatchEditPatronsMutationResult = NonNullable<
+  Awaited<ReturnType<typeof batchEditPatrons>>
+>;
+export type BatchEditPatronsMutationBody = PatronBatchEdit;
+export type BatchEditPatronsMutationError = Refusal | HTTPValidationError;
+export type BatchEditPatronsMutationVariables = { data: PatronBatchEdit };
+
+/**
+ * Set one category, one expiry or both on every patron selected (ticket 882).
+ *
+ * Refused whole, with the 409 `category_unavailable` of a single edit, for a
+ * category no patron may be given, so a batch never lands half. An expiry
+ * moved later counts a renewal per patron, as a single edit does; a
+ * household drops the category as it does there.
+ * @summary Batch Edit Patrons
+ */
+export const useBatchEditPatrons = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(
+  options?: {
+    mutation?: UseMutationOptions<
+      Awaited<ReturnType<typeof batchEditPatrons>>,
+      TError,
+      BatchEditPatronsMutationVariables,
+      TContext
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseMutationResult<
+  Awaited<ReturnType<typeof batchEditPatrons>>,
+  TError,
+  BatchEditPatronsMutationVariables,
+  TContext
+> => {
+  return useMutation(getBatchEditPatronsMutationOptions(options), queryClient);
 };
 export const getCardPdfUrl = () => {
   return `/api/patrons/cards/pdf`;
@@ -2180,7 +2438,8 @@ export const getReplaceCardUrl = (patronId: number) => {
  * Replace a lost card: issue a new number and withdraw the old one for good.
  *
  * The desk then answers the old number `card_withdrawn`. The patron's loans
- * stay with them, since a loan names the patron, never the number.
+ * stay with them, since a loan names the patron, never the number. The new
+ * card is queued to print while `print_card_at_issue` is on.
  * @summary Replace Card
  */
 export const replaceCard = async (
@@ -2244,7 +2503,8 @@ export type ReplaceCardMutationVariables = { patronId: number };
  * Replace a lost card: issue a new number and withdraw the old one for good.
  *
  * The desk then answers the old number `card_withdrawn`. The patron's loans
- * stay with them, since a loan names the patron, never the number.
+ * stay with them, since a loan names the patron, never the number. The new
+ * card is queued to print while `print_card_at_issue` is on.
  * @summary Replace Card
  */
 export const useReplaceCard = <

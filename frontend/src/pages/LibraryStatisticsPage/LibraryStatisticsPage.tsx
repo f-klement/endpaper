@@ -12,6 +12,7 @@ import { feeExponent, formatFee } from "../../lib/money";
 import { Page, PageHeader } from "../components";
 import BusyTimes from "./components/BusyTimes";
 import CollectionsUse from "./components/CollectionsUse";
+import DeviceUptime from "./components/DeviceUptime";
 import DoorCounter from "./components/DoorCounter";
 import FileSaturation from "./components/FileSaturation";
 import HoldQueues from "./components/HoldQueues";
@@ -55,8 +56,9 @@ const VIEW_NAMES: Record<StatisticsView, MessageKey> = {
  * **Which tiles and which tabs arrive is the server's decision**: a member is
  * sent no figure computed from patron data and offered no system tab, so this
  * page draws whatever it is sent and holds no list of what a member may see.
- * The one exception is the visits' hand entry, whose routes refuse a member:
- * it is drawn for `isAdmin` alone, rather than drawn to fail.
+ * The exceptions are the visits' hand entry, the door counter and the devices'
+ * uptime strip, whose routes refuse a member: they are drawn for `isAdmin`
+ * alone, rather than drawn to fail.
  */
 export default function LibraryStatisticsPage({
   isAdmin = false,
@@ -233,6 +235,9 @@ function TabTables({
   if (view === OVERVIEW) return isAdmin ? <YearlyReturnLink /> : null;
   if (view === StatisticsTab.hours)
     return <HoursTables choice={choice} isAdmin={isAdmin} />;
+  // The uptime strip's route refuses a member: drawn for an admin alone, rather than drawn to fail.
+  if (view === StatisticsTab.devices)
+    return isAdmin ? <DeviceUptime choice={choice} /> : null;
   return PERIOD_TABLES[view]?.(choice) ?? null;
 }
 

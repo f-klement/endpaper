@@ -120,7 +120,7 @@ class StationOut(BaseModel):
     #: When the device last made a request its token was accepted on, to the
     #: minute (`auth.SEEN_EVERY`). Null until it has.
     last_seen_at: UtcDateTime | None
-    #: Seen within `stations.ONLINE_WITHIN` of `judged_at`.
+    #: Seen within `tallies.ONLINE_WITHIN` of `judged_at`.
     online: bool
     #: The server's clock as it judged `online`. The client reads `last_seen_at`
     #: against it rather than its own clock, so neither a device's clock nor

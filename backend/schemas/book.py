@@ -35,6 +35,7 @@ from models import (
     AUTHOR_LINE_MAX,
     BLANK_IS_NULL,
     BOOK_COLUMNS,
+    CALL_NUMBER_MAX,
     CATALOGUE_SOURCE_MAX,
     COVER_URL_MAX,
     CURRENCY_LENGTH,
@@ -64,6 +65,7 @@ from schemas.common import (
     MAX_PAGE_SIZE,
     RowIdField,
     UtcDateTime,
+    a_line_or_nothing,
     one_line_without_invisible_characters,
 )
 from schemas.identifier import (
@@ -148,6 +150,10 @@ ExistingNumber = Annotated[
     StringConstraints(strip_whitespace=True, max_length=accession.EXISTING_NUMBER_MAX),
     AfterValidator(_an_existing_number),
 ]
+
+#: A copy's own call number as a member types it (`models.Book.call_number`):
+#: one line, and a blank clears it.
+CallNumber = Annotated[str | None, Field(max_length=CALL_NUMBER_MAX), AfterValidator(a_line_or_nothing)]
 
 #: More names than a credit line could ever hold: one character each, with
 #: `authors.CREDIT_SEPARATOR` between them, in `AUTHOR_LINE_MAX`. Derived rather
@@ -881,6 +887,8 @@ class CopyCreate(BaseModel):
     purchased_at: date | None = None
     purchase_source: str | None = Field(default=None, max_length=PURCHASE_SOURCE_MAX)
     acquisition: Acquisition | None = None
+    #: This copy's own call number, where it is shelved apart from its title.
+    call_number: CallNumber = None
 
     @field_validator("purchase_currency")
     @classmethod
@@ -996,6 +1004,9 @@ class BookColumns(BaseModel):
     #: merge may put the accession number of a copy it dropped here. Member only,
     #: as `accession` is.
     existing_number: str | None = None
+    #: This copy's own call number, shown in place of the title's class
+    #: numbers; null for the usual copy, which has none (`models.Book.call_number`).
+    call_number: str | None = None
     #: Where the record came from, null for a row written before anybody asked.
     record_origin: RecordOrigin | None = None
     #: Whether anything here changed the record since it arrived, null likewise.
@@ -1060,23 +1071,23 @@ class BookColumns(BaseModel):
 class ViewerFields(BaseModel):
     """The part of a Book payload that no Book row answers.
 
-    Twelve fields, computed once per page by `serialisation.books_to_out` from
+    Thirteen fields, computed once per page by `serialisation.books_to_out` from
     queries a Book does not carry: the open loan, the caller's reading record,
     the caller's latest position, who is willing to talk about it, how many
-    copies the caller may see, and the name behind `collection_id`.
+    copies the caller may see, and the name and the call number prefix behind `collection_id`.
 
     **No defaults, and that is the whole reason this is a type.** Every one of
     them used to be declared on `BookOut` with a plausible one: `my_status`
     defaulted to UNREAD, `copy_count` to 1, `discuss_with` to empty. A default
     on a field that is always written is a value that validates and is wrong,
-    so a thirteenth field declared and then not assigned produced a well formed
+    so a further field declared and then not assigned produced a well formed
     200 carrying a wrong answer with nothing red anywhere. Required here, the
     same omission is a `TypeError` at the one construction site.
 
-    **Eleven of the twelve are scoped to the caller and `collection_name` is
-    not**, which is a name this type does not quite fit. It is here because it
-    has the same failure mode rather than the same audience: it is computed by
-    the same loop, from the same page of queries, and a forgotten write to it
+    **Eleven of the thirteen are scoped to the caller, and the collection's two are
+    not**, which is a name this type does not quite fit. They are here because they
+    have the same failure mode rather than the same audience: they are computed by
+    the same loop, from the same page of queries, and a forgotten write to either
     would be the same silent wrong answer. `discuss_with` is the reverse case
     and is documented at the field.
 
@@ -1093,6 +1104,10 @@ class ViewerFields(BaseModel):
     #: name on the next fetch. Present so a card can show where a book lives
     #: without every consumer fetching the collection list to join against.
     collection_name: str | None
+    #: The call number prefix of that collection (`models.Collection.call_number_prefix`),
+    #: read in the same statement as its name; null where it has none or the
+    #: copy is filed nowhere. The call number column prepends it.
+    call_number_prefix: str | None
     #: How many copies of this title the library holds, counting this row.
     #:
     #: 1 for almost every book. Served on every payload rather than only on the
@@ -1537,6 +1552,9 @@ class BookDetailsUpdate(BaseModel):
     #: of a copy's label, a library card or an ISBN (422), and where another
     #: copy of the library carries it (409, `existing_number_taken`).
     existing_number: ExistingNumber | None = None
+    #: This copy's own call number (`models.Book.call_number`); a blank or a
+    #: null clears it, and the title's class numbers show again.
+    call_number: CallNumber = None
 
     #: The subjects on this book, replaced wholesale. **An empty list clears
     #: them, and this is the only removal in the product that is not deleting

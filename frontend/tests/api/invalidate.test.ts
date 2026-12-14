@@ -35,6 +35,7 @@ import * as pickups from "../../src/api/generated/endpoints/pickups/pickups";
 import * as printing from "../../src/api/generated/endpoints/printing/printing";
 import * as publicCatalogue from "../../src/api/generated/endpoints/public/public";
 import * as readwise from "../../src/api/generated/endpoints/readwise/readwise";
+import * as recordReports from "../../src/api/generated/endpoints/record-reports/record-reports";
 import * as settings from "../../src/api/generated/endpoints/settings/settings";
 import * as stations from "../../src/api/generated/endpoints/stations/stations";
 import * as statistics from "../../src/api/generated/endpoints/statistics/statistics";
@@ -250,6 +251,11 @@ const KEYS: Record<string, readonly unknown[]> = {
   // queue, `useAskForIt` after an ask or a withdrawal, and `usePatron` removes
   // it with `patronMe` when the token goes.
   patronHolds: patron.getPatronHoldsQueryKey(),
+  // The titles on the signed in patron's own private list. Under
+  // `/api/patron`, so a catalogue write leaves it. `usePatronOwnList` asks it
+  // again after a removal and `useKeepOnList` after keeping or removing a
+  // title; `usePatron` removes it with `patronMe` when the token goes.
+  patronList: patron.getPatronListQueryKey(),
   // The signed in patron's own fees and receipts. Under `/api/patron`, so a
   // catalogue write leaves it. `usePatronCard` asks it again after the
   // patron's own renewal, which can freeze a late fee into it, and `usePatron`
@@ -331,6 +337,7 @@ const KEYS: Record<string, readonly unknown[]> = {
   getPatronFees: fees.getGetPatronFeesQueryKey(7),
   getReceipt: fees.getGetReceiptQueryKey(7),
   feeLog: fees.getFeeLogQueryKey({ page: 1 }),
+  payForAnotherView: fees.getPayForAnotherViewQueryKey(7),
   // A label plan, sent as a POST like the patron search above and placed
   // with the catalogue: an accession number assigned moves it.
   planLabels: labelsApi.getPlanLabelsQueryKey({
@@ -481,6 +488,11 @@ const KEYS: Record<string, readonly unknown[]> = {
   readFileSaturation: statistics.getReadFileSaturationQueryKey({
     period: StatisticsPeriod.month,
   }),
+  // The devices tab's uptime strip, admin only, under `/api/statistics`: the
+  // stations' time online, which no write here moves, so every write leaves it.
+  readDeviceUptime: statistics.getReadDeviceUptimeQueryKey({
+    period: StatisticsPeriod.month,
+  }),
   // The cash up over one period, admin only, under `/api/statistics`. A
   // payment, a waiver or a void changes it, so the fee hooks drop it beside
   // the bill; a catalogue write leaves it.
@@ -519,10 +531,14 @@ const KEYS: Record<string, readonly unknown[]> = {
   // elsewhere.
   listPrintJobs: printing.getListPrintJobsQueryKey(),
   // The admin's print roles with their holders and queue counts. Under
-  // `/api/print/roles`, so a catalogue write leaves it; every layout, hold and
-  // let go drops it (`usePrintRoles`), as does removing a printer or revoking
-  // its device (`refreshDevices`), and the page polls it while open.
+  // `/api/print/roles`, so a catalogue write leaves it; every layout, hold,
+  // let go and timing drops it (`usePrintRoles`), as does removing a printer
+  // or revoking its device (`refreshDevices`), and the page polls it while open.
   listPrintRoles: printing.getListPrintRolesQueryKey(),
+  // What patrons reported about records, under the scan field. Under
+  // `/api/record-reports`, so a catalogue write leaves it; Done drops it
+  // (`useRecordReports`), and the page asks again on mount.
+  listRecordReports: recordReports.getListRecordReportsQueryKey(),
 };
 
 /**
@@ -834,6 +850,7 @@ describe("the catalogue is everything derived from the books table", () => {
       "getPatronFees",
       "getReceipt",
       "feeLog",
+      "payForAnotherView",
       "getLcpSettings",
       "getLcpPassphrase",
       "getLcpLicence",
@@ -852,6 +869,7 @@ describe("the catalogue is everything derived from the books table", () => {
       "readCollections",
       "readQueues",
       "readFileSaturation",
+      "readDeviceUptime",
       "readCashUp",
       // The hours tab and the visits typed in or imported: the door and the
       // desk, not the books table.

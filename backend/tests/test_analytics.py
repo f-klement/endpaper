@@ -60,6 +60,7 @@ from models import (
     PatronCategory,
     PendingHeading,
     Pickup,
+    Printer,
     Receipt,
     Refund,
     SearchTerm,
@@ -408,6 +409,11 @@ class TestTheTabs:
             StatisticsMetric.DEVICES,
             StatisticsMetric.LABELS,
             StatisticsMetric.STATION_TRANSACTIONS,
+            StatisticsMetric.DEVICE_UPTIME,
+            StatisticsMetric.LECTERN_USE,
+            StatisticsMetric.PRINT_VOLUME,
+            StatisticsMetric.PRINTER_OFFLINE,
+            StatisticsMetric.VISITOR_DEVICES,
         }
 
     def test_a_member_is_offered_no_system_tab(self):
@@ -2696,3 +2702,128 @@ class TestARestrictedFile:
         }
 
         assert read == dict.fromkeys(read, expected)
+
+
+# ── Devices and printing (design 4.11, DEV2, DEV4 to DEV7) ────────────────────
+
+
+def _at_station(db, measure: tallies.Measure, station_id: int, by: int, detail: str = "") -> None:
+    tallies.count(db, measure, NOW, tallies.Dims(station_id=station_id, detail=detail), by=by)
+
+
+class TestDeviceUptime:
+    def test_a_devices_share_is_of_the_time_it_was_joined_and_one_never_seen_reads_0(self, db, lender):
+        seen = _station_called(db, lender, "Front")
+        _station_called(db, lender, "Back")
+        _at_station(db, tallies.Measure.DEVICE_ONLINE, seen, 12 * 3600)
+        reading = _devices(db, StatisticsMetric.DEVICE_UPTIME)
+        assert (reading.value, _parts(reading)) == (25, {"Back": 0, "Front": 50})
+
+    def test_two_devices_sharing_a_label_read_as_one(self, db, lender):
+        seen = _station_called(db, lender, "Front")
+        _station_called(db, lender, "Front")
+        _at_station(db, tallies.Measure.DEVICE_ONLINE, seen, 12 * 3600)
+        reading = _devices(db, StatisticsMetric.DEVICE_UPTIME)
+        assert (reading.value, _parts(reading)) == (25, {"Front": 25})
+
+    def test_a_member_does_not_read_device_uptime(self):
+        assert analytics.readable_by(StatisticsMetric.DEVICE_UPTIME, admin=False) is False
+
+    def test_the_strip_reads_each_day_of_the_month_up_to_today(self, db, lender):
+        station = _station(db, lender, kind=StationKind.VISITOR, enrolled_at=NOW - timedelta(days=2))
+        day = tallies.Dims(station_id=station.id, detail="29")
+        tallies.count(db, tallies.Measure.DEVICE_ONLINE, NOW - timedelta(days=1), day, by=21600)
+        found = analytics.device_uptime(db, MONTH, NOW)
+        shares = found.devices[0].shares
+        assert (found.first, len(shares), shares[-3:]) == (date(2026, 11, 1), 30, (0, 25, 0))
+
+    def test_the_strip_lists_lecterns_alone(self, db, lender):
+        lectern = _station(db, lender, kind=StationKind.VISITOR)
+        _station(db, lender, kind=StationKind.STATION)
+        found = analytics.device_uptime(db, MONTH, NOW)
+        assert [device.station_id for device in found.devices] == [lectern.id]
+
+
+class TestLecternUse:
+    def test_sign_ins_searches_and_requests_at_a_lectern_are_read_and_the_rest_left_out(self, db):
+        _counted(db, tallies.Measure.SIGN_IN, "lectern", by=2)
+        _counted(db, tallies.Measure.SIGN_IN, "public")
+        _counted(db, tallies.Measure.SEARCH, "lectern", by=3)
+        _counted(db, tallies.Measure.PICKUP_FILED, "lectern")
+        _counted(db, tallies.Measure.HOLD_PLACED, "patron")
+        _counted(db, tallies.Measure.LECTERN_REQUEST)
+        reading = _devices(db, StatisticsMetric.LECTERN_USE)
+        assert (reading.value, _parts(reading)) == (2, {"searches": 3, "requests": 2})
+
+
+class TestPrintVolume:
+    def test_jobs_read_by_role_beside_by_hand_lapsed_and_the_mean_wait(self, db):
+        _counted(db, tallies.Measure.PRINTED, "pickup_slip", by=2)
+        _counted(db, tallies.Measure.PRINTED, "spine_label")
+        _counted(db, tallies.Measure.PRINT_WAIT_MINUTES, "pickup_slip", by=9)
+        _counted(db, tallies.Measure.PRINTED_BY_HAND, "pickup_slip")
+        _counted(db, tallies.Measure.PRINT_LAPSED, "spine_label")
+        reading = _devices(db, StatisticsMetric.PRINT_VOLUME)
+        assert (reading.value, _parts(reading)) == (
+            3,
+            {"pickup_slip": 2, "spine_label": 1, "by_hand": 1, "lapsed": 1, "wait_minutes": 3},
+        )
+
+
+#: Mondays 09:00 to 18:00 in UTC, so `NOW`, a Monday noon, falls open.
+MONDAY_DAYTIME = {"week": {"mon": [{"opens": "09:00", "closes": "18:00"}]}}
+
+
+class TestPrinterOffline:
+    @pytest.fixture
+    def open_now(self, db):
+        settings_store.set_value(db, SettingKey.LIBRARY_TIME_ZONE, "UTC")
+        settings_store.set_json(db, SettingKey.OPENING_HOURS, MONDAY_DAYTIME)
+
+    def _away(self, db, lender, *printers: str, **fields) -> int:
+        """A station "Front" last seen ten minutes ago, two minutes of it counted away, with `printers`."""
+        station = _station(db, lender, last_seen_at=NOW - timedelta(minutes=10), **fields)
+        station.label = "Front"
+        db.add_all(Printer(station_id=station.id, name=name, paper="a4") for name in printers)
+        _at_station(db, tallies.Measure.DEVICE_AWAY_OPEN, station.id, 120)
+        return station.id
+
+    def test_a_printer_reads_its_stations_counted_minutes_and_the_gap_it_is_away_in_now(
+        self, db, lender, open_now
+    ):
+        self._away(db, lender, "Slips")
+        reading = _devices(db, StatisticsMetric.PRINTER_OFFLINE)
+        assert _parts(reading) == {"Front / Slips": 10}
+
+    def test_a_station_with_two_printers_counts_its_minutes_once(self, db, lender, open_now):
+        self._away(db, lender, "Slips", "Labels")
+        reading = _devices(db, StatisticsMetric.PRINTER_OFFLINE)
+        assert (reading.value, _parts(reading)) == (10, {"Front / Labels": 10, "Front / Slips": 10})
+
+    def test_the_gap_of_a_station_whose_pass_ran_out_ends_with_the_pass(self, db, lender, open_now):
+        self._away(db, lender, "Slips", expires_at=NOW - timedelta(minutes=4))
+        reading = _devices(db, StatisticsMetric.PRINTER_OFFLINE)
+        assert _parts(reading) == {"Front / Slips": 6}
+
+    def test_with_no_opening_hours_it_reads_no_value_and_is_marked_partial(self, db, lender):
+        self._away(db, lender, "Slips")
+        reading = _devices(db, StatisticsMetric.PRINTER_OFFLINE)
+        assert (reading.withheld, reading.complete) == (True, False)
+
+    def test_a_member_does_not_read_printer_offline(self):
+        assert analytics.readable_by(StatisticsMetric.PRINTER_OFFLINE, admin=False) is False
+
+
+class TestVisitorDevices:
+    def test_lecterns_joined_read_beside_those_revoked_and_the_passes_that_ran_out(self, db, lender):
+        _counted(db, tallies.Measure.DEVICE_JOINED, StationKind.VISITOR.value, by=2)
+        _counted(db, tallies.Measure.DEVICE_JOINED, StationKind.STATION.value)
+        _counted(db, tallies.Measure.DEVICE_REVOKED, StationKind.VISITOR.value)
+        ended = NOW - timedelta(hours=1)
+        _station(db, lender, kind=StationKind.VISITOR, expires_at=ended)
+        _station(
+            db, lender, kind=StationKind.VISITOR, expires_at=ended, revoked_at=ended - timedelta(hours=1)
+        )
+        _station(db, lender, kind=StationKind.VISITOR, expires_at=NOW + timedelta(hours=1))
+        reading = _devices(db, StatisticsMetric.VISITOR_DEVICES)
+        assert (reading.value, _parts(reading)) == (2, {"revoked": 1, "passes_ended": 1})

@@ -6172,8 +6172,9 @@ describe("a general component carries no one page's knowledge", () => {
   }
 
   // **Stated as what is allowed.** A general component needs the framework, a
-  // sibling in its own folder, the translation door, and the transport error
-  // that names no entity. Anything else is reported by name, so a generated
+  // sibling in its own folder, the translation door, the transport error
+  // that names no entity, and the QR encoder `QrCode` draws with, which names
+  // none either. Anything else is reported by name, so a generated
   // model, a page module or a domain helper fails the day it is imported
   // without this rule having to know that any of them exist.
   //
@@ -6196,6 +6197,7 @@ describe("a general component carries no one page's knowledge", () => {
     /^\.\/[A-Za-z]+$/,
     THE_TRANSLATION_DOOR,
     /^\.\.\/api\/mutator$/,
+    /^qrcode-generator$/,
   ];
 
   const STATES_A_NAMESPACE = /\bt\(\s*"([a-z][A-Za-z0-9]*)\./g;

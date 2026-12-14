@@ -5,15 +5,21 @@
  * Catalogue, lend and track a collection of books, on the shelf and in files, shared by the people who use it.
  * OpenAPI spec version: 1.0.0
  */
-import type { PaperSize } from "./paperSize.ts";
+import type { SlipFormat } from "./slipFormat.ts";
+import type { SlipLayout } from "./slipLayout.ts";
 
 /**
- * What a role prints on: a paper size for a slip, a label stock for anything else.
+ * What a role prints on: a slip format for a slip, a label stock for anything else.
  *
- * **Exactly one of the two**, as `models.PrintRoleLayout` stores it. Which
- * one a role takes, and whether the stock exists, are the route's to check.
+ * **Exactly one of the two.** A slip's layout defaults to its format's first
+ * (Tail on a strip, Card on a wider slip), and `automatic` is the slip's
+ * switch: on, every pickup filed queues its slip (Q110). Which one a role
+ * takes, whether the format takes the layout, and whether the stock exists
+ * are the route's to check.
  */
 export interface PrintLayoutIn {
-  paper?: PaperSize | null;
+  automatic?: boolean;
+  slip_format?: SlipFormat | null;
+  slip_layout?: SlipLayout | null;
   stock?: string | null;
 }

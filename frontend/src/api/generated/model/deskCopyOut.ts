@@ -17,6 +17,7 @@ export interface DeskCopyOut {
   in_building?: boolean;
   is_out: boolean;
   is_overdue?: boolean;
+  is_reshelving?: boolean;
   location?: string | null;
   /** @minimum 0 */
   renewals?: number;

@@ -31,7 +31,7 @@ from typing import Any, Final, cast, get_args
 
 import annotated_types
 import pytest
-from sqlalchemy import delete, event
+from sqlalchemy import delete, event, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm.attributes import set_committed_value
 
@@ -42,10 +42,19 @@ import evidence
 import importing
 import marc
 import recognition
+import settings_store
 import tags
 from catalogue import Record
 from database import SessionLocal
-from enums import ClassificationScheme, OwnershipStatus, ReadStatus, RecordOrigin, TagCategory
+from enums import (
+    ClassificationScheme,
+    OwnershipStatus,
+    PrintRole,
+    ReadStatus,
+    RecordOrigin,
+    SettingKey,
+    TagCategory,
+)
 from errors import MetAnotherChange
 from importing import (
     _MARC_RECORD_FIELDS,
@@ -64,6 +73,8 @@ from models import (
     Book,
     Note,
     OnlineLink,
+    PrintJob,
+    PrintJobItem,
     Tag,
     User,
     UserBook,
@@ -1028,6 +1039,45 @@ class TestAnOpdsSyncCountsWhatItAdds:
         OpdsImport.for_member(db, member.id).apply([held("Small Gods")])
 
         assert self._added(db) == 1
+
+
+class TestAnOpdsSyncQueuesItsLabels:
+    """Owner, Q128: the copies a sync numbers queue one spine and one item job between them."""
+
+    @staticmethod
+    def _queued(db) -> list[tuple[str, list[int]]]:
+        jobs: dict[int, tuple[str, list[int]]] = {}
+        rows = db.execute(
+            select(PrintJob.id, PrintJob.role, PrintJobItem.book_id)
+            .join(PrintJobItem, PrintJobItem.job_id == PrintJob.id)
+            .order_by(PrintJob.id, PrintJobItem.book_id)
+        )
+        for job_id, role, book_id in rows:
+            jobs.setdefault(job_id, (role, []))[1].append(book_id)
+        return list(jobs.values())
+
+    def test_books_created_and_confirmed_share_one_job_per_label(self, db, member):
+        """A job per copy would be a sheet per copy on sheet stock."""
+        db.add(Book(title="Small Gods", added_by_user_id=member.id, ownership=OwnershipStatus.UNKNOWN))
+        settings_store.set_value(db, SettingKey.PRINT_LABELS_AT_ACCESSION, "true")
+
+        OpdsImport.for_member(db, member.id).apply([held("Small Gods"), held("Good Omens"), held("Mort")])
+
+        ids = sorted(book.id for book in db.query(Book))
+        assert self._queued(db) == [(PrintRole.SPINE_LABEL.value, ids), (PrintRole.ITEM_LABEL.value, ids)]
+
+    def test_with_the_switch_off_a_sync_queues_nothing(self, db, member):
+        """The switch on queues the first sync's labels; turned off, the next sync adds none."""
+        settings_store.set_value(db, SettingKey.PRINT_LABELS_AT_ACCESSION, "true")
+        OpdsImport.for_member(db, member.id).apply([held("Small Gods")])
+        first = db.query(Book).one().id
+        labels = [(PrintRole.SPINE_LABEL.value, [first]), (PrintRole.ITEM_LABEL.value, [first])]
+        assert self._queued(db) == labels
+
+        settings_store.set_value(db, SettingKey.PRINT_LABELS_AT_ACCESSION, "false")
+        OpdsImport.for_member(db, member.id).apply([held("Good Omens")])
+
+        assert self._queued(db) == labels
 
 
 class TestTheOpdsMatchingRuleIsTheOneImportUses:

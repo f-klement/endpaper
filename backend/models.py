@@ -63,7 +63,7 @@ import cover_store
 import covers
 import filing
 import logs
-from accession import ACCESSION_LENGTH, EXISTING_NUMBER_MAX, MAX_SERIAL, mint
+from accession import ACCESSION_LENGTH, EXISTING_NUMBER_MAX, MAX_SERIAL, PICKUP_CODE_LENGTH, mint, pickup_code
 from authors import AUTHOR_NAME_MAX
 from database import Base, on_commit
 from dialect import DialectSQL
@@ -100,6 +100,7 @@ from enums import (
     PaperSize,
     PasswordSetVia,
     PatronCodePurpose,
+    PatronMessageKind,
     PaymentMethod,
     PickupSource,
     PickupState,
@@ -114,6 +115,8 @@ from enums import (
     RightsBasis,
     RosterAction,
     SettlementKind,
+    SlipFormat,
+    SlipLayout,
     StationKind,
     TagCategory,
     Transport,
@@ -228,6 +231,14 @@ COLLECTION_NAME_MAX = 80
 #: length, so this documents the column rather than policing it, which is the
 #: same job `AUTHOR_KEY_MAX` does for NFKD expansion.
 COLLECTION_KEY_MAX = COLLECTION_NAME_MAX * 2
+
+#: The most days a copy stays in a collection before it moves on by itself
+#: (`Collection.moves_after_days`): ten years, the longest loan period too.
+MOVES_AFTER_DAYS_MAX: Final = 3650
+
+#: The widest call number prefix a collection carries (`Collection.call_number_prefix`):
+#: a short mark such as `REF` or `J`, which a spine label prints whole on its top line.
+CALL_NUMBER_PREFIX_MAX: Final = 20
 
 
 def fold_collection_name(name: str) -> str:
@@ -457,6 +468,19 @@ class Collection(Base):
     __table_args__ = (
         Index("uq_collections_name_folded", "name_folded", unique=True),
         CheckConstraint(_enum_check("access", CollectionAccess), name="ck_collections_access"),
+        CheckConstraint(
+            "(moves_after_days IS NULL) = (moves_to_collection_id IS NULL)",
+            name="ck_collections_moves_together",
+        ),
+        CheckConstraint(
+            "moves_after_days IS NULL OR "
+            f"(moves_after_days >= 1 AND moves_after_days <= {MOVES_AFTER_DAYS_MAX})",
+            name="ck_collections_moves_after_days",
+        ),
+        CheckConstraint(
+            "moves_to_collection_id IS NULL OR moves_to_collection_id <> id",
+            name="ck_collections_moves_elsewhere",
+        ),
         # A deleted collection's id is never given to a new one: superseded
         # `fee_rules` keep it with no foreign key, and a reused id would hand
         # the old shelf's rule history to the new shelf. Postgres never
@@ -502,6 +526,24 @@ class Collection(Base):
         default=CollectionAccess.OPEN,
         server_default=CollectionAccess.OPEN.value,
     )
+    # A copy filed here moves to `moves_to_collection_id` once this many days
+    # have passed since it was added (`Book.added_at`, owner Q351), on the
+    # ticker (`ageing.move_aged`): a New shelf that empties itself (ticket 869,
+    # Q350). Both or neither, an admin's alone, and the destination is never
+    # this collection nor a restricted one (`routers/collections.set_collection_moves`).
+    # **No `ondelete`**: deleting the destination clears both here first
+    # (`ageing.collection_gone`), since SET NULL would leave the days alone and
+    # break `ck_collections_moves_together`.
+    moves_after_days: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    moves_to_collection_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("collections.id", name="fk_collections_moves_to_collection_id"), nullable=True
+    )
+
+    # Prepended to the call number of every copy filed here, on its labels and
+    # in the call number column (ticket 870, as Evergreen's call number
+    # prefixes): `REF` for a reference shelf. Null for none. Any member sets it,
+    # as any member renames (`routers/collections.set_collection_prefix`).
+    call_number_prefix: Mapped[str | None] = mapped_column(String(CALL_NUMBER_PREFIX_MAX), nullable=True)
 
     books: Mapped[list[Book]] = relationship("Book", back_populates="collection")
 
@@ -1172,6 +1214,12 @@ ISBN_MAX = 20
 #: other. `BORROWER_NAME_MAX` below is a third 120 and a third fact.
 LOCATION_MAX = 120
 PURCHASE_SOURCE_MAX = 120
+#: A copy's own call number (`Book.call_number`), as wide as a class number
+#: (`CLASSIFICATION_NUMBER_MAX`), since it stands in for one on the label.
+CALL_NUMBER_MAX = 120
+#: Its stored filing key (`Book.call_number_key`): the number grown by at most
+#: what a filing rule adds, as `CLASSIFICATION_SORT_KEY_MAX` is.
+CALL_NUMBER_KEY_MAX = CALL_NUMBER_MAX + filing.MAX_KEY_GROWTH
 #: ISO 4217, which is three letters and will not become four. **`_LENGTH`, not
 #: `_MAX`**: this is the one of these that bounds both ends, so a field naming it
 #: writes `min_length` and `max_length` from it and a `_MAX` name would
@@ -1815,6 +1863,19 @@ class Book(Base):
     # accession number. Withheld from every public surface, as `accession` is.
     existing_number: Mapped[str | None] = mapped_column(String(EXISTING_NUMBER_MAX), nullable=True)
 
+    # This copy's own call number, which its labels and the call number column
+    # show in place of the title's class numbers (ticket 870, as Koha's
+    # `itemcallnumber`): the one copy shelved apart from its title. Null, the
+    # usual case, shows the title's. `BookSort.ddc` and `BookSort.lcc` file the
+    # copy by it, through `call_number_key` (owner, Q354).
+    call_number: Mapped[str | None] = mapped_column(String(CALL_NUMBER_MAX), nullable=True)
+
+    # What `filing.own_number_key` returned for `call_number`, null with it.
+    # Written by `_file_the_own_number` on every ORM write of `call_number` and
+    # by `backup._file_the_own_number` on a restore, never typed: a stale key
+    # files the copy where its label no longer says (`shelf._shelf_order`).
+    call_number_key: Mapped[str | None] = mapped_column(String(CALL_NUMBER_KEY_MAX), nullable=True)
+
     # When a member last confirmed that this copy's spine label, and its item
     # label, came out of the printer: `POST /api/labels/printed` is the one
     # door that sets either, and null means nobody has said so. Stamped on the
@@ -1942,6 +2003,17 @@ class Book(Base):
     # `.any` or a loader option, joined through `Book.instance`: at class
     # level these are properties and have no SQL. Created on demand like a
     # described column, so a Book being built may take its headings first.
+
+    @validates("call_number")
+    def _file_the_own_number(self, _key: str, number: str | None) -> str | None:
+        """Keep `call_number_key` in step with every ORM write of `call_number`:
+        a member's edit, a new copy and a merge filling it all set the
+        attribute. At assignment, unlike `_file_the_numbers`, because the rule
+        reads no row: an own number names no scheme. A Core write never fires
+        this, which is `backup.restore`, and `backup._file_the_own_number`
+        derives the key there."""
+        self.call_number_key = filing.own_number_key(number) if number else None
+        return number
 
     @property
     def classifications(self) -> list[Classification]:
@@ -2527,6 +2599,11 @@ class Patron(Base):
     postcode: Mapped[str | None] = mapped_column(String(PATRON_POSTCODE_MAX), nullable=True)
     city: Mapped[str | None] = mapped_column(String(PATRON_CITY_MAX), nullable=True)
     expires_on: Mapped[date | None] = mapped_column(Date, nullable=True)
+    # The `expires_on` the expiry notice last told the patron of, or passed over
+    # for want of an address (`notifications.run_expiry_notices`). A date rather
+    # than a moment, so a renewal moving `expires_on` makes the new end due a
+    # notice of its own.
+    expiry_notified_on: Mapped[date | None] = mapped_column(Date, nullable=True)
     enrolled_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
     # The patron's fee terms, which only an admin reads like the rest of the
     # record (`fees.terms_for`). The mark exempts the patron from every
@@ -2672,6 +2749,110 @@ class PatronNote(Base):
     )
     written_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
     edited_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+
+#: The longest report of a problem with a record: what is wrong, in a few sentences.
+RECORD_REPORT_MAX: Final = 1000
+
+
+class RecordReport(Base):
+    """A signed in patron's report of a problem with a catalogue record (ticket 887).
+
+    **Keyed to the copy the patron reported from**, since every URL names a
+    copy and the Maintain page opens a copy's record; a merge carries it to the
+    survivor (`folding.TRANSFERS`). Staff read it under the Maintain page,
+    oldest first, with the patron named as the fetch inbox names them, and
+    Done deletes it (Q357, Q358). No age prune: it lives until Done, the
+    copy's purge or the patron's erasure (`patrons.erase`). The patron's own
+    words, so the admin's export of the patron carries it.
+    """
+
+    __tablename__ = "record_reports"
+
+    __table_args__ = (
+        # Ids never reused, for `Pickup`'s reason.
+        {"sqlite_autoincrement": True},
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    book_id: Mapped[int] = mapped_column(
+        Integer,
+        ForeignKey("books.id", name="fk_record_reports_book_id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    patron_id: Mapped[int] = mapped_column(
+        Integer,
+        ForeignKey("patrons.id", name="fk_record_reports_patron_id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    body: Mapped[str] = mapped_column(String(RECORD_REPORT_MAX), nullable=False)
+    # Naive UTC, as every timestamp here.
+    reported_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+
+
+class DeskHoldCode(Base):
+    """A code the patron's record shows as a QR code, so one phone or station holds that patron (Q137).
+
+    **Two secrets, never one**, as `DeviceAsk` keeps them. `code_hash` is the
+    code on the screen, which anybody facing the counter may read; it is spent
+    once, by the first device to send it, which gets the hold secret
+    `hold_hash` stores in its place. Every scan the holding device then sends
+    carries that secret, so the device that scanned is the only one holding
+    the patron, and a second scan of the screen holds nothing.
+
+    **Both are SHA-256**, never bcrypt: each is 100 random bits or more made
+    here, so a digest needs no key and no cost, and a stolen table spends
+    nothing. `expires_at` ends an unspent code ten minutes after it was made,
+    and a hold ten minutes after its last scan (`desk_holds.HOLD_FOR`, Q347);
+    nothing has to end either.
+    `desk_holds.py` is the only writer apart from `patrons.erase` and a
+    restore.
+    """
+
+    __tablename__ = "desk_hold_codes"
+    __table_args__ = (
+        Index("uq_desk_hold_codes_code_hash", "code_hash", unique=True),
+        Index("uq_desk_hold_codes_hold_hash", "hold_hash", unique=True),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    patron_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("patrons.id", name="fk_desk_hold_codes_patron_id"), nullable=False, index=True
+    )
+    code_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    # Null until the code is spent; the spending device's secret from then on.
+    hold_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+
+
+class PatronMessage(Base):
+    """One mail sent to a patron (ticket 891, owner Q353): which, and when.
+
+    **The kind and the moment, nothing else**: no address, no subject, no body
+    and no code, since a body names titles, a private Book's among them, and the
+    staff record that reads this is open to every member at the desk. Only a
+    send the mail server accepted writes one (`patrons.log_messages`), or a
+    printed overdue notice an admin marked printed (ticket 876); a failed
+    send is the health row's or the log's to report. Deleted with the patron
+    (`patrons.erase`) and by the loan retention (`circulation.prune`), since an
+    overdue or due soon notice tells of a loan.
+    """
+
+    __tablename__ = "patron_messages"
+
+    __table_args__ = (
+        CheckConstraint(_enum_check("kind", PatronMessageKind), name="ck_patron_messages_kind"),
+        # Ids never reused, for `Pickup`'s reason.
+        {"sqlite_autoincrement": True},
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    patron_id: Mapped[int] = mapped_column(Integer, ForeignKey("patrons.id"), nullable=False, index=True)
+    kind: Mapped[PatronMessageKind] = mapped_column(String(20), nullable=False)
+    # Naive UTC, as every timestamp here.
+    sent_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
 
 
 #: The shortest and longest username a patron may choose. Short enough to type
@@ -3408,6 +3589,13 @@ RECEIPT_VOID_SQL: Final = (
     "OR (voided_at IS NOT NULL AND voided_by_user_id IS NOT NULL AND void_reason IS NOT NULL "
     "AND length(trim(void_reason)) > 0)"
 )
+#: How long a payer's name may run, as a borrower's name typed at the desk.
+PAYER_NAME_MAX: Final = 120
+#: A payer is named only on a payment for another patron, and only while the
+#: receipt names its patron: the anonymisers clear the payer with the patron.
+RECEIPT_PAYER_SQL: Final = (
+    "payer_name IS NULL OR (for_another AND patron_id IS NOT NULL AND length(trim(payer_name)) > 0)"
+)
 #: Which columns each kind of settlement carries: a payment names its receipt
 #: and who took it, a waiver who waived it and why, a write off at erasure
 #: neither a receipt nor a reason, and a found copy's cancellation who recorded
@@ -3432,9 +3620,14 @@ class Receipt(Base):
     when it opened, unique, so a double submit is one receipt (`fees.pay`).
     `at_station` says it was taken on a joined station rather than a session.
 
-    `patron_id` is cleared beside `anonymised_at` as a fee's is, when the
-    patron is erased or every fee it paid has been anonymised
-    (`fees.anonymise_settled_before`). Timestamps are naive UTC.
+    `for_another` marks money another person brought to the desk for this
+    patron (ticket 825, section 7 of its third design); `taken_by_user_id`
+    is the member who took it. `payer_name` is that person's name, kept only
+    when they agreed to be named to the patron (Q161).
+
+    `patron_id` is cleared beside `anonymised_at` as a fee's is, and
+    `payer_name` with it, when the patron is erased or every fee it paid has
+    been anonymised (`fees.anonymise_settled_before`). Timestamps are naive UTC.
     """
 
     __tablename__ = "receipts"
@@ -3443,6 +3636,7 @@ class Receipt(Base):
         CheckConstraint(FEE_ONE_PATRON_SQL, name="ck_receipts_one_patron"),
         CheckConstraint(f"total_minor >= 1 AND total_minor <= {FEE_MAX_MINOR}", name="ck_receipts_total"),
         CheckConstraint(RECEIPT_VOID_SQL, name="ck_receipts_void"),
+        CheckConstraint(RECEIPT_PAYER_SQL, name="ck_receipts_payer"),
         UniqueConstraint("request_key", name="uq_receipts_request_key"),
     )
 
@@ -3461,6 +3655,8 @@ class Receipt(Base):
     voided_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     voided_by_user_id: Mapped[int | None] = mapped_column(Integer, ForeignKey("users.id"), nullable=True)
     void_reason: Mapped[str | None] = mapped_column(String(SETTLEMENT_REASON_MAX), nullable=True)
+    for_another: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="0")
+    payer_name: Mapped[str | None] = mapped_column(String(PAYER_NAME_MAX), nullable=True)
 
 
 class FeeSettlement(Base):
@@ -4297,6 +4493,7 @@ class Pickup(Base):
             sqlite_where=text(_PICKUP_LIVE_SQL),
             postgresql_where=text(_PICKUP_LIVE_SQL),
         ),
+        Index("uq_pickups_code", "code", unique=True),
         CheckConstraint(_enum_check("state", PickupState), name="ck_pickups_state"),
         CheckConstraint(_enum_check("source", PickupSource), name="ck_pickups_source"),
         CheckConstraint(LOAN_REQUEST_ONE_BORROWER_SQL, name="ck_pickups_one_borrower"),
@@ -4324,6 +4521,16 @@ class Pickup(Base):
         Integer, ForeignKey("patrons.id"), nullable=True, index=True
     )
     source: Mapped[PickupSource] = mapped_column(String(20), nullable=False)
+    # What the slip's second barcode carries (Q113): random, drawn when the
+    # row is made, so every door that files a pickup gives it one. Nullable in
+    # the schema only because SQLite adds no NOT NULL column without a default;
+    # revision `c825f15a7e20` drew one for every row it found. A clash is the
+    # unique index's to refuse, at odds of one in about 10**10 per live code.
+    code: Mapped[str] = mapped_column(
+        String(PICKUP_CODE_LENGTH),
+        nullable=True,
+        default=pickup_code,
+    )
     # The request an approval filed this from. Set null if the request goes,
     # which only a purge of the copy does, and that takes this row too.
     loan_request_id: Mapped[int | None] = mapped_column(
@@ -4446,6 +4653,43 @@ class Hold(Base):
     pickup_id: Mapped[int | None] = mapped_column(
         Integer, ForeignKey("pickups.id", ondelete="SET NULL"), nullable=True
     )
+
+
+#: How many titles one patron's list keeps. A bound on what any patron may
+#: store, well past a reading list; the next title is refused rather than an
+#: old one dropped, which the patron did not ask for.
+PATRON_LIST_MAX: Final = 500
+
+
+class PatronListEntry(Base):
+    """One title a patron keeps on their own private list (ticket 886).
+
+    **The patron's alone**: no staff route reads it, and only the admin's
+    export for a right of access request names it, as the patron's own data
+    (Q133). **On the edition, the instance**, as a hold is (Q199), so any copy
+    names the same entry: a merge carries it (`folding._repoint_listed`) and a
+    swept instance takes it by the cascade. Deleted with the patron
+    (`patrons.erase`).
+    """
+
+    __tablename__ = "patron_list_entries"
+
+    __table_args__ = (
+        UniqueConstraint("patron_id", "instance_id", name="uq_patron_list_entries_patron_instance"),
+        # Ids never reused, for `Pickup`'s reason.
+        {"sqlite_autoincrement": True},
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    patron_id: Mapped[int] = mapped_column(Integer, ForeignKey("patrons.id"), nullable=False)
+    instance_id: Mapped[int] = mapped_column(
+        Integer,
+        ForeignKey("instances.id", name="fk_patron_list_entries_instance_id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    # Naive UTC, as every timestamp here.
+    added_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
 
 
 class RefusedRequest(Base):
@@ -5796,6 +6040,17 @@ event.listen(Classification, "before_update", _file_the_numbers)
 # print clears it too. That errs toward listing a copy whose spine is right,
 # never toward hiding one whose spine is stale.
 #
+# **The same for the rest of what a spine prints** (ticket 870): the copy's own
+# call number, and its shelf's call number prefix, whether the prefix changes
+# or the copy moves to a shelf with another one. A member's edit, a bulk move,
+# a merge's fill and a shelf's deletion all write the item through the ORM, so
+# `_an_item_repointed` sees each. A statement given to `Session.execute` is
+# seen by `_bulk_writes_forget_the_spines`: one moving `collection_id` clears
+# the stamp in the same UPDATE, and one setting `books.call_number` or
+# `collections.call_number_prefix` is refused, since neither the shelf key
+# nor the shelf's spines can follow it in SQL. No application module writes
+# any of the three that way.
+#
 # What no listener sees is `backup.restore`'s Core insert, which puts back the
 # stamps an archive holds; SQL written as text, which `harvest.py` already
 # keeps out of the application tree; and `Session.bulk_update_mappings` and
@@ -5806,6 +6061,10 @@ event.listen(Classification, "before_update", _file_the_numbers)
 #: spines clear in one UPDATE at its end. Cleared per heading row, a MARC
 #: import scanned the session and issued an UPDATE for each of its headings.
 _SPINES_TO_FORGET: Final = "spines_to_forget"
+
+#: Where a flush gathers the collections whose call number prefix it changed,
+#: so the spines filed there clear at its end (`_a_prefix_changed`).
+_SHELVES_TO_FORGET: Final = "shelves_to_forget"
 
 #: Instances inserted in this transaction that no item with a spine stamp
 #: reads: a heading written on one has nothing to clear, so it costs no UPDATE.
@@ -5821,30 +6080,48 @@ _WHAT_A_SPINE_READS: Final = frozenset({"scheme", "number", "instance_id"})
 
 
 def _forget_the_spines(session: Session, instance_ids: Iterable[Any]) -> None:
-    """Clear the spine stamp of every item of `instance_ids`.
+    """Clear the spine stamp of every item of `instance_ids` that prints a heading.
+
+    An item with a stamp of its own pending is left out: that write is the
+    member's, and newer, and its own UPDATE may already have run in this
+    flush, which the statement here would otherwise undo. The fold relies on
+    this until its flush (`folding._keep_the_printed_stamps`): a stamp carried
+    from a loser is pending, and the headings it carries over land after that
+    flush, so they clear it. So is an item with its own call number, which its
+    spine prints in place of any heading (ticket 870).
+    """
+    _clear_the_spines_by(session, "instance_id", instance_ids, unless_set="call_number")
+
+
+def _forget_the_shelved_spines(session: Session, collection_ids: Iterable[Any]) -> None:
+    """Clear the spine stamp of every item filed in `collection_ids`, whose
+    prefix each of their spines prints as its top line (ticket 870). Left out
+    as `_forget_the_spines` leaves them out."""
+    _clear_the_spines_by(session, "collection_id", collection_ids)
+
+
+def _clear_the_spines_by(session: Session, column: str, values: Iterable[Any], unless_set: str = "") -> None:
+    """Clear the spine stamp of every item whose `column` holds one of `values`,
+    but none whose `unless_set` column holds a value.
 
     One UPDATE through the session (a `Connection` taken from the session
     would pass `harvest.py`'s doors, which `tests/test_harvest.py` refuses),
     and each item the session holds among the rows it cleared is given the
     cleared value as loaded, so a read later in the transaction does not
-    answer a stamp the row no longer carries. An item with a stamp of its own
-    pending is left out: that write is the member's, and newer, and its own
-    UPDATE may already have run in this flush, which the statement here would
-    otherwise undo. The fold relies on this until its flush
-    (`folding._keep_the_printed_stamps`): a stamp carried from a loser is
-    pending, and the headings it carries over land after that flush, so they
-    clear it.
+    answer a stamp the row no longer carries.
     """
-    ids = sorted({instance_id for instance_id in instance_ids if instance_id is not None})
+    ids = sorted({value for value in values if value is not None})
     if not ids:
         return
     books = cast(Table, Book.__table__)
+    kept = [books.c[unless_set].is_(None)] if unless_set else []
     statement = (
         update(books)
         .where(
-            books.c.instance_id.in_(ids),
+            books.c[column].in_(ids),
             books.c.spine_label_printed_at.is_not(None),
-            books.c.id.not_in(_stamps_pending(session, ids)),
+            books.c.id.not_in(_stamps_pending(session, column, ids)),
+            *kept,
         )
         .values(spine_label_printed_at=None)
         .returning(books.c.id)
@@ -5854,8 +6131,8 @@ def _forget_the_spines(session: Session, instance_ids: Iterable[Any]) -> None:
             set_committed_value(held, "spine_label_printed_at", None)
 
 
-def _stamps_pending(session: Session, instance_ids: list[int]) -> list[int]:
-    """The items of `instance_ids` the session is about to give a spine stamp.
+def _stamps_pending(session: Session, column: str, ids: list[int]) -> list[int]:
+    """The items whose `column` holds one of `ids` the session is about to give a spine stamp.
 
     Read off the state's dict, never the attribute: an expired id loaded here
     would be a query in the middle of a flush. `session.new` too, since an
@@ -5869,7 +6146,7 @@ def _stamps_pending(session: Session, instance_ids: list[int]) -> list[int]:
         state.dict["id"]
         for state in states
         if state.class_ is Book
-        and state.dict.get("instance_id") in instance_ids
+        and state.dict.get(column) in ids
         and state.dict.get("id") is not None
         and state.attrs.spine_label_printed_at.history.added
     )
@@ -5907,18 +6184,20 @@ def _a_heading_changed(_mapper: Mapper[Classification], _connection: Connection,
 def _a_flush_starts(session: Session, _context: Any, _instances: Any) -> None:
     """Drop what a flush that failed gathered, so the next one clears only its own."""
     session.info.pop(_SPINES_TO_FORGET, None)
+    session.info.pop(_SHELVES_TO_FORGET, None)
 
 
 def _a_flush_forgets_the_spines(session: Session, _context: Any) -> None:
     """Clear once for every heading the flush wrote, leaving out the instances
-    of this transaction no stamped item reads (`_FRESH_INSTANCES`). `session.new`
-    and each attribute's history still hold the flush's writes here, ids
-    assigned."""
+    of this transaction no stamped item reads (`_FRESH_INSTANCES`), and once
+    for every shelf whose prefix it changed. `session.new` and each
+    attribute's history still hold the flush's writes here, ids assigned."""
     named = session.info.pop(_SPINES_TO_FORGET, set())
     fresh = session.info.setdefault(_FRESH_INSTANCES, set())
     fresh |= {inspect(row).dict.get("id") for row in session.new if isinstance(row, Instance)}
     fresh -= _instances_given_a_stamp(session)
     _forget_the_spines(session, named - fresh)
+    _forget_the_shelved_spines(session, session.info.pop(_SHELVES_TO_FORGET, set()))
 
 
 def _instances_given_a_stamp(session: Session) -> set[Any]:
@@ -5938,11 +6217,51 @@ def _a_transaction_ends(session: Session, transaction: SessionTransaction) -> No
         session.info.pop(_FRESH_INSTANCES, None)
 
 
-def _an_item_repointed(_mapper: Mapper[Book], _connection: Connection, item: Book) -> None:
-    """An item given another instance reads that instance's headings. Set on
-    the row itself, so it goes in the item's own UPDATE."""
-    if _instances_left_by(inspect(item)):
+def _an_item_repointed(_mapper: Mapper[Book], connection: Connection, item: Book) -> None:
+    """An item given another instance reads that instance's headings; one
+    given its own call number, or filed under another prefix, prints another
+    spine (ticket 870). A merge filling either is the same write. Set on the
+    row itself, so it goes in the item's own UPDATE."""
+    state = inspect(item)
+    if (
+        _instances_left_by(state)
+        or state.attrs.call_number.history.has_changes()
+        or _refiled_under_another_prefix(connection, state)
+    ):
         item.spine_label_printed_at = None
+
+
+def _refiled_under_another_prefix(connection: Connection, state: InstanceState[Book]) -> bool:
+    """Whether the item moved between shelves whose prefixes differ, unfiled
+    counting as none. Read on the flush's connection, since a session query
+    in a mapper event is a query in the middle of a flush. Moving between two
+    shelves with no prefix, the usual library, clears nothing.
+
+    An old shelf the session never loaded counts as a move: `collection_id`
+    keeps no active history, so an expired old value leaves `deleted` empty
+    where a loaded unfiled one leaves `[None]`. Read as unfiled, a copy moved
+    off `REF` onto a shelf with no prefix would keep a stamp whose label still
+    printed `REF`."""
+    history = state.attrs.collection_id.history
+    if not history.has_changes():
+        return False
+    if not history.deleted:
+        return True
+    left = next((shelf for shelf in history.deleted if shelf is not None), None)
+    joined = state.dict.get("collection_id")
+    named = [shelf for shelf in (left, joined) if shelf is not None]
+    statement = select(Collection.id, Collection.call_number_prefix).where(Collection.id.in_(named))
+    rows = connection.execute(statement).all()
+    prefixes: dict[int | None, str | None] = {row.id: row.call_number_prefix for row in rows}
+    return prefixes.get(left) != prefixes.get(joined)
+
+
+def _a_prefix_changed(_mapper: Mapper[Collection], _connection: Connection, shelf: Collection) -> None:
+    """Every spine filed on the shelf prints its prefix as the top line, so
+    each falls due; cleared at the flush's end (`_a_flush_forgets_the_spines`)."""
+    session = object_session(shelf)
+    if session is not None and inspect(shelf).attrs.call_number_prefix.history.has_changes():
+        session.info.setdefault(_SHELVES_TO_FORGET, set()).add(shelf.id)
 
 
 def _bulk_writes_forget_the_spines(state: ORMExecuteState) -> Any:
@@ -5950,12 +6269,24 @@ def _bulk_writes_forget_the_spines(state: ORMExecuteState) -> Any:
     no mapper event sees: `shelf.items_follow`, the merge's repoint, is one."""
     table = getattr(getattr(state.statement, "table", None), "name", None)
     if table == "books":
-        _a_bulk_stamp(state)
-    if table == "books" and state.is_update:
-        return _a_bulk_repoint(state)
-    if table == Classification.__tablename__ and (state.is_update or state.is_delete or state.is_insert):
+        _a_bulk_item_write(state)
+    if table == Collection.__tablename__ and state.is_update:
+        _a_bulk_prefix(state)
+    if table == Classification.__tablename__ and _a_write(state):
         return _a_bulk_heading_write(state)
     return None
+
+
+def _a_write(state: ORMExecuteState) -> bool:
+    """An UPDATE, DELETE or INSERT, which is every statement that moves a row."""
+    return state.is_update or state.is_delete or state.is_insert
+
+
+def _a_bulk_item_write(state: ORMExecuteState) -> None:
+    """A stamp on any statement against the items, a repoint only on an UPDATE."""
+    _a_bulk_stamp(state)
+    if state.is_update:
+        _a_bulk_repoint(state)
 
 
 def _a_bulk_stamp(state: ORMExecuteState) -> None:
@@ -5965,20 +6296,42 @@ def _a_bulk_stamp(state: ORMExecuteState) -> None:
         state.session.info.pop(_FRESH_INSTANCES, None)
 
 
+#: What a spine reads off the item's own row and a bulk UPDATE may set in
+#: SQL: the instance whose headings it prints and the shelf whose prefix tops
+#: it. Either clears the stamp in the same statement, a refile between two
+#: shelves with no prefix included, which errs toward listing.
+_A_REPOINT: Final = frozenset({"instance_id", "collection_id"})
+
+
 def _a_bulk_repoint(state: ORMExecuteState) -> None:
     """Clear the stamp in the statement that repoints, which reaches exactly its
     rows, and under `evaluate` the items the session holds too. A repoint by
     parameters is refused: those rows are named per row, and the statement
     cannot be told to clear them. So is one in `.ordered_values()`, which
-    SQLAlchemy lets no `.values()` join."""
+    SQLAlchemy lets no `.values()` join.
+
+    An own call number is refused in any form: its `call_number_key` is
+    `filing.own_number_key`'s, which no SQL can compute, and without it the
+    copy files out of place on both shelf orders with nothing failing."""
+    rows = _parameter_rows(state)
+    if any("call_number" in row for row in rows):
+        raise RuntimeError("Set a copy's own call number through the ORM, so its shelf key is filed with it")
     statement = cast(Update, state.statement)
     values = getattr(statement, "_values", None) or {}
-    if "instance_id" in {str(getattr(key, "key", key)) for key in values}:
+    if _A_REPOINT & {str(getattr(key, "key", key)) for key in values}:
         if getattr(statement, "_maintain_values_ordering", False):
             raise RuntimeError("Repoint items in .values(), so their spine stamps clear with them")
         state.statement = statement.values(spine_label_printed_at=None)
-    elif any("instance_id" in row for row in _parameter_rows(state)):
+    elif any(_A_REPOINT & row.keys() for row in rows):
         raise RuntimeError("Repoint items in .values(), so their spine stamps clear with them")
+
+
+def _a_bulk_prefix(state: ORMExecuteState) -> None:
+    """A shelf's prefix written in bulk is refused: `_a_prefix_changed` is a
+    mapper event, which a statement never fires, so every spine filed there
+    would keep a stamp whose top line no longer reads."""
+    if any("call_number_prefix" in row for row in _parameter_rows(state)):
+        raise RuntimeError("Set a shelf's call number prefix through the ORM, so its spines fall due")
 
 
 def _a_bulk_heading_write(state: ORMExecuteState) -> Any:
@@ -6033,6 +6386,7 @@ event.listen(Session, "before_flush", _a_flush_starts)
 event.listen(Session, "after_flush", _a_flush_forgets_the_spines)
 event.listen(Session, "after_transaction_end", _a_transaction_ends)
 event.listen(Book, "before_update", _an_item_repointed)
+event.listen(Collection, "after_update", _a_prefix_changed)
 event.listen(Session, "do_orm_execute", _bulk_writes_forget_the_spines)
 
 
@@ -6951,6 +7305,11 @@ class PrintRoleLayout(Base):
     nothing rather than a sheet of labels walking off their die cuts. A pickup
     slip is laid out on paper; labels and cards on a stock.
 
+    **A slip's row also names its format and layout** (Q115, Q116), and its
+    paper is the format's, written together by `printing.set_layout`; every
+    other role's has neither. `automatic` is the role's switch (Q110): on,
+    every pickup filed queues its slip.
+
     No row until an admin sets one, and a role with no row takes no holder.
     `printing.py` is the only writer apart from a restore.
     """
@@ -6960,11 +7319,25 @@ class PrintRoleLayout(Base):
         CheckConstraint(_enum_check("role", PrintRole), name="ck_print_role_layouts_role"),
         CheckConstraint("(paper IS NULL) <> (stock IS NULL)", name="ck_print_role_layouts_loaded"),
         CheckConstraint(_enum_check("paper", PaperSize, nullable=True), name="ck_print_role_layouts_paper"),
+        CheckConstraint(
+            _enum_check("slip_format", SlipFormat, nullable=True), name="ck_print_role_layouts_slip_format"
+        ),
+        CheckConstraint(
+            _enum_check("slip_layout", SlipLayout, nullable=True), name="ck_print_role_layouts_slip_layout"
+        ),
+        # A format and a layout together, and on paper alone.
+        CheckConstraint(
+            "(slip_format IS NULL) = (slip_layout IS NULL) AND (slip_format IS NULL OR paper IS NOT NULL)",
+            name="ck_print_role_layouts_slip",
+        ),
     )
 
     role: Mapped[str] = mapped_column(String(16), primary_key=True)
     paper: Mapped[str | None] = mapped_column(String(8), nullable=True)
     stock: Mapped[str | None] = mapped_column(String(STOCK_NAME_MAX), nullable=True)
+    slip_format: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    slip_layout: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    automatic: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="0")
 
 
 class RoleHolder(Base):

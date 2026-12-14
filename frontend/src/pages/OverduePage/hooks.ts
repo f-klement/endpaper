@@ -136,7 +136,8 @@ function deliveryRecord(query: {
 /**
  * The notices the health record also carries that are not about an overdue
  * loan (ticket 845). The ready and lapsing mails are about a copy on the
- * counter, and the due soon mail about a loan that is not late yet. Listed
+ * counter, the due soon mail about a loan that is not late yet, and the
+ * expiry mail (ticket 877) about a registration. Listed
  * under this page's "reminder channels", they would read as overdue channels
  * and, with only one of their switches on, hide the note that nothing sends
  * these reminders anywhere.
@@ -145,6 +146,7 @@ const NOT_ABOUT_OVERDUE_LOANS: ReadonlySet<OverdueSender> = new Set([
   OverdueSender.pickup_ready,
   OverdueSender.pickup_lapsing,
   OverdueSender.due_soon,
+  OverdueSender.expiry,
 ]);
 
 function isAboutOverdueLoans(entry: SenderHealth): boolean {

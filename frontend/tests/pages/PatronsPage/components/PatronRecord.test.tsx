@@ -11,6 +11,7 @@ import {
   type RecordLoanOut,
 } from "../../../../src/api/generated/model";
 import { hourMinute, numericDate } from "../../../../src/lib/date";
+import { stationPreference } from "../../../../src/lib/station";
 import PatronRecord from "../../../../src/pages/PatronsPage/components/PatronRecord";
 import { mockApi, renderWithProviders, type MockApi } from "../../../utils";
 import { EUR_SETTINGS } from "../../SettingsPage/LibrarySettingsPage/feesHarness";
@@ -19,6 +20,7 @@ import { EUR_SETTINGS } from "../../SettingsPage/LibrarySettingsPage/feesHarness
 const RECORD = /\/api\/patron-records\/7$/;
 const EXPORT = "/api/patron-records/7/export";
 const SCAN_FIELD = "Scan a copy or a library card";
+const RENEWAL = "/api/patron-records/7/renewal";
 
 let api: MockApi;
 
@@ -52,6 +54,7 @@ function record(overrides: Partial<PatronRecordOut> = {}): PatronRecordOut {
     given_names: "Ada",
     card_last_four: "1001",
     expires_on: "2099-12-31",
+    renews_free: false,
     category: null,
     fee_exempt: null,
     has_account: false,
@@ -64,6 +67,9 @@ function record(overrides: Partial<PatronRecordOut> = {}): PatronRecordOut {
     open_fees: [],
     notes: [],
     refused_requests: [],
+    paid_by_others: [],
+    messages: [],
+    messages_more: false,
     ...overrides,
   };
 }
@@ -116,6 +122,36 @@ describe("PatronRecord", () => {
     expect(
       screen.queryByRole("heading", { name: "Typed at a Lectern, not filed" }),
     ).toBeNull();
+  });
+
+  it("lists each mail sent by its name, its day and its time, and says when more are kept", async () => {
+    openRecord(
+      record({
+        messages: [
+          { kind: "due_soon", sent_at: "2026-11-12T19:45:00Z" },
+          { kind: "contact_changed", sent_at: "2026-11-11T19:45:00Z" },
+          { kind: "reset_code", sent_at: "2026-11-10T19:45:00Z" },
+        ],
+        messages_more: true,
+      }),
+    );
+
+    await screen.findByText("Card ending 1001");
+    const log = section("Mail sent to the patron");
+    expect(
+      within(log)
+        .getAllByRole("listitem")
+        .map((item) => item.textContent),
+    ).toEqual([
+      "11/12/2026 10:15 AM: Due back soon",
+      "11/11/2026 10:15 AM: Contact details changed",
+      "11/10/2026 10:15 AM: Password reset",
+    ]);
+    expect(
+      within(log).getByText(
+        "Only the latest 3 mails are listed. More are kept.",
+      ),
+    ).toBeInTheDocument();
   });
 
   it("shows the card's last four, the category and the account in words", async () => {
@@ -553,6 +589,85 @@ describe("PatronRecord, a loan that went missing", () => {
     ).toBeInTheDocument();
   });
 
+  it("lists what other people paid at the desk under its own heading", async () => {
+    openRecord(
+      record({
+        paid_by_others: [
+          {
+            currency: "EUR",
+            currency_exponent: 2,
+            amount_minor: 450,
+            paid_at: "2026-12-01T10:00:00Z",
+            payer_name: "Grace Hopper",
+          },
+        ],
+      }),
+    );
+
+    await screen.findByText("Card ending 1001");
+    const paid = section("Paid by others at the desk");
+    expect(
+      within(paid).getByText(/paid at the desk by Grace Hopper$/),
+    ).toBeInTheDocument();
+  });
+
+  it("puts the pay view in place of the record, showing no loan, and comes back to it", async () => {
+    inALibrary();
+    api.on("/api/patrons/7/pay-for-another", {
+      body: {
+        currency: "EUR",
+        currency_exponent: 2,
+        owed_minor: 250,
+        late_items: 1,
+      },
+    });
+    openRecord(
+      record({
+        currency: "EUR",
+        owed_minor: 250,
+        open_loans: [loan({ overdue: true })],
+      }),
+    );
+    const user = userEvent.setup();
+
+    await user.click(
+      await screen.findByRole("button", { name: "Pay for this patron" }),
+    );
+
+    expect(
+      await screen.findByRole("dialog", { name: "Pay for this patron" }),
+    ).toBeInTheDocument();
+    expect(await screen.findByText("Late items: 1")).toBeInTheDocument();
+    expect(screen.queryByText("Dune")).toBeNull();
+    expect(screen.queryByText("Card ending 1001")).toBeNull();
+
+    await user.click(
+      screen.getByRole("button", { name: "Back to the record" }),
+    );
+    expect(await screen.findByText("Dune")).toBeInTheDocument();
+  });
+
+  it("offers no pay view at a joined station, which the server refuses it", async () => {
+    inALibrary();
+    stationPreference.write("Desk");
+    openRecord(record({ currency: "EUR", owed_minor: 250 }));
+
+    // The desk is drawn in library mode alone, so the mode has arrived.
+    await screen.findByRole("textbox", { name: SCAN_FIELD });
+    expect(
+      screen.queryByRole("button", { name: "Pay for this patron" }),
+    ).toBeNull();
+  });
+
+  it("offers no pay view outside a library", async () => {
+    openRecord(record({ currency: "EUR", owed_minor: 250 }));
+
+    await screen.findByText("Card ending 1001");
+    expect(
+      screen.queryByRole("button", { name: "Pay for this patron" }),
+    ).toBeNull();
+  });
+
   it("offers a member at home no desk on the record", async () => {
     openRecord(record());
 
@@ -571,3 +686,64 @@ function inALibrary() {
     },
   });
 }
+
+describe("PatronRecord, a registration renewed free", () => {
+  it("renews from the end the record shows, for a member", async () => {
+    api.on(RENEWAL, { body: record({ renews_free: true }) });
+    openRecord(record({ renews_free: true }));
+
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Renew for a year" }),
+    );
+
+    await waitFor(() =>
+      expect(api.lastCall(RENEWAL, "POST")?.body).toEqual({
+        expires_on: "2099-12-31",
+      }),
+    );
+  });
+
+  it("reads the record again once renewed", async () => {
+    api.on(RENEWAL, { body: record({ renews_free: true }) });
+    openRecord(record({ renews_free: true }));
+    const button = await screen.findByRole("button", {
+      name: "Renew for a year",
+    });
+    const before = api.calls.filter((call) => RECORD.test(call.url)).length;
+
+    fireEvent.click(button);
+
+    await waitFor(() =>
+      expect(
+        api.calls.filter((call) => RECORD.test(call.url)).length,
+      ).toBeGreaterThan(before),
+    );
+  });
+
+  it("offers no renewal where the card fee renews", async () => {
+    openRecord(record({ renews_free: false }));
+
+    await screen.findByText("Card ending 1001");
+    expect(
+      screen.queryByRole("button", { name: "Renew for a year" }),
+    ).toBeNull();
+  });
+
+  it("says in words that another desk renewed first", async () => {
+    api.on(RENEWAL, {
+      status: 409,
+      body: { detail: { message: "x", code: "registration_moved" } },
+    });
+    openRecord(record({ renews_free: true }));
+
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Renew for a year" }),
+    );
+
+    expect(
+      await screen.findByText(
+        "The registration end changed meanwhile. The record now shows the new one.",
+      ),
+    ).toBeInTheDocument();
+  });
+});

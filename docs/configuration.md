@@ -112,7 +112,7 @@ shown. `.env.example` in the repository root is a commented sample file to start
 | `ALLOW_REGISTRATION` | `true` | `false` refuses new signups. Read on every request, so it takes effect without a restart |
 | `SERVE_FRONTEND` | `true` | `false` runs the API without the web client, for a host nobody browses. Every path outside the API then answers a plain 404, because there are no client routes to serve the page for |
 | `CORS_ORIGINS` | empty | A comma separated list of browser origins allowed to make signed in calls. Needed only when the web client is served from a different origin than the API, which the image never does |
-| `ENABLE_OVERDUE_TICKER` | `true` | `false` stops the hourly overdue digest, the scheduled deletion of returned loans past their retention period, the automatic declare of long overdue loans as lost, the purge of spent patron codes, ended patron sessions and quiet sign in failure counts, the deletion of search term digests past their fortnight, the month end snapshots of the library's statistics, and the [LCP licence poll](#a-licence-ends-with-its-loan): [Reminders](#reminders) |
+| `ENABLE_OVERDUE_TICKER` | `true` | `false` stops the hourly overdue digest, the scheduled deletion of returned loans past their retention period, the automatic declare of long overdue loans as lost, the purge of spent patron codes, ended patron sessions and quiet sign in failure counts, the deletion of search term digests past their fortnight, the month end snapshots of the library's statistics, the minute release of print jobs timed in batches, the print outage line to the staff channels, and the [LCP licence poll](#a-licence-ends-with-its-loan): [Reminders](#reminders) |
 | `ENABLE_READWISE_TICKER` | `true` | `false` stops the daily Readwise pull. Members can still pull from their account page. A pull needs outbound HTTPS to `readwise.io` |
 | `ALLOW_TYPED_CATALOGUES` | `false` | `true` lets an admin add a catalogue this build does not ship, in library mode, by typing its SRU address (a typed Z39.50 catalogue waits on a measured probe). Such a catalogue is asked only by ISBN, after every other catalogue missed, through a door that refuses a non public address, a redirect and most privileged ports: [security](security.md#typed-catalogues) |
 | `WEB_CONCURRENCY` | empty | Read by uvicorn: how many server processes to start, one when empty. Leave it unset or at 1. The tickers and an admin's open access run each live in one process's memory, so a second process runs its own and a poll may reach the wrong one. Above 1, the server logs a warning at startup: [Free online copies](#free-online-copies) |
@@ -304,7 +304,10 @@ period the circulation settings set, so the job also calls `POST /api/loans/circ
 or no returned loan is ever deleted. That route also purges what patron accounts no longer need,
 as the tick does; without it a patron's mistyped passwords are never forgotten and add up, over
 months, toward the hold that only a reset lifts. It deletes the search term digests past their
-fortnight too; without it a term typed once stays until the next search that finds nothing. The
+fortnight too; without it a term typed once stays until the next search that finds nothing. It
+releases the print jobs a role timed in batches holds and tells the staff channels of a print
+outage, as the minute print ticker does; where a role prints in batches, call it every few minutes,
+or a batch waits until the next call. The
 tick also takes the month end snapshots the library statistics keep, so in library mode the job
 calls `POST /api/statistics/snapshots` too, or no month is recorded. Every one of these routes
 is for admins only: under `local` or `ldap` the job signs in through `POST /auth/login` as an

@@ -68,7 +68,9 @@ on a year** from the later of `expires_on` and today (`_extend_settled`); a
 void reopening it moves the date back where nobody has edited it since, and
 is refused while a later card fee's move carries on from it. The
 record shows it due from `CARD_FEE_DUE_DAYS` before the registration ends
-(`card_fees_due`).
+(`card_fees_due`). **A patron no card fee is charged to is renewed by staff
+in one gesture** (`renew_free`, ticket 877), a year on by the same reckoning and from
+the same `CARD_FEE_DUE_DAYS` before the end.
 
 **Paying another patron's bill** (ticket 825's Pay row) is a `pay` against
 the patron owed, with the payer noted on the receipt: the seam is `Payment`,
@@ -79,7 +81,8 @@ import logging
 import os
 from collections.abc import Callable, Collection, Iterable, Sequence
 from dataclasses import dataclass
-from datetime import MAXYEAR, UTC, date, datetime, timedelta
+from datetime import MAXYEAR, UTC, date, datetime, timedelta, tzinfo
+from functools import cache
 from pathlib import Path
 from typing import Any, Final
 from zoneinfo import ZoneInfo
@@ -164,7 +167,7 @@ def charge(
     )
 
 
-def local_date(moment: datetime, zone: ZoneInfo) -> date:
+def local_date(moment: datetime, zone: tzinfo) -> date:
     """The date a naive UTC `moment` falls on in `zone`: the library's day, for a fee or a card's expiry."""
     return moment.replace(tzinfo=UTC).astimezone(zone).date()
 
@@ -574,9 +577,12 @@ def stored_hours(db: Session) -> OpeningHours | None:
 
 def _closed_days(db: Session) -> Callable[[date], bool]:
     """Which days the stored hours close. **No table closes no day**, so a
-    library that never entered hours charges every late day."""
+    library that never entered hours charges every late day. **Cached for
+    the caller's one read**: `_accruing` asks it for every late day of every
+    loan, mostly the same days, and each answer walks every exception and
+    closure."""
     hours = stored_hours(db)
-    return (lambda _day: False) if hours is None else hours.closed_on
+    return (lambda _day: False) if hours is None else cache(hours.closed_on)
 
 
 def _frozen(db: Session, loan_ids: Collection[int]) -> dict[int, int]:
@@ -641,6 +647,29 @@ def balance(db: Session, patron_id: int) -> list[Owing]:
 def total_owed(owing: Iterable[Owing]) -> int:
     """What is left of every fee, summed."""
     return sum(row.owed_minor for row in owing)
+
+
+def late_items(owing: Iterable[Owing]) -> int:
+    """How many loans a late fee with something left is charged on: the count
+    the pay view for another patron gives beside the total (Q160).
+
+    **Loans, not fees**: a renewal and the return each freeze a fee on one
+    late loan, and the payer is told about items. Only what the open total
+    holds, so the count and the total describe the same money.
+    """
+    return len({row.fee.loan_id for row in owing if row.fee.kind == FeeKind.OVERDUE and row.owed_minor > 0})
+
+
+def paid_for_by_others(db: Session, patron_id: int) -> list[Receipt]:
+    """The payments other people brought to the desk for this patron, newest
+    first, a voided one left out: the record line Q161 gives the patron."""
+    return list(
+        db.scalars(
+            select(Receipt)
+            .where(Receipt.patron_id == patron_id, Receipt.for_another, Receipt.voided_at.is_(None))
+            .order_by(Receipt.taken_at.desc(), Receipt.id.desc())
+        )
+    )
 
 
 # ── The block ─────────────────────────────────────────────────────────────────
@@ -782,12 +811,16 @@ def hold_patron(db: Session, patron_id: int) -> None:
 @dataclass(frozen=True)
 class Payment:
     """What the desk sends to take money: how much, how, under which key,
-    and which fees, or None for the oldest first."""
+    and which fees, or None for the oldest first. `for_another` marks money
+    another person brought for this patron, and `payer_name` names them where
+    they agreed to be named (Q161)."""
 
     total_minor: int
     method: PaymentMethod
     request_key: str
     fee_ids: Sequence[int] | None = None
+    for_another: bool = False
+    payer_name: str | None = None
 
 
 def pay(
@@ -830,6 +863,8 @@ def pay(
         taken_by_user_id=by.id,
         at_station=at_station,
         request_key=payment.request_key,
+        for_another=payment.for_another,
+        payer_name=payment.payer_name,
     )
     db.add(receipt)
     db.flush()
@@ -849,6 +884,7 @@ def pay(
         currency=receipt.currency,
         total_minor=receipt.total_minor,
         fees=len(owing),
+        for_another=receipt.for_another,
     )
     return receipt, True
 
@@ -1416,7 +1452,7 @@ def anonymise_settled_before(db: Session, cutoff: datetime, now: datetime) -> No
     db.execute(
         update(Receipt)
         .where(Receipt.patron_id.is_not(None), Receipt.taken_at < cutoff, ~still_named)
-        .values(patron_id=None, anonymised_at=now)
+        .values(patron_id=None, anonymised_at=now, payer_name=None)
         .execution_options(synchronize_session=False)
     )
 
@@ -1781,6 +1817,60 @@ def a_year_after(day: date) -> date:
     return day.replace(year=day.year + 1)
 
 
+def _a_year_on(prior: date | None, today: date) -> date:
+    """The registration end a year's renewal gives, from the later of `prior`
+    and today, a null `prior` read as today: renewing early loses none of the
+    year, and a lapsed patron is never given months already gone."""
+    return a_year_after(prior if prior is not None and prior >= today else today)
+
+
+def free_renewal_refused(db: Session, patron: Patron, now: datetime) -> Conflict | None:
+    """Why staff may not renew this patron without a fee now (`renew_free`),
+    or None where they may (ticket 877).
+
+    `no_expiry` for a registration with no end. `card_fee_open` while a card
+    fee of theirs is unsettled: its payment moves the end a year as well
+    (`_extend_settled`), so a free renewal beside it would give two.
+    `card_fee_charges` where fees are in force and their rule charges, since
+    the desk takes the fee instead. `not_due` before `CARD_FEE_DUE_DAYS` ahead
+    of the end in the library's zone, as `card_fees_due` reads the card fee
+    due: a misclick on a record a year from its end would otherwise move it a
+    year, and each further click a year more, which only an admin undoes.
+    """
+    if patron.expires_on is None:
+        return Conflict("no_expiry", "This patron's registration has no end to renew.")
+    if _open_card_fees(db, [patron.id]):
+        return Conflict("card_fee_open", "This patron's card fee is charged already and not yet settled.")
+    if _terms(db) is not None and _charges(
+        card_fee_rule_for(current_card_rules(db), patron.fee_exempt, patron.category_id)
+    ):
+        return Conflict("card_fee_charges", "This patron renews by paying the yearly card fee.")
+    if patron.expires_on > local_date(now, zone(db) or UTC) + timedelta(days=CARD_FEE_DUE_DAYS):
+        return Conflict("not_due", "This patron's registration is not yet near its end.")
+    return None
+
+
+def renew_free(db: Session, patron: Patron, from_date: date, now: datetime) -> None:
+    """Move a free patron's registration end on a year, as a paid card fee
+    would (`_a_year_on`), in the caller's transaction (ticket 877).
+
+    A `Conflict` where `expires_on` is no longer `from_date`, the end the
+    caller saw (`registration_moved`), else for `free_renewal_refused`'s
+    reasons. **The end is compared under the patron's lock, and first**, so a
+    second click or a second desk renewing the same patron moves the date
+    once, never two years for one renewal, and hears that the end moved.
+    """
+    hold_patron(db, patron.id)
+    db.refresh(patron)
+    if patron.expires_on is not None and patron.expires_on != from_date:
+        raise Conflict("registration_moved", "This patron's registration end has changed since it was read.")
+    refused = free_renewal_refused(db, patron, now)
+    if refused is not None:
+        raise refused
+    patron.expires_on = _a_year_on(patron.expires_on, local_date(now, zone(db) or UTC))
+    db.flush()
+
+
 def _extend_settled(db: Session, charged: Iterable[Fee], now: datetime) -> None:
     """Move the registration of each card fee among `charged` that this
     settlement left owing nothing, in its transaction.
@@ -1806,7 +1896,7 @@ def _extend(fee: Fee, patron: Patron, today: date) -> None:
     today: renewing early loses none of what was paid for, and a lapsed patron
     is never sold months already gone. Both dates stay on the fee."""
     prior = patron.expires_on
-    patron.expires_on = a_year_after(prior if prior is not None and prior >= today else today)
+    patron.expires_on = _a_year_on(prior, today)
     fee.extends_from = prior
     fee.extended_to = patron.expires_on
 

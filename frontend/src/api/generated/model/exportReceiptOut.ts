@@ -9,13 +9,16 @@ import type { PaymentMethod } from "./paymentMethod.ts";
 
 /**
  * One receipt the patron was given, voided ones included; the receipt number is `id`.
- * What it paid on each fee is under that fee's `settlements`.
+ * What it paid on each fee is under that fee's `settlements`. `for_another` marks money
+ * another person brought for the patron, `payer_name` naming them where they agreed.
  */
 export interface ExportReceiptOut {
   at_station: boolean;
   currency: string;
+  for_another?: boolean;
   id: number;
   method: PaymentMethod;
+  payer_name?: string | null;
   taken_at: string;
   taken_by: string;
   total_minor: number;

@@ -39,6 +39,7 @@ import circulation
 import fees
 import isbn
 import lending
+import printing
 from auth import enrolled_station, station_route
 from dependencies import CurrentUser, DbSession, RowId
 from enums import BulkAction, LoanDoor, OwnershipStatus
@@ -475,11 +476,13 @@ def _tick(db: Session, row: Stocktake, payload: StocktakeTickIn) -> StocktakeSig
             status_code=409,
             detail={"message": f"A stocktake holds at most {SIGHTINGS_MAX} scans.", "code": FULL},
         )
-    copy.take_accession()
+    numbered = copy.take_accession()
     if copy.accession is None:
         detail = {"message": "This copy's id is past what an accession number holds.", "code": UNNUMBERED}
         raise HTTPException(status_code=409, detail=detail)
     _refuse_a_taken_number(db)
+    if numbered:
+        printing.queue_labels(db, [copy.id], _now())
     db.add(
         StocktakeSighting(
             stocktake_id=row.id,

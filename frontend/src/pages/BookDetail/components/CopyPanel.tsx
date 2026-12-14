@@ -63,6 +63,7 @@ function copyDraft(book: BookOut) {
     currency: book.purchase_currency ?? "",
     purchasedAt: book.purchased_at ?? "",
     source: book.purchase_source ?? "",
+    callNumber: book.call_number ?? "",
     acquisition: book.acquisition ?? "",
     existingNumber: book.existing_number ?? "",
   };
@@ -78,29 +79,34 @@ function isEdited(current: CopyDraft, saved: CopyDraft): boolean {
 }
 
 /**
- * The PATCH a submit sends, the price already parsed. Empty means "clear":
- * the API distinguishes absent from null, and an empty string would be
- * neither.
+ * Empty means "clear": the API distinguishes absent from null, and an empty
+ * string would be neither.
  */
+function emptyAsNull(text: string): string | null {
+  return text || null;
+}
+
+/** The PATCH a submit sends, the price already parsed. */
 function copyUpdate(
   draft: CopyDraft,
   saved: CopyDraft,
   minor: number | null,
 ): BookDetailsUpdate {
   const update: BookDetailsUpdate = {
-    format: (draft.format || null) as BookFormat | null,
-    condition: (draft.condition || null) as BookCondition | null,
+    format: emptyAsNull(draft.format) as BookFormat | null,
+    condition: emptyAsNull(draft.condition) as BookCondition | null,
     purchase_price_minor: minor,
-    purchase_currency: draft.currency.trim().toUpperCase() || null,
-    purchased_at: draft.purchasedAt || null,
-    purchase_source: draft.source.trim() || null,
-    acquisition: (draft.acquisition || null) as Acquisition | null,
+    purchase_currency: emptyAsNull(draft.currency.trim().toUpperCase()),
+    purchased_at: emptyAsNull(draft.purchasedAt),
+    purchase_source: emptyAsNull(draft.source.trim()),
+    call_number: emptyAsNull(draft.callNumber.trim()),
+    acquisition: emptyAsNull(draft.acquisition) as Acquisition | null,
   };
   // Sent only when edited: a merge may have stored a dropped copy's label
   // there, which the server refuses as typed, so resending it would refuse
   // every other change to this copy.
   if (draft.existingNumber !== saved.existingNumber)
-    update.existing_number = draft.existingNumber.trim() || null;
+    update.existing_number = emptyAsNull(draft.existingNumber.trim());
   return update;
 }
 
@@ -137,6 +143,7 @@ export default function CopyPanel({ book, isSaving, onSave }: CopyPanelProps) {
   const [currency, setCurrency] = useState(saved.currency);
   const [purchasedAt, setPurchasedAt] = useState(saved.purchasedAt);
   const [source, setSource] = useState(saved.source);
+  const [callNumber, setCallNumber] = useState(saved.callNumber);
   const [acquisition, setAcquisition] = useState<string>(saved.acquisition);
   const [existingNumber, setExistingNumber] = useState(saved.existingNumber);
   const [priceError, setPriceError] = useState(false);
@@ -152,6 +159,7 @@ export default function CopyPanel({ book, isSaving, onSave }: CopyPanelProps) {
     setCurrency(saved.currency);
     setPurchasedAt(saved.purchasedAt);
     setSource(saved.source);
+    setCallNumber(saved.callNumber);
     setAcquisition(saved.acquisition);
     setExistingNumber(saved.existingNumber);
     setPriceError(false);
@@ -163,6 +171,7 @@ export default function CopyPanel({ book, isSaving, onSave }: CopyPanelProps) {
     saved.currency,
     saved.purchasedAt,
     saved.source,
+    saved.callNumber,
     saved.acquisition,
     saved.existingNumber,
   ]);
@@ -174,6 +183,7 @@ export default function CopyPanel({ book, isSaving, onSave }: CopyPanelProps) {
     currency,
     purchasedAt,
     source,
+    callNumber,
     acquisition,
     existingNumber,
   };
@@ -321,6 +331,23 @@ export default function CopyPanel({ book, isSaving, onSave }: CopyPanelProps) {
               onChange={(event) => setSource(event.target.value)}
               placeholder={t("copy.purchaseSourcePlaceholder")}
               className="field"
+            />
+          </label>
+
+          {/* The one copy shelved apart from its title: its labels and the
+              call number column show this in place of the title's class
+              numbers. Empty shows the title's. */}
+          <label className="block text-sm">
+            <span className="block font-medium text-paper-700 mb-1 dark:text-paper-200">
+              {t("copy.callNumber")}
+            </span>
+            <input
+              type="text"
+              value={callNumber}
+              maxLength={120}
+              onChange={(event) => setCallNumber(event.target.value)}
+              placeholder={t("copy.callNumberPlaceholder")}
+              className="field font-mono"
             />
           </label>
 

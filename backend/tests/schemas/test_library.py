@@ -1,16 +1,19 @@
 """What a table of opening hours may hold, which exceptions a write keeps,
 which days it closes, and what a legal page may hold."""
 
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 
 import pytest
 from pydantic import ValidationError
 
 from schemas.library import (
+    CLOSURE_DAYS_MAX,
+    CLOSURES_MAX,
     EXCEPTIONS_KEPT_DAYS,
     EXCEPTIONS_MAX,
     LEGAL_TEXT_MAX,
     LIBRARY_NAME_MAX,
+    Closure,
     DatedHours,
     LegalPage,
     LegalPages,
@@ -117,6 +120,120 @@ class TestClosedOn:
         assert not hours.closed_on(date(2026, 3, 3))
 
 
+def closure(first: str, last: str | None = None, *, yearly: bool = False) -> Closure:
+    return Closure(first=date.fromisoformat(first), last=last and date.fromisoformat(last), yearly=yearly)
+
+
+CHRISTMAS = closure("2026-12-24", "2027-01-06", yearly=True)
+WORKING_WEEK = WeeklyHours(mon=OPEN, tue=OPEN, wed=OPEN, thu=OPEN, fri=OPEN)
+
+
+class TestAClosure:
+    def test_one_over_a_run_of_days_closes_each_of_them_and_neither_side(self):
+        march = closure("2026-03-03", "2026-03-09")
+        hours = OpeningHours(week=WeeklyHours(mon=OPEN, tue=OPEN), closures=[march])
+        assert hours.closed_on(date(2026, 3, 3))
+        assert hours.closed_on(date(2026, 3, 9))
+        assert not hours.closed_on(date(2026, 3, 2))
+        assert not hours.closed_on(date(2026, 3, 10))
+
+    def test_a_yearly_one_over_new_year_closes_its_dates_in_a_later_year(self):
+        hours = OpeningHours(week=WORKING_WEEK, closures=[CHRISTMAS])
+        assert hours.closed_on(date(2030, 1, 3))
+        assert hours.closed_on(date(2030, 12, 24))
+        assert not hours.closed_on(date(2030, 1, 7))
+        assert not hours.closed_on(date(2030, 12, 23))
+
+    def test_a_yearly_one_does_not_close_a_year_before_its_first(self):
+        assert not CHRISTMAS.closes(date(2026, 1, 2))
+
+    def test_a_yearly_one_from_the_twenty_ninth_of_february_closes_only_in_a_leap_year(self):
+        leap = closure("2028-02-29", yearly=True)
+        assert leap.closes(date(2032, 2, 29))
+        assert not any(leap.closes(day) for day in (date(2029, 2, 28), date(2029, 3, 1)))
+
+    def test_a_yearly_one_over_the_end_of_february_entered_in_a_leap_year_ends_on_its_date(self):
+        spring = closure("2024-02-20", "2024-03-05", yearly=True)
+        assert spring.closes(date(2025, 3, 5))
+        assert not spring.closes(date(2025, 3, 6))
+
+    def test_a_yearly_one_over_the_end_of_february_ends_on_its_date_in_a_leap_year(self):
+        winter = closure("2025-12-01", "2026-03-01", yearly=True)
+        assert winter.closes(date(2028, 3, 1))
+        assert not winter.closes(date(2028, 3, 2))
+
+    def test_a_yearly_one_ending_on_the_twenty_ninth_of_february_ends_on_the_twenty_eighth_otherwise(self):
+        february = closure("2024-02-20", "2024-02-29", yearly=True)
+        assert february.closes(date(2025, 2, 28))
+        assert not february.closes(date(2025, 3, 1))
+        assert february.closes(date(2028, 2, 29))
+
+    def test_a_dated_exception_opens_a_day_inside_it(self):
+        hours = OpeningHours(
+            week=WeeklyHours(mon=OPEN),
+            exceptions=[DatedHours(on=date(2026, 3, 9), spans=OPEN)],
+            closures=[closure("2026-03-02", "2026-03-16")],
+        )
+        assert not hours.closed_on(date(2026, 3, 9))
+        assert hours.closed_on(date(2026, 3, 16))
+
+    @pytest.mark.parametrize(
+        ("first", "last"),
+        [
+            pytest.param("2026-03-09", "2026-03-08", id="ending before it starts"),
+            pytest.param("2026-01-01", "2027-01-02", id="spanning a day past the bound"),
+        ],
+    )
+    def test_is_refused(self, first, last):
+        with pytest.raises(ValidationError):
+            OpeningHours.model_validate({"week": {}, "closures": [{"first": first, "last": last}]})
+
+    def test_the_bound_itself_is_accepted(self):
+        first = date(2026, 1, 1)
+        last = first + timedelta(days=CLOSURE_DAYS_MAX - 1)
+        assert Closure(first=first, last=last).end == last
+
+    def test_more_than_the_most_closures_are_refused(self):
+        first = date(2026, 1, 1)
+        days = [{"first": (first + timedelta(days=n)).isoformat()} for n in range(CLOSURES_MAX + 1)]
+        assert len(OpeningHours.model_validate({"week": {}, "closures": days[:-1]}).closures) == CLOSURES_MAX
+        with pytest.raises(ValidationError):
+            OpeningHours.model_validate({"week": {}, "closures": days})
+
+    def test_a_write_drops_one_that_ended_past_the_kept_days_and_keeps_a_yearly_one(self):
+        today = date(2030, 6, 15)
+        cutoff = today - timedelta(days=EXCEPTIONS_KEPT_DAYS)
+        old = closure((cutoff - timedelta(days=10)).isoformat(), (cutoff - timedelta(days=1)).isoformat())
+        kept = closure(cutoff.isoformat())
+        hours = OpeningHours(week=WeeklyHours(), closures=[old, kept, CHRISTMAS])
+        assert hours.kept_from(today).closures == [kept, CHRISTMAS]
+
+
+class TestTheDaysClosedApartFromTheWeek:
+    def test_are_the_dated_and_closed_days_ahead_less_any_a_dated_exception_opens(self):
+        hours = OpeningHours(
+            week=WORKING_WEEK,
+            exceptions=[
+                DatedHours(on=date(2026, 12, 1)),
+                DatedHours(on=date(2026, 12, 30), spans=OPEN),
+                DatedHours(on=date(2026, 11, 30)),
+            ],
+            closures=[closure("2026-12-29", "2026-12-31"), closure("2026-11-20", "2026-12-02")],
+        )
+        assert hours.closed_apart_from_the_week(date(2026, 12, 1)) == {
+            date(2026, 12, 1),
+            date(2026, 12, 2),
+            date(2026, 12, 29),
+            date(2026, 12, 31),
+        }
+
+    def test_hold_a_yearly_closures_days_in_the_year_ahead(self):
+        hours = OpeningHours(week=WORKING_WEEK, closures=[CHRISTMAS])
+        closed = hours.closed_apart_from_the_week(date(2027, 1, 5))
+        assert {date(2027, 1, 5), date(2027, 12, 24), date(2028, 1, 4)} <= closed
+        assert date(2028, 12, 24) not in closed
+
+
 class TestSpansOn:
     def test_a_dated_exceptions_spans_replace_the_weeks(self):
         short = [{"opens": "10:00", "closes": "12:00"}]
@@ -141,6 +258,15 @@ class TestClosingOn:
             week=WeeklyHours(mon=OPEN), exceptions=[DatedHours(on=date(2026, 3, 2), spans=short)]
         )
         assert hours.closing_on(date(2026, 3, 2)) == "13:00"
+
+
+class TestOpenAt:
+    def test_open_from_the_minute_it_opens_and_closed_from_the_minute_it_closes(self):
+        hours = OpeningHours(week=WeeklyHours(mon=[span("09:00", "12:00"), span("14:00", "17:00")]))
+        monday = datetime(2026, 3, 2)
+        times = ((8, 59), (9, 0), (11, 59), (12, 0), (14, 0))
+        moments = [monday.replace(hour=hour, minute=minute) for hour, minute in times]
+        assert [hours.open_at(moment) for moment in moments] == [False, True, True, False, True]
 
 
 class TestALegalPageLink:

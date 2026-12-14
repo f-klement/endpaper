@@ -98,6 +98,7 @@ COPY_DETAIL: Final[tuple[str, ...]] = (
     "purchased_at",
     "purchase_source",
     "acquisition",
+    "call_number",
 )
 
 #: What this row claims about the library's relation to the object, asserted by
@@ -167,7 +168,10 @@ LABELS_PRINTED: Final[tuple[str, ...]] = ("spine_label_printed_at", "item_label_
 #: must not inherit it, since `ck_books_harvested_is_nobodys_and_public` refuses
 #: a harvested row with an adder. `harvested_identifier` ties the row to the
 #: record a harvest created it from, so a copy or a merge's survivor that took
-#: it would be the Book the next run matches in its place.
+#: it would be the Book the next run matches in its place. `call_number_key`
+#: is the filing of `call_number`, written beside it by the act that writes the
+#: number (`models.Book._file_the_own_number`), so a merge filling the number
+#: refiles the key with it and nothing carries the key alone.
 ROW_KEEPING: Final[tuple[str, ...]] = (
     "id",
     "instance_id",
@@ -178,6 +182,7 @@ ROW_KEEPING: Final[tuple[str, ...]] = (
     "deleted_at",
     "is_private",
     "oai_datestamp",
+    "call_number_key",
 )
 
 #: Where the record came from and whether anything here changed it since: facts

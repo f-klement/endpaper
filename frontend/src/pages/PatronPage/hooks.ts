@@ -1,7 +1,8 @@
 /**
  * Data for a patron's own page at home: signing in and out, who is signed in,
  * the idle that ends it (ticket 826, phase 2), their own loans (phase 4), the
- * queues they wait in (ticket 843, phase 5), their own fees (ticket 831,
+ * queues they wait in (ticket 843, phase 5), their own private list (ticket
+ * 886), their own fees (ticket 831,
  * phase 7), and their own contact details (ticket 825, phase 26).
  *
  * **The token is never here.** `api/mutator.ts` holds it, in the tab's
@@ -18,6 +19,7 @@ import {
   getPatronContactQueryKey,
   getPatronFeesQueryKey,
   getPatronHoldsQueryKey,
+  getPatronListQueryKey,
   getPatronLoansQueryKey,
   usePatronAskEmailChange,
   usePatronCancelHold,
@@ -26,6 +28,8 @@ import {
   usePatronEditContact,
   usePatronFees,
   usePatronHolds,
+  usePatronList,
+  usePatronListRemove,
   usePatronLoans,
   usePatronMe,
   usePatronRenew,
@@ -40,6 +44,7 @@ import type {
   PatronContactOut,
   PatronHoldDates,
   PatronHoldOut,
+  PatronListedOut,
   PatronMeOut,
   PatronOwnFeesOut,
   PatronSignIn,
@@ -418,6 +423,45 @@ export function usePatronWaiting(signedIn: boolean): UsePatronWaitingResult {
     leaveFailedId: leaving.isError ? holdId : null,
     setDates: (id, dates) => setting.mutate({ holdId: id, data: dates }),
     ...datesState(setting),
+  };
+}
+
+export interface UsePatronListResult {
+  /** The titles on the patron's own list, the latest kept first. */
+  titles: PatronListedOut[] | undefined;
+  error: unknown;
+  /** Take one title off; the list is asked again once the server answers. */
+  remove: (entryId: number) => void;
+  /** The entry a removal is out for, so only its button says so. */
+  removingId: number | null;
+  /** The entry the last removal failed for, until the next one. */
+  removeFailedId: number | null;
+}
+
+/**
+ * The signed in patron's own private list (ticket 886), and taking a title
+ * off it. Under `/api/patron/`, so `forgetPatronAnswers` drops it at sign
+ * out. A 404 on removing is an entry gone meanwhile: the list is asked again
+ * on any answer.
+ */
+export function usePatronOwnList(signedIn: boolean): UsePatronListResult {
+  const queryClient = useQueryClient();
+  const list = usePatronList({ query: { enabled: signedIn, retry: false } });
+  const removing = usePatronListRemove({
+    mutation: {
+      onSettled: () =>
+        void queryClient.invalidateQueries({
+          queryKey: getPatronListQueryKey(),
+        }),
+    },
+  });
+  const entryId = removing.variables?.entryId ?? null;
+  return {
+    titles: signedIn ? list.data?.titles : undefined,
+    error: list.error,
+    remove: (id) => removing.mutate({ entryId: id }),
+    removingId: removing.isPending ? entryId : null,
+    removeFailedId: removing.isError ? entryId : null,
   };
 }
 

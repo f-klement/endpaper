@@ -24,7 +24,9 @@ import type {
 import type {
   CollectionAccessIn,
   CollectionCreate,
+  CollectionMovesIn,
   CollectionOut,
+  CollectionPrefixIn,
   CollectionUpdate,
   HTTPValidationError,
   Refusal,
@@ -489,7 +491,8 @@ export const getDeleteCollectionUrl = (collectionId: number) => {
  * (`fees.collection_gone`), since `fee_rules.collection_id` has no foreign
  * key and a rule must not outlive the shelf it names. **Its loan terms are
  * deleted** (`circulation.collection_gone`), so its copies read their
- * category's terms.
+ * category's terms. **A move rule naming it as its destination is cleared**
+ * (`ageing.collection_gone`), so the shelf it emptied keeps its copies.
  * @summary Delete Collection
  */
 export const deleteCollection = async (
@@ -584,7 +587,8 @@ export type DeleteCollectionMutationVariables = { collectionId: number };
  * (`fees.collection_gone`), since `fee_rules.collection_id` has no foreign
  * key and a rule must not outlive the shelf it names. **Its loan terms are
  * deleted** (`circulation.collection_gone`), so its copies read their
- * category's terms.
+ * category's terms. **A move rule naming it as its destination is cleared**
+ * (`ageing.collection_gone`), so the shelf it emptied keeps its copies.
  * @summary Delete Collection
  */
 export const useDeleteCollection = <
@@ -771,7 +775,8 @@ export const getSetCollectionAccessUrl = (collectionId: number) => {
  * about, because the response carries its name.
  *
  * **A 409 for marking a shelf restricted while a copy on it is out**
- * (`_refuse_hiding_a_loan`).
+ * (`_refuse_hiding_a_loan`), **or while a move rule names it, to or from**
+ * (`_refuse_restricting_a_moving_shelf`).
  * @summary Set Collection Access
  */
 export const setCollectionAccess = async (
@@ -854,7 +859,8 @@ export type SetCollectionAccessMutationVariables = {
  * about, because the response carries its name.
  *
  * **A 409 for marking a shelf restricted while a copy on it is out**
- * (`_refuse_hiding_a_loan`).
+ * (`_refuse_hiding_a_loan`), **or while a move rule names it, to or from**
+ * (`_refuse_restricting_a_moving_shelf`).
  * @summary Set Collection Access
  */
 export const useSetCollectionAccess = <
@@ -879,6 +885,250 @@ export const useSetCollectionAccess = <
 > => {
   return useMutation(
     getSetCollectionAccessMutationOptions(options),
+    queryClient,
+  );
+};
+export const getSetCollectionMovesUrl = (collectionId: number) => {
+  return `/api/collections/${collectionId}/moves`;
+};
+
+/**
+ * Name where a copy filed in one collection moves by itself, and after how
+ * many days since it was added, or stop it with both null (ticket 869).
+ *
+ * **Admin only**, for `set_collection_access`'s reason: the rule refiles
+ * every copy on the shelf, a member's own included. The ticker makes each
+ * move (`ageing.move_aged`).
+ *
+ * A 404 for a collection, either one, this admin may not be told about. A
+ * 409 for a destination that is the collection itself (`MOVES_TO_ITSELF`),
+ * for a restricted collection at either end (`MOVES_FROM_RESTRICTED`,
+ * `MOVES_TO_RESTRICTED`; the destination by the owner, Q350, the source by the
+ * same reasoning): the ticker would hide or show copies
+ * with no person deciding so for each; or for a destination whose own rule
+ * leads back here (`MOVES_IN_A_LOOP`), which would move the same copies round
+ * on every tick. Stopping a rule is never refused.
+ * @summary Set Collection Moves
+ */
+export const setCollectionMoves = async (
+  collectionId: number,
+  collectionMovesIn: CollectionMovesIn,
+  options?: Parameters<typeof customFetch>[1],
+): Promise<CollectionOut> => {
+  return customFetch<CollectionOut>(getSetCollectionMovesUrl(collectionId), {
+    ...options,
+    method: "PUT",
+    headers: getHeaders(
+      { "Content-Type": "application/json" },
+      options?.headers,
+    ),
+    body: JSON.stringify(collectionMovesIn),
+  });
+};
+
+export const getSetCollectionMovesMutationKey = () =>
+  ["setCollectionMoves"] as const;
+
+export const getSetCollectionMovesMutationOptions = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof setCollectionMoves>>,
+    TError,
+    SetCollectionMovesMutationVariables,
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof setCollectionMoves>>,
+  TError,
+  SetCollectionMovesMutationVariables,
+  TContext
+> => {
+  const mutationKey = getSetCollectionMovesMutationKey();
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof setCollectionMoves>>,
+    SetCollectionMovesMutationVariables
+  > = (props) => {
+    const { collectionId, data } = props ?? {};
+
+    return setCollectionMoves(collectionId, data, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type SetCollectionMovesMutationResult = NonNullable<
+  Awaited<ReturnType<typeof setCollectionMoves>>
+>;
+export type SetCollectionMovesMutationBody = CollectionMovesIn;
+export type SetCollectionMovesMutationError = Refusal | HTTPValidationError;
+export type SetCollectionMovesMutationVariables = {
+  collectionId: number;
+  data: CollectionMovesIn;
+};
+
+/**
+ * Name where a copy filed in one collection moves by itself, and after how
+ * many days since it was added, or stop it with both null (ticket 869).
+ *
+ * **Admin only**, for `set_collection_access`'s reason: the rule refiles
+ * every copy on the shelf, a member's own included. The ticker makes each
+ * move (`ageing.move_aged`).
+ *
+ * A 404 for a collection, either one, this admin may not be told about. A
+ * 409 for a destination that is the collection itself (`MOVES_TO_ITSELF`),
+ * for a restricted collection at either end (`MOVES_FROM_RESTRICTED`,
+ * `MOVES_TO_RESTRICTED`; the destination by the owner, Q350, the source by the
+ * same reasoning): the ticker would hide or show copies
+ * with no person deciding so for each; or for a destination whose own rule
+ * leads back here (`MOVES_IN_A_LOOP`), which would move the same copies round
+ * on every tick. Stopping a rule is never refused.
+ * @summary Set Collection Moves
+ */
+export const useSetCollectionMoves = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(
+  options?: {
+    mutation?: UseMutationOptions<
+      Awaited<ReturnType<typeof setCollectionMoves>>,
+      TError,
+      SetCollectionMovesMutationVariables,
+      TContext
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseMutationResult<
+  Awaited<ReturnType<typeof setCollectionMoves>>,
+  TError,
+  SetCollectionMovesMutationVariables,
+  TContext
+> => {
+  return useMutation(
+    getSetCollectionMovesMutationOptions(options),
+    queryClient,
+  );
+};
+export const getSetCollectionPrefixUrl = (collectionId: number) => {
+  return `/api/collections/${collectionId}/prefix`;
+};
+
+/**
+ * Set the call number prefix of one collection, or clear it with a null.
+ *
+ * Any member, as a rename: it moves no book and another member undoes it.
+ * The same 404 as a rename for a collection this caller may not be told
+ * about, since the response carries its name.
+ * @summary Set Collection Prefix
+ */
+export const setCollectionPrefix = async (
+  collectionId: number,
+  collectionPrefixIn: CollectionPrefixIn,
+  options?: Parameters<typeof customFetch>[1],
+): Promise<CollectionOut> => {
+  return customFetch<CollectionOut>(getSetCollectionPrefixUrl(collectionId), {
+    ...options,
+    method: "PUT",
+    headers: getHeaders(
+      { "Content-Type": "application/json" },
+      options?.headers,
+    ),
+    body: JSON.stringify(collectionPrefixIn),
+  });
+};
+
+export const getSetCollectionPrefixMutationKey = () =>
+  ["setCollectionPrefix"] as const;
+
+export const getSetCollectionPrefixMutationOptions = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof setCollectionPrefix>>,
+    TError,
+    SetCollectionPrefixMutationVariables,
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof setCollectionPrefix>>,
+  TError,
+  SetCollectionPrefixMutationVariables,
+  TContext
+> => {
+  const mutationKey = getSetCollectionPrefixMutationKey();
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof setCollectionPrefix>>,
+    SetCollectionPrefixMutationVariables
+  > = (props) => {
+    const { collectionId, data } = props ?? {};
+
+    return setCollectionPrefix(collectionId, data, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type SetCollectionPrefixMutationResult = NonNullable<
+  Awaited<ReturnType<typeof setCollectionPrefix>>
+>;
+export type SetCollectionPrefixMutationBody = CollectionPrefixIn;
+export type SetCollectionPrefixMutationError = Refusal | HTTPValidationError;
+export type SetCollectionPrefixMutationVariables = {
+  collectionId: number;
+  data: CollectionPrefixIn;
+};
+
+/**
+ * Set the call number prefix of one collection, or clear it with a null.
+ *
+ * Any member, as a rename: it moves no book and another member undoes it.
+ * The same 404 as a rename for a collection this caller may not be told
+ * about, since the response carries its name.
+ * @summary Set Collection Prefix
+ */
+export const useSetCollectionPrefix = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(
+  options?: {
+    mutation?: UseMutationOptions<
+      Awaited<ReturnType<typeof setCollectionPrefix>>,
+      TError,
+      SetCollectionPrefixMutationVariables,
+      TContext
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseMutationResult<
+  Awaited<ReturnType<typeof setCollectionPrefix>>,
+  TError,
+  SetCollectionPrefixMutationVariables,
+  TContext
+> => {
+  return useMutation(
+    getSetCollectionPrefixMutationOptions(options),
     queryClient,
   );
 };

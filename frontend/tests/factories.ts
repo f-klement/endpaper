@@ -146,6 +146,7 @@ export function makeBook(overrides: Partial<BookOut> = {}): BookOut {
     // with a plausible wrong value, so the type refuses one now. A fixture
     // omitting one is the same omission, and the same refusal catches it.
     collection_name: null,
+    call_number_prefix: null,
     copy_count: 1,
     my_rating: null,
     my_started_at: null,

@@ -284,7 +284,9 @@ describe("the station's screen", () => {
     // ticket 844 (Q233).
     // Fifty four: recording a use in the building at the desk, a shelf
     // action as a return is, by ticket 914.
-    expect(marked().size).toBe(54);
+    // Fifty six: spending a hold code off a record and a scan under the hold
+    // it gives, by ticket 825 phase 9 (Q137). Making the code is not one.
+    expect(marked().size).toBe(56);
   });
 
   it("exempts only operations the screen reaches and the schema still has", () => {
@@ -502,6 +504,7 @@ describe("what a station draws", () => {
           state: "due",
           queued_at: "2026-12-01T09:30:00Z",
           items: 3,
+          stranded: false,
         },
       ],
     });

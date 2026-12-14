@@ -5,6 +5,7 @@
  * Catalogue, lend and track a collection of books, on the shelf and in files, shared by the people who use it.
  * OpenAPI spec version: 1.0.0
  */
+import type { PaidByAnotherOut } from "./paidByAnotherOut.ts";
 import type { PatronCardLoanOut } from "./patronCardLoanOut.ts";
 import type { RefusedRequestOut } from "./refusedRequestOut.ts";
 
@@ -22,6 +23,9 @@ import type { RefusedRequestOut } from "./refusedRequestOut.ts";
  *
  * `refused_requests` is every request made with this card at a Lectern that
  * filed nothing, newest first, as the loan retention keeps them (Q291).
+ *
+ * `paid_by_others` is every payment another person brought to the desk for
+ * this patron, newest first, a voided one left out (Q161).
  */
 export interface PatronCardOut {
   forgets_returned_loans: boolean;
@@ -30,6 +34,7 @@ export interface PatronCardOut {
   history_total: number;
   loan_limit: number | null;
   open: PatronCardLoanOut[];
+  paid_by_others: PaidByAnotherOut[];
   refused_requests: RefusedRequestOut[];
   request_limit: number | null;
 }

@@ -9,8 +9,9 @@ a stored fold, `surname_folded` and `given_names_folded`, which the patron
 search matches against. `models.fold_patron_name` says why the fold is stored
 and why it drops accents.
 
-**The split is `split_name` below**, which `backup` also imports, so an
-archive taken before this revision restores split by the same rule. It is the
+**The split is `split_name` below**, which `backup` and `printing` also import:
+an archive taken before this revision restores split by the same rule, and a
+pickup slip prints a typed borrower's name by it. It is the
 rule `labels.author_mark` finds a sort name by: the surname is the last word,
 widened over the capitalised particles before it (`Ursula K. Le Guin` is `Le
 Guin`), and a lower case particle stays with the given names (`Vincent van
@@ -25,7 +26,9 @@ a surname with no given names. A name two words long without a particle, as
 word to the given names; an admin corrects it on the record.
 
 The rule and the fold are frozen here rather than imported, so the revision
-stays what it installed.
+stays what it installed. A change to how patrons are split is made in a new
+home for the live rule, never in this copy, which would change what an old
+upgrade did.
 """
 
 import unicodedata

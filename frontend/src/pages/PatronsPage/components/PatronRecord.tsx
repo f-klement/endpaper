@@ -1,25 +1,29 @@
 import { useState } from "react";
 import { Link } from "react-router-dom";
 
-import { useLibraryMode } from "../../../app/hooks";
+import { useLibraryMode, usePreference } from "../../../app/hooks";
 import {
   FeeKind,
   type Locale,
+  PatronMessageKind,
   type PatronRecordOut,
   type RecordFeeOut,
   type RecordLoanOut,
 } from "../../../api/generated/model";
 import { Button, ErrorState, Modal, Spinner } from "../../../components";
-import { useTranslation, type Translate } from "../../../i18n";
-import { numericDate } from "../../../lib/date";
+import { ApiError } from "../../../api/mutator";
+import { useTranslation, type MessageKey, type Translate } from "../../../i18n";
+import { hourMinute, numericDate } from "../../../lib/date";
 import { loanState, readingRoomText } from "../../../lib/loanState";
 import { formatFee } from "../../../lib/money";
+import { stationPreference } from "../../../lib/station";
 import { calendarToday, hasExpired, patronListName } from "../../types";
 import { OVERDUE, PROCESSING, REPLACEMENT, type LoanWords } from "../types";
 import {
   ClaimedMark,
   LoanLossVerbs,
   LostMark,
+  PaidByOthers,
   RefusedRequests,
   type LoanLossActions,
 } from "../../components";
@@ -28,8 +32,10 @@ import {
   usePatronExport,
   usePatronRecord,
   usePatronRecordLoss,
+  useRenewal,
 } from "../hooks";
 import NotesBox from "./NotesBox";
+import PayForAnother from "./PayForAnother";
 import PlaceHoldBox from "./PlaceHoldBox";
 import RecordDesk from "./RecordDesk";
 
@@ -45,7 +51,8 @@ interface PatronRecordProps {
 /**
  * One patron's staff record (Q132): the desk's column, a desk that scans
  * copies and cards onto it (ticket 825 phase 8), the books out, the
- * returned loans retention keeps, what is owed, and the staff notes.
+ * returned loans retention keeps, every mail sent, what is owed, and the
+ * staff notes.
  *
  * **No contact on it, for either viewer**: the server sends none, and an
  * admin reads contact on the register's row. The export is the admin's alone
@@ -63,9 +70,19 @@ export default function PatronRecord({
   // in this same dialog shows theirs rather than the card scanned before.
   const [switched, setSwitched] = useState<{ from: number; to: number }>();
   const shownId = switched?.from === patronId ? switched.to : patronId;
+  // The pay view stands in for the record, and only for the record it opened
+  // from, so a card scanned since never opens on another patron's payment.
+  const [payingFor, setPayingFor] = useState<number | null>(null);
   const loaded = usePatronRecord(shownId);
   const record = loaded.record;
   const loadingName = shownId === patronId ? name : "";
+  if (payingFor === shownId) {
+    return (
+      <Modal title={t("payForAnother.title")} onClose={onClose}>
+        <PayForAnother patronId={shownId} onBack={() => setPayingFor(null)} />
+      </Modal>
+    );
+  }
   return (
     <Modal
       title={t("patronRecord.title", {
@@ -86,6 +103,7 @@ export default function PatronRecord({
           record={record}
           isAdmin={isAdmin}
           onSwitch={(to) => setSwitched({ from: patronId, to })}
+          onPay={() => setPayingFor(record.id)}
         />
       )}
     </Modal>
@@ -96,15 +114,22 @@ function RecordBody({
   record,
   isAdmin,
   onSwitch,
+  onPay,
 }: {
   record: PatronRecordOut;
   isAdmin: boolean;
   onSwitch: (patronId: number) => void;
+  onPay: () => void;
 }) {
   const libraryMode = useLibraryMode();
+  // A joined station is refused the pay view (Q162), so it is not offered one.
+  const atStation = usePreference(stationPreference).value !== null;
   return (
     <div className="grid gap-4 text-sm">
       <DeskFacts record={record} />
+      {record.renews_free && record.expires_on != null && (
+        <RenewBox patronId={record.id} expiresOn={record.expires_on} />
+      )}
       {(isAdmin || libraryMode) && (
         <RecordDesk
           key={record.id}
@@ -121,7 +146,12 @@ function RecordBody({
       />
       <History record={record} />
       <Refused record={record} />
-      <Owed record={record} />
+      <Messages record={record} />
+      <Owed
+        record={record}
+        onPay={libraryMode && !atStation ? onPay : undefined}
+      />
+      <PaidByOthersBox record={record} />
       <NotesBox patronId={record.id} notes={record.notes} isAdmin={isAdmin} />
       {libraryMode && <PlaceHoldBox patronId={record.id} isAdmin={isAdmin} />}
       {isAdmin && <ExportBox patronId={record.id} />}
@@ -323,6 +353,55 @@ function Refused({ record }: { record: PatronRecordOut }) {
 }
 
 /**
+ * Each mail by the name the mail texts page gives it, so the two screens
+ * agree; the five that page does not list by their own.
+ */
+const MESSAGE_KIND: Record<PatronMessageKind, MessageKey> = {
+  [PatronMessageKind.patron_mail]: "mailTexts.message.patronOverdue",
+  [PatronMessageKind.pickup_ready]: "mailTexts.message.ready",
+  [PatronMessageKind.pickup_lapsing]: "mailTexts.message.lapsing",
+  [PatronMessageKind.due_soon]: "mailTexts.message.dueSoon",
+  [PatronMessageKind.expiry]: "mailTexts.message.expiry",
+  [PatronMessageKind.contact_changed]:
+    "patronRecord.messageKind.contactChanged",
+  [PatronMessageKind.email_changed]: "patronRecord.messageKind.emailChanged",
+  [PatronMessageKind.email_code]: "patronRecord.messageKind.emailCode",
+  [PatronMessageKind.invite_code]: "mailTexts.message.invite",
+  [PatronMessageKind.reset_code]: "mailTexts.message.reset",
+  [PatronMessageKind.password_changed]: "mailTexts.message.passwordChanged",
+  [PatronMessageKind.typed_request]: "patronRecord.messageKind.typedRequest",
+  [PatronMessageKind.overdue_letter]: "patronRecord.messageKind.overdueLetter",
+};
+
+/** Every mail sent to the patron (ticket 891, Q353), newest first: which and when; nothing while none. */
+function Messages({ record }: { record: PatronRecordOut }) {
+  const { t, locale } = useTranslation();
+  if (record.messages.length === 0) return null;
+  return (
+    <section>
+      <h3 className={HEADING}>{t("patronRecord.messages")}</h3>
+      <ul className="mt-0.5">
+        {/* Keyed by what the row says, for `RefusedRequests`' reason. */}
+        {record.messages.map((row) => (
+          <li key={`${row.sent_at}-${row.kind}`}>
+            {t("patronRecord.messageLine", {
+              date: numericDate(row.sent_at, locale),
+              time: hourMinute(row.sent_at, locale),
+              what: t(MESSAGE_KIND[row.kind]),
+            })}
+          </li>
+        ))}
+      </ul>
+      {record.messages_more && (
+        <p className={`${QUIET} mt-1`}>
+          {t("patronRecord.messagesMore", { count: record.messages.length })}
+        </p>
+      )}
+    </section>
+  );
+}
+
+/**
  * One loan that ended: back, or lost where it was declared lost (ticket 844),
  * which closes it at the same instant and so must never read as back.
  */
@@ -352,9 +431,17 @@ function HistoryLine({ loan }: { loan: RecordLoanOut }) {
 
 /**
  * What is owed, whether it blocks lending, and each open fee. Nothing while
- * no fee was ever charged, which a household always is.
+ * no fee was ever charged, which a household always is. `onPay`, where the
+ * desk may take money for this patron from another person, offers the pay
+ * view while something is owed.
  */
-function Owed({ record }: { record: PatronRecordOut }) {
+function Owed({
+  record,
+  onPay,
+}: {
+  record: PatronRecordOut;
+  onPay?: () => void;
+}) {
   const { t, locale } = useTranslation();
   const currency = record.currency;
   if (currency == null) return null;
@@ -382,6 +469,25 @@ function Owed({ record }: { record: PatronRecordOut }) {
           </li>
         ))}
       </ul>
+      {onPay !== undefined && record.owed_minor > 0 && (
+        <div className="mt-2">
+          <Button size="sm" variant="secondary" onClick={onPay}>
+            {t("payForAnother.open")}
+          </Button>
+        </div>
+      )}
+    </section>
+  );
+}
+
+/** What other people paid for this patron at the desk (Q161); nothing while none. */
+function PaidByOthersBox({ record }: { record: PatronRecordOut }) {
+  const { t } = useTranslation();
+  if (record.paid_by_others.length === 0) return null;
+  return (
+    <section>
+      <h3 className={HEADING}>{t("paidByOthers.title")}</h3>
+      <PaidByOthers payments={record.paid_by_others} />
     </section>
   );
 }
@@ -407,6 +513,59 @@ function onLoan(fee: RecordFeeOut, t: Translate, words: LoanWords): string {
 
 function feeWhat(fee: RecordFeeOut, t: Translate): string {
   return FEE_WHAT[fee.kind](fee, t);
+}
+
+/** The renewal's refusals, by the `code` the server sent. */
+const RENEWAL_REFUSALS: Readonly<Record<string, MessageKey>> = {
+  no_expiry: "patronRecord.renewRefused.noExpiry",
+  card_fee_charges: "patronRecord.renewRefused.cardFeeCharges",
+  card_fee_open: "patronRecord.renewRefused.cardFeeOpen",
+  not_due: "patronRecord.renewRefused.notDue",
+  registration_moved: "patronRecord.renewRefused.moved",
+};
+
+function renewalRefusal(error: unknown, t: Translate): unknown {
+  if (!(error instanceof ApiError) || error.code === undefined) return error;
+  const key = RENEWAL_REFUSALS[error.code];
+  return key === undefined ? error : t(key);
+}
+
+/**
+ * Renew a registration no card fee is charged for, a year on (ticket 877),
+ * for any viewer of the record: an admin, or a member in library mode, as
+ * registration and the card fee are (Q231, Q267). Offered only where the
+ * server says `renews_free`: from 30 days before the end, and never while a
+ * card fee is charged or unsettled, whose payment renews.
+ */
+function RenewBox({
+  patronId,
+  expiresOn,
+}: {
+  patronId: number;
+  expiresOn: string;
+}) {
+  const { t } = useTranslation();
+  const renewal = useRenewal(patronId);
+  return (
+    <section>
+      <Button
+        size="sm"
+        variant="secondary"
+        disabled={renewal.isRenewing}
+        onClick={() => renewal.renew(expiresOn)}
+      >
+        {t(renewal.isRenewing ? "patronRecord.renewing" : "patronRecord.renew")}
+      </Button>
+      {renewal.error != null && (
+        <div className="mt-2">
+          <ErrorState
+            error={renewalRefusal(renewal.error, t)}
+            fallback={t("patronRecord.couldNotRenew")}
+          />
+        </div>
+      )}
+    </section>
+  );
 }
 
 /** The admin's right of access export: one JSON file (Q133). */

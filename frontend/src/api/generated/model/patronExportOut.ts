@@ -8,11 +8,14 @@
 import type { ExportCodeOut } from "./exportCodeOut.ts";
 import type { ExportFeeOut } from "./exportFeeOut.ts";
 import type { ExportHoldOut } from "./exportHoldOut.ts";
+import type { ExportListedOut } from "./exportListedOut.ts";
 import type { ExportPickupOut } from "./exportPickupOut.ts";
 import type { ExportReceiptOut } from "./exportReceiptOut.ts";
+import type { ExportRecordReportOut } from "./exportRecordReportOut.ts";
 import type { ExportRefundOut } from "./exportRefundOut.ts";
 import type { ExportRequestOut } from "./exportRequestOut.ts";
 import type { ExportSessionOut } from "./exportSessionOut.ts";
+import type { PatronMessageOut } from "./patronMessageOut.ts";
 import type { PatronNoteOut } from "./patronNoteOut.ts";
 import type { PatronOut } from "./patronOut.ts";
 import type { RecordLoanOut } from "./recordLoanOut.ts";
@@ -23,10 +26,12 @@ import type { RefusedRequestOut } from "./refusedRequestOut.ts";
  *
  * The register's record with its contact, account and waiting code; every
  * loan retention keeps; every fee with its settlements, every receipt and
- * refund, every loan request, pickup and hold, and every typed card request
+ * refund, every loan request, pickup and hold, every title on their private
+ * list the public catalogue shows, and every typed card request
  * refused; the account's sessions and codes, never a secret; the calendar
  * years the patron borrowed in, which the statistics keep after the loans
- * are gone; and **every staff note**, which
+ * are gone; every mail sent to them (ticket 891); every report of a problem
+ * with a record not yet marked done (ticket 887); and **every staff note**, which
  * the patron never sees on a screen but may ask to read. A loan, a fee on
  * one, a loan request, a pickup and a hold are titled even where the copy is
  * another member's private book (Q234, Q238).
@@ -40,11 +45,14 @@ export interface PatronExportOut {
   fees: ExportFeeOut[];
   holds: ExportHoldOut[];
   left_out: string[];
+  listed: ExportListedOut[];
   loans: RecordLoanOut[];
+  messages: PatronMessageOut[];
   notes: PatronNoteOut[];
   pickups: ExportPickupOut[];
   receipts: ExportReceiptOut[];
   record: PatronOut;
+  record_reports: ExportRecordReportOut[];
   refunds: ExportRefundOut[];
   refused_requests: RefusedRequestOut[];
   requests: ExportRequestOut[];

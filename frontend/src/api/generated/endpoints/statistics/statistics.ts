@@ -27,6 +27,7 @@ import type {
   ReadBusyTimesParams,
   ReadCashUpParams,
   ReadCollectionsParams,
+  ReadDeviceUptimeParams,
   ReadFileSaturationParams,
   ReadMostLentParams,
   ReadOverviewParams,
@@ -54,6 +55,7 @@ import type {
   StatisticsStocktakesOut,
   StatisticsSystemOut,
   StatisticsTab,
+  StatisticsUptimeOut,
   StatisticsVisitsImportOut,
   StatisticsVisitsIn,
   StatisticsVisitsYearOut,
@@ -695,6 +697,215 @@ export function useReadCollections<
   queryKey: DataTag<QueryKey, TData, TError>;
 } {
   const queryOptions = getReadCollectionsQueryOptions(params, options);
+
+  const query = useQuery(queryOptions, queryClient) as UseQueryResult<
+    TData,
+    TError
+  > & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+export const getReadDeviceUptimeUrl = (params?: ReadDeviceUptimeParams) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? "null" : String(value));
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0
+    ? `/api/statistics/device-uptime?${stringifiedParams}`
+    : `/api/statistics/device-uptime`;
+};
+
+/**
+ * Each joined Lectern's share online per day, over the whole months inside the period (DEV2).
+ *
+ * Admin only, as the DEV2 tile is: a station is one member's (owner, Q302).
+ * 400 for a period refused (`_chosen`).
+ * @summary Read Device Uptime
+ */
+export const readDeviceUptime = async (
+  params?: ReadDeviceUptimeParams,
+  options?: Parameters<typeof customFetch>[1],
+): Promise<StatisticsUptimeOut> => {
+  return customFetch<StatisticsUptimeOut>(getReadDeviceUptimeUrl(params), {
+    ...options,
+    method: "GET",
+  });
+};
+
+export const getReadDeviceUptimeQueryKey = (
+  params?: ReadDeviceUptimeParams,
+) => {
+  return [
+    `/api/statistics/device-uptime`,
+    ...(params ? [params] : []),
+  ] as const;
+};
+
+export const getReadDeviceUptimeQueryOptions = <
+  TData = Awaited<ReturnType<typeof readDeviceUptime>>,
+  TError = Refusal | HTTPValidationError,
+>(
+  params?: ReadDeviceUptimeParams,
+  options?: {
+    query?: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof readDeviceUptime>>,
+        TError,
+        TData
+      >
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+) => {
+  const { query: queryOptions, request: requestOptions } = options ?? {};
+
+  const queryKey =
+    queryOptions?.queryKey ?? getReadDeviceUptimeQueryKey(params);
+
+  const queryFn: QueryFunction<
+    Awaited<ReturnType<typeof readDeviceUptime>>
+  > = ({ signal }) => readDeviceUptime(params, { signal, ...requestOptions });
+
+  return { queryKey, queryFn, ...queryOptions } as UseQueryOptions<
+    Awaited<ReturnType<typeof readDeviceUptime>>,
+    TError,
+    TData
+  > & { queryKey: DataTag<QueryKey, TData, TError> };
+};
+
+export type ReadDeviceUptimeQueryResult = NonNullable<
+  Awaited<ReturnType<typeof readDeviceUptime>>
+>;
+export type ReadDeviceUptimeQueryError = Refusal | HTTPValidationError;
+
+/**
+ * Each joined Lectern's share online per day, over the whole months inside the period (DEV2).
+ *
+ * Admin only, as the DEV2 tile is: a station is one member's (owner, Q302).
+ * 400 for a period refused (`_chosen`).
+ * @summary Read Device Uptime
+ */
+export function useReadDeviceUptime<
+  TData = Awaited<ReturnType<typeof readDeviceUptime>>,
+  TError = Refusal | HTTPValidationError,
+>(
+  params: undefined | ReadDeviceUptimeParams,
+  options: {
+    query: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof readDeviceUptime>>,
+        TError,
+        TData
+      >
+    > &
+      Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof readDeviceUptime>>,
+          TError,
+          Awaited<ReturnType<typeof readDeviceUptime>>
+        >,
+        "initialData"
+      >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): DefinedUseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * Each joined Lectern's share online per day, over the whole months inside the period (DEV2).
+ *
+ * Admin only, as the DEV2 tile is: a station is one member's (owner, Q302).
+ * 400 for a period refused (`_chosen`).
+ * @summary Read Device Uptime
+ */
+export function useReadDeviceUptime<
+  TData = Awaited<ReturnType<typeof readDeviceUptime>>,
+  TError = Refusal | HTTPValidationError,
+>(
+  params?: ReadDeviceUptimeParams,
+  options?: {
+    query?: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof readDeviceUptime>>,
+        TError,
+        TData
+      >
+    > &
+      Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof readDeviceUptime>>,
+          TError,
+          Awaited<ReturnType<typeof readDeviceUptime>>
+        >,
+        "initialData"
+      >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * Each joined Lectern's share online per day, over the whole months inside the period (DEV2).
+ *
+ * Admin only, as the DEV2 tile is: a station is one member's (owner, Q302).
+ * 400 for a period refused (`_chosen`).
+ * @summary Read Device Uptime
+ */
+export function useReadDeviceUptime<
+  TData = Awaited<ReturnType<typeof readDeviceUptime>>,
+  TError = Refusal | HTTPValidationError,
+>(
+  params?: ReadDeviceUptimeParams,
+  options?: {
+    query?: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof readDeviceUptime>>,
+        TError,
+        TData
+      >
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * Each joined Lectern's share online per day, over the whole months inside the period (DEV2).
+ *
+ * Admin only, as the DEV2 tile is: a station is one member's (owner, Q302).
+ * 400 for a period refused (`_chosen`).
+ * @summary Read Device Uptime
+ */
+export function useReadDeviceUptime<
+  TData = Awaited<ReturnType<typeof readDeviceUptime>>,
+  TError = Refusal | HTTPValidationError,
+>(
+  params?: ReadDeviceUptimeParams,
+  options?: {
+    query?: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof readDeviceUptime>>,
+        TError,
+        TData
+      >
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+} {
+  const queryOptions = getReadDeviceUptimeQueryOptions(params, options);
 
   const query = useQuery(queryOptions, queryClient) as UseQueryResult<
     TData,

@@ -1,14 +1,22 @@
-/** Data for the print queue panel (route (a)): the jobs and marking one printed. */
+/** Data for the print queue panel (route (a)): the jobs, marking one printed, and the slips PDF. */
 
 import { useQueryClient } from "@tanstack/react-query";
+import { useState } from "react";
 
 import {
   getListPrintJobsQueryKey,
+  getNoticesPdfUrl,
+  getSlipsPdfUrl,
   useListPrintJobs,
   useMarkPrintJobPrinted,
+  useMarkSlipsPrinted,
 } from "../../api/generated/endpoints/printing/printing";
-import type { PrintJobOut } from "../../api/generated/model";
-import { ApiError } from "../../api/mutator";
+import type {
+  NoticesPdfIn,
+  PrintJobOut,
+  SlipsPdfIn,
+} from "../../api/generated/model";
+import { ApiError, downloadFile } from "../../api/mutator";
 import { PICKUP_POLL_MS } from "../../app/hooks";
 
 export interface UsePrintQueueResult {
@@ -70,11 +78,131 @@ function markingOutcome(marking: {
   error: unknown;
 }): Pick<UsePrintQueueResult, "pendingId" | "goneId" | "actionError"> {
   const jobId = marking.variables?.jobId ?? null;
-  const gone =
-    marking.error instanceof ApiError && marking.error.status === 404;
+  const wasGone = gone(marking.error);
   return {
     pendingId: marking.isPending ? jobId : null,
-    goneId: gone ? jobId : null,
-    actionError: gone ? null : marking.error,
+    goneId: wasGone ? jobId : null,
+    actionError: wasGone ? null : marking.error,
   };
+}
+
+/**
+ * The most slip jobs one PDF prints: the server's `SLIP_JOBS_MAX`, the
+ * `maxItems` of `SlipsPdfIn.job_ids`. More would be refused whole with a 422.
+ */
+export const SLIP_JOBS_MAX = 200;
+
+/** The slip jobs of the queue printed by hand as one PDF, in the stack order. */
+export interface UseSlipPrintResult {
+  /** Fetches the PDF of `jobIds` and hands it to the browser as a download. */
+  printSlips: (jobIds: number[], untilCaption: string) => void;
+  isPrintingSlips: boolean;
+  /** The last PDF's failure: none printable (404) or none drawable (409). */
+  slipsError: unknown;
+  /** The jobs of the last PDF downloaded, until they are marked printed or gone. */
+  printedIds: number[];
+  /** Marks the slips that PDF drew printed, once the member says the paper came out. */
+  markSlipsPrinted: () => void;
+  isMarkingSlips: boolean;
+  /** The last mark's failure; none where its jobs were gone (404). */
+  markSlipsError: unknown;
+}
+
+/**
+ * The slips' PDF (`POST /api/print/slips/pdf`). **A download, never a tab**,
+ * for the reason `useLabelFile` gives. Printing marks nothing, since only the
+ * member knows the paper came out; once a PDF is downloaded its jobs are kept
+ * so one confirmation marks them all (`POST /api/print/slips/printed`), and
+ * the next press does not print them again. The mark is sent the PDF's own
+ * body, so the server redraws the same plan and marks only the jobs it drew
+ * whole. A 404 means every job was marked meanwhile, so the button goes too.
+ */
+export function useSlipPrint(): UseSlipPrintResult {
+  const queryClient = useQueryClient();
+  const [isPrintingSlips, setIsPrintingSlips] = useState(false);
+  const [slipsError, setSlipsError] = useState<unknown>(null);
+  const [printed, setPrinted] = useState<SlipsPdfIn | null>(null);
+  const marking = useMarkSlipsPrinted({
+    mutation: {
+      onSuccess: () => setPrinted(null),
+      onError: (error) => {
+        if (gone(error)) setPrinted(null);
+      },
+      onSettled: () =>
+        void queryClient.invalidateQueries({
+          queryKey: getListPrintJobsQueryKey(),
+        }),
+    },
+  });
+  return {
+    printSlips: (jobIds, untilCaption) => {
+      const body: SlipsPdfIn = {
+        job_ids: jobIds,
+        until_caption: untilCaption,
+      };
+      setIsPrintingSlips(true);
+      setSlipsError(null);
+      setPrinted(null);
+      marking.reset();
+      downloadFile(getSlipsPdfUrl(), "endpaper-slips.pdf", body)
+        .then(() => setPrinted(body))
+        .catch(setSlipsError)
+        .finally(() => setIsPrintingSlips(false));
+    },
+    isPrintingSlips,
+    slipsError,
+    printedIds: printed?.job_ids ?? [],
+    markSlipsPrinted: () => {
+      if (printed) marking.mutate({ data: printed });
+    },
+    isMarkingSlips: marking.isPending,
+    markSlipsError: gone(marking.error) ? null : marking.error,
+  };
+}
+
+/** Why the letters of one notice job did not come. */
+interface NoticeFailure {
+  jobId: number;
+  error: unknown;
+}
+
+/** One overdue notice job printed by hand as letters, one per patron. */
+export interface UseNoticePrintResult {
+  /** Fetches the letters of one notice job and hands them to the browser as a download. */
+  printNotices: (jobId: number) => void;
+  /** The notice job whose letters are on their way, so its button waits. */
+  printingId: number | null;
+  /** The job the last PDF failed for, and why: gone (404) or nothing overdue now (409). */
+  failedId: number | null;
+  noticesError: unknown;
+}
+
+/**
+ * The overdue notices' letters (`POST /api/print/notices/pdf`), one notice job
+ * at a time, so each row's Mark as printed covers exactly the paper its own
+ * button made. **A download, never a tab**, for the reason `useLabelFile`
+ * gives. Printing marks nothing: the row's Mark as printed does, once the
+ * admin has the letters in hand.
+ */
+export function useNoticePrint(): UseNoticePrintResult {
+  const [printingId, setPrintingId] = useState<number | null>(null);
+  const [failure, setFailure] = useState<NoticeFailure | null>(null);
+  return {
+    printNotices: (jobId) => {
+      const body: NoticesPdfIn = { job_ids: [jobId] };
+      setPrintingId(jobId);
+      setFailure(null);
+      downloadFile(getNoticesPdfUrl(), "endpaper-overdue-notices.pdf", body)
+        .catch((error: unknown) => setFailure({ jobId, error }))
+        .finally(() => setPrintingId(null));
+    },
+    printingId,
+    failedId: failure?.jobId ?? null,
+    noticesError: failure?.error ?? null,
+  };
+}
+
+/** The server's 404: none of the jobs is left for the caller to mark. */
+function gone(error: unknown): boolean {
+  return error instanceof ApiError && error.status === 404;
 }

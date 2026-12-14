@@ -21,4 +21,5 @@ export const PrintRole = {
   spine_label: "spine_label",
   item_label: "item_label",
   library_card: "library_card",
+  overdue_notice: "overdue_notice",
 } as const;

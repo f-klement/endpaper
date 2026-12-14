@@ -18,19 +18,39 @@ though `patron_access` writes them, so that the erasure needs nothing from the
 identity layer and the desk's close and the erasure delete the same rows.
 """
 
+import logging
 import secrets
+from collections import Counter
 from collections.abc import Callable, Collection, Iterable
-from datetime import date, datetime
+from datetime import UTC, date, datetime
 from typing import Any, Final, Literal, cast
 
-from sqlalchemy import CursorResult, and_, delete, func, literal, or_, select, update
+from sqlalchemy import (
+    CursorResult,
+    DateTime,
+    String,
+    Table,
+    and_,
+    bindparam,
+    delete,
+    func,
+    insert,
+    literal,
+    or_,
+    select,
+    update,
+)
 from sqlalchemy.orm import Session
 from sqlalchemy.sql.elements import ColumnElement
 
 import accession
 import fees
+import logs
 import tallies
+from database import SessionLocal
+from enums import PatronMessageKind
 from models import (
+    DeskHoldCode,
     Fee,
     Hold,
     Loan,
@@ -38,10 +58,13 @@ from models import (
     Patron,
     PatronAccount,
     PatronCode,
+    PatronListEntry,
+    PatronMessage,
     PatronNote,
     PatronSession,
     Pickup,
     Receipt,
+    RecordReport,
     Refund,
     RefusedRequest,
     User,
@@ -64,6 +87,8 @@ CARD_DRAWS_MAX: Final = 32
 #: or a search for `50%` matches every card containing `50` (`shelf.py`,
 #: `_searching`, states the same rule at its own site).
 _LIKE_ESCAPE: Final = "\\"
+
+logger = logging.getLogger(__name__)
 
 
 def search(db: Session, term: str, limit: int) -> list[Patron]:
@@ -250,8 +275,9 @@ def erase(db: Session, patron_ids: Collection[int], now: datetime) -> int:
     over money (owner, Q69).
 
     The patron's account and codes go with the row (`forget_accounts`), and
-    every loan request, pickup, hold, refused typed card request and staff
-    note naming them.
+    every loan request, pickup, hold, refused typed card request, staff
+    note, desk hold code, logged notice, private list entry and report of a
+    problem with a record naming them.
 
     Flushes and does not commit, so the caller decides the transaction and the
     statements land together or not at all.
@@ -283,7 +309,7 @@ def erase(db: Session, patron_ids: Collection[int], now: datetime) -> int:
     db.execute(
         update(Receipt)
         .where(Receipt.patron_id.in_(ids))
-        .values(patron_id=None, anonymised_at=now)
+        .values(patron_id=None, anonymised_at=now, payer_name=None)
         .execution_options(synchronize_session=False)
     )
     db.execute(
@@ -322,11 +348,72 @@ def erase(db: Session, patron_ids: Collection[int], now: datetime) -> int:
     db.execute(
         delete(PatronNote).where(PatronNote.patron_id.in_(ids)).execution_options(synchronize_session=False)
     )
+    # A desk hold code holding them would hold nobody, and its row names them.
+    db.execute(
+        delete(DeskHoldCode)
+        .where(DeskHoldCode.patron_id.in_(ids))
+        .execution_options(synchronize_session=False)
+    )
+    # The notices mailed to them say which loans ran late, so they go too.
+    db.execute(
+        delete(PatronMessage)
+        .where(PatronMessage.patron_id.in_(ids))
+        .execution_options(synchronize_session=False)
+    )
+    # Their private list is a reading interest with their name on it.
+    db.execute(
+        delete(PatronListEntry)
+        .where(PatronListEntry.patron_id.in_(ids))
+        .execution_options(synchronize_session=False)
+    )
+    # A report of a problem with a record names them (Q358). Written out though
+    # the key cascades, so erasure stays one readable list of what goes.
+    db.execute(
+        delete(RecordReport)
+        .where(RecordReport.patron_id.in_(ids))
+        .execution_options(synchronize_session=False)
+    )
     # The years they borrowed in (Q215 B): the one statistic keyed by them.
     tallies.forget_borrowers(db, ids)
     db.execute(delete(Patron).where(Patron.id.in_(ids)).execution_options(synchronize_session=False))
     db.expire_all()
     return anonymised.rowcount
+
+
+def repoint_lists(db: Session, from_instance_ids: Collection[int], to_instance_id: int) -> None:
+    """Move every private list entry on these titles to `to_instance_id`, one per patron.
+
+    **The merge's carry** (`folding._repoint_listed`): two rows were one
+    edition, so a patron who kept either keeps the survivor. Where one patron
+    then keeps it twice, the earliest kept stays and the rest go, deleted
+    before the move so `uq_patron_list_entries_patron_instance` never sees
+    both. Ids in, nothing out.
+    """
+    if not from_instance_ids:
+        return
+    rows = db.execute(
+        select(PatronListEntry.id, PatronListEntry.patron_id)
+        .where(PatronListEntry.instance_id.in_([to_instance_id, *from_instance_ids]))
+        .order_by(PatronListEntry.added_at, PatronListEntry.id)
+    )
+    seen: set[int] = set()
+    later: list[int] = []
+    for entry_id, patron_id in rows:
+        if patron_id in seen:
+            later.append(entry_id)
+        seen.add(patron_id)
+    if later:
+        db.execute(
+            delete(PatronListEntry)
+            .where(PatronListEntry.id.in_(later))
+            .execution_options(synchronize_session=False)
+        )
+    db.execute(
+        update(PatronListEntry)
+        .where(PatronListEntry.instance_id.in_(frozenset(from_instance_ids)))
+        .values(instance_id=to_instance_id)
+        .execution_options(synchronize_session=False)
+    )
 
 
 def _random_serial() -> int:
@@ -399,8 +486,23 @@ def count_renewal(db: Session, patron: Patron, before: date | None, now: datetim
     A first expiry set where there was none renews nothing, and neither does
     one brought forward or cleared. Does not commit.
     """
-    if before is not None and patron.expires_on is not None and patron.expires_on > before:
-        tallies.count(db, tallies.Measure.RENEWED_CARD, now, tallies.of_category(patron.category_id))
+    count_renewals(db, [(patron, before)], now)
+
+
+def count_renewals(db: Session, edits: Iterable[tuple[Patron, date | None]], now: datetime) -> None:
+    """`count_renewal` over many edits, each a patron and its old expiry, counted once per category.
+
+    One count per category, not per patron: each count writes a day and a
+    month row, so a batch of 500 would otherwise be a thousand upserts in one
+    transaction. Does not commit.
+    """
+    renewed = Counter(
+        patron.category_id
+        for patron, before in edits
+        if before is not None and patron.expires_on is not None and patron.expires_on > before
+    )
+    for category_id, by in renewed.items():
+        tallies.count(db, tallies.Measure.RENEWED_CARD, now, tallies.of_category(category_id), by=by)
 
 
 def change_card(db: Session, patron: Patron, number: str, now: datetime) -> None:
@@ -457,3 +559,53 @@ def forget_accounts(db: Session, patron_ids: Collection[int]) -> int:
         )
         deleted += result.rowcount
     return deleted
+
+
+# ── The message log (ticket 891, owner Q353) ──────────────────────────────────
+
+
+def log_messages(db: Session, patron_ids: Collection[int], kind: PatronMessageKind, now: datetime) -> None:
+    """Log one `kind` mail sent to each of `patron_ids`, at `now`, naive UTC. Does not commit.
+
+    **Only for a send the mail server accepted**, or a printed notice an admin
+    marked printed: the caller logs after it, never before. **Selected from
+    `patrons`, never added as an object**: a patron erased while the mail went
+    out then logs nothing, where a row naming
+    them would fail the foreign key at the commit and lose whatever else that
+    transaction carries. `models.PatronMessage` says why the kind and the
+    moment are all it keeps.
+    """
+    if patron_ids:
+        rows = [{"patron_id": patron_id, "kind": kind.value, "sent_at": now} for patron_id in patron_ids]
+        db.execute(_LOG_MESSAGE, rows)
+
+
+#: `log_messages`' statement, built once: a row for the patron only where the
+#: patron still exists, its values bound at the call. On the table, not the
+#: model: handed an ORM insert, `Session.execute` reads the values as a bulk
+#: insert's rows rather than as the select's binds.
+_LOG_MESSAGE: Final = insert(cast(Table, PatronMessage.__table__)).from_select(
+    ["patron_id", "kind", "sent_at"],
+    select(Patron.id, bindparam("kind", type_=String), bindparam("sent_at", type_=DateTime)).where(
+        Patron.id == bindparam("patron_id")
+    ),
+)
+
+
+def log_sent(patron_id: int, kind: PatronMessageKind) -> None:
+    """Log one `kind` mail just sent to the patron, in its own session, after the response. Never raises.
+
+    For the mails a background task sends (`routers.auth.post_mail`), whose
+    request's session has closed. **A failure is logged by type and goes no
+    further**: the mail has gone, and nobody is left to answer.
+    """
+    try:
+        with SessionLocal() as db:
+            log_messages(db, [patron_id], kind, datetime.now(UTC).replace(tzinfo=None))
+            db.commit()
+    except Exception as error:  # noqa: BLE001  after the response, so it reaches nobody
+        logger.error(
+            "Could not log a mail sent to a patron: %s",
+            type(error).__name__,
+            extra=logs.event("patron_message.unlogged", patron_id=patron_id, error=type(error).__name__),
+        )

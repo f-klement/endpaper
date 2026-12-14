@@ -1155,6 +1155,8 @@ export const de: Messages = {
   "libraryStats.weeding.condition": "Zustand",
   "libraryStats.partialStocktake":
     "Kann zu niedrig sein: Eine Inventur wurde abgeschlossen, bevor dies gezählt wurde.",
+  "libraryStats.partialOpeningHours":
+    "Kann zu niedrig sein: Druckerausfälle werden nur gezählt, solange Öffnungszeiten und Zeitzone der Bibliothek eingestellt sind.",
   "libraryStats.tabsLabel": "Statistik",
   "libraryStats.tab.overview": "Übersicht",
   "libraryStats.tab.collection": "Bestand",
@@ -1237,6 +1239,25 @@ export const de: Messages = {
   "libraryStats.part.lcpExpired": "Abgelaufen",
   "libraryStats.part.lcpRevokedByEndpaper": "Von Endpaper widerrufen",
   "libraryStats.part.lcpUnknown": "Am Server nicht mehr vorhanden",
+  "libraryStats.metric.deviceUptime": "Geräte online",
+  "libraryStats.metric.lecternUse": "Anmeldungen an einem Lesepult",
+  "libraryStats.metric.printVolume": "Gesendete Druckaufträge",
+  "libraryStats.metric.printerOffline":
+    "Drucker offline während der Öffnungszeiten",
+  "libraryStats.metric.visitorDevices": "Verbundene Lesepulte",
+  "libraryStats.part.lecternSearches": "Suchen",
+  "libraryStats.part.lecternRequests": "Bestellungen",
+  "libraryStats.part.printedByHand": "Von Hand gesendet",
+  "libraryStats.part.printLapsed":
+    "Von einem Drucker übernommen, nicht rechtzeitig gedruckt",
+  "libraryStats.part.printWait": "Mittlere Wartezeit in der Warteschlange",
+  "libraryStats.part.passesEnded": "Abgelaufene Zugänge",
+  "libraryStats.uptime.title": "Lesepulte online nach Tag",
+  "libraryStats.uptime.caption":
+    "Anteil des Tages, den jedes verbundene Lesepult online war, ab {first}. Je dunkler die Zelle, desto länger war es online.",
+  "libraryStats.uptime.none":
+    "In den vollen Monaten des Zeitraums war kein Lesepult verbunden.",
+  "libraryStats.uptime.device": "Lesepult",
   "libraryStats.busy.title": "Betrieb an der Theke",
   "libraryStats.busy.caption":
     "Ausleihen, Rückgaben und Verlängerungen nach Wochentag und Stunde. Die üblichen Öffnungszeiten sind umrandet.",
@@ -1943,6 +1964,7 @@ export const de: Messages = {
   "visit.copiesIn": "{in} von {copies} da",
   "visit.noCopies": "Kein Exemplar im Regal",
   "visit.places": "Standort: {places}",
+  "visit.callNumbers": "Signatur: {numbers}",
   "visit.closedTitle": "Hier ist kein Katalog",
   "visit.closedHint":
     "Der Katalog im Haus antwortet nur, solange der Bibliotheksmodus an ist.",
@@ -2031,6 +2053,7 @@ export const de: Messages = {
   "settings.overdueSenderPickupReady": "E-Mail: liegt zur Abholung bereit",
   "settings.overdueSenderPickupLapsing": "E-Mail: geht bald zurück ins Regal",
   "settings.overdueSenderDueSoon": "E-Mail: bald fällig",
+  "settings.overdueSenderExpiry": "E-Mail: Anmeldung läuft ab",
   "settings.overdueNotSentNoAddress":
     "Es wurde nichts gesendet: Für eine überfällige Ausleihe hat die Benutzerin oder der Benutzer keine brauchbare E-Mail-Adresse. Trag eine ein oder schalte die E-Mail an Benutzer:innen aus.",
   "settings.overdueRowNoAddress":
@@ -2058,11 +2081,21 @@ export const de: Messages = {
     "Tage vor dem Fälligkeitsdatum, an denen erinnert wird",
   "settings.dueSoonDaysHint":
     "Eine schon überfällige Ausleihe bleibt der Mahn-E-Mail überlassen. Eine Ausleihe mit kürzerer Leihfrist wird binnen einer Stunde nach der Ausgabe gemeldet.",
+  "settings.expiryMailEnable":
+    "Benutzer:innen per E-Mail erinnern, bevor die Anmeldung abläuft",
+  "settings.expiryMailHint":
+    "Eine Nachricht an jede Person, an die Adresse aus dem eigenen Eintrag, 30 Tage vor dem Ende der Anmeldung. Wer keine Adresse im Eintrag hat, wird übergangen. Jedes Ende wird einmal genannt; nach einer Verlängerung das neue Ende, sobald es naht. Gesendet wird über den Mailserver oben. Der Bibliotheksmodus schaltet dies nicht ein.",
   "settings.daysSave": "Tage speichern",
   "settings.holds.title": "Vormerkungen",
   "settings.holds.pauseMaxDays": "Längste Pause einer Vormerkung, in Tagen",
   "settings.holds.pauseMaxDaysHint":
     "Eine Vormerkung lässt sich höchstens so viele Tage im Voraus pausieren, von der Person selbst oder für sie an der Ausleihe. Eine pausierte Vormerkung behält den Platz in der Warteschlange, eine lange Pause hält also alle dahinter auf.",
+  "settings.reshelving.title": "Rückgaben",
+  "settings.reshelving.hours":
+    "Stunden, die ein zurückgegebenes Exemplar auf dem Weg ins Regal ist",
+  "settings.reshelving.hoursHint":
+    "So viele Stunden nach einer Rückgabe zeigt die Ausleihe, dass das Exemplar noch auf dem Weg ins Regal ist, statt es als im Regal zu zeigen. Ausleihen und für eine Vormerkung zurücklegen lässt es sich trotzdem. Bei 0 steht ein zurückgegebenes Exemplar sofort im Regal.",
+  "settings.reshelving.save": "Stunden speichern",
   "settings.patronMailPrivacyNote":
     "Diese geht an die Person, die das Buch hat, und nennt deshalb auch ein privates Buch, das sie ausgeliehen hat, aber nie die Ausleihe eines anderen Menschen. Fehlt einer Benutzerin oder einem Benutzer die E-Mail-Adresse, wird das hier gemeldet statt übergangen.",
 
@@ -2266,6 +2299,10 @@ export const de: Messages = {
   "collections.creating": "Wird angelegt...",
   "collections.rename": "Umbenennen",
   "collections.renamePrompt": "Wie soll diese Sammlung heißen?",
+  "collections.prefix": "Signaturpräfix",
+  "collections.prefixPrompt":
+    "Mit welchem Präfix soll jede Signatur in dieser Sammlung beginnen? Leer lassen für keines.",
+  "collections.prefixShown": "Signaturen beginnen mit {prefix}",
   "collections.delete": "Löschen",
   "collections.deleteConfirm":
     '"{name}" löschen? Die {count} Bücher darin bleiben in der Bibliothek, dann ohne Sammlung.',
@@ -2286,6 +2323,25 @@ export const de: Messages = {
     '"{name}" für alle Mitglieder sichtbar machen? Jedes Exemplar darin, das nicht privat ist, wird dann für alle sichtbar.',
   "collections.couldNotLoad": "Die Sammlungen konnten nicht geladen werden.",
   "collections.saving": "Wird einsortiert...",
+  "collections.movesTo":
+    "Exemplare wandern {count} Tage nach dem Hinzufügen nach {name}",
+  "collections.movesToHidden": "eine andere Sammlung",
+  "collections.setMoves": "Exemplare von selbst weiterstellen",
+  "collections.stopMoves": "Nicht mehr weiterstellen",
+  "collections.movesAfterDays": "Tage nach dem Hinzufügen",
+  "collections.movesToCollection": "Weiter nach",
+  "collections.refusedMovesToItself":
+    "Eine Sammlung kann Exemplare nicht zu sich selbst weiterstellen.",
+  "collections.refusedMovesToRestricted":
+    "Exemplare können nicht von selbst in eine Sammlung wandern, die nur Admins sehen.",
+  "collections.refusedMovesInALoop":
+    "Die Exemplare jener Sammlung wandern hierher zurück, also gingen dieselben Exemplare ewig im Kreis.",
+  "collections.refusedMovedTo":
+    "Die Exemplare einer anderen Sammlung wandern in diese. Zuerst jene Regel beenden.",
+  "collections.refusedMovesFromRestricted":
+    "Exemplare können nicht von selbst aus einer Sammlung wandern, die nur Admins sehen.",
+  "collections.refusedMovesOn":
+    "Die Exemplare dieser Sammlung wandern von selbst weiter. Zuerst diese Regel beenden.",
 
   // ── Benutzer:innen ──────────────────────────────────────────────────────
   // Die Wörter einer Bibliothek: Benutzer:in, Anmeldung, Neuanmeldung,
@@ -2347,6 +2403,19 @@ export const de: Messages = {
   "patrons.expiredOn": "Anmeldung abgelaufen am {date}",
   "patrons.validUntil": "Angemeldet bis {date}",
   "patrons.noExpiry": "Ohne Ablaufdatum",
+  "patrons.batch.open": "Kategorie oder Ablaufdatum ändern",
+  "patrons.batch.title": "Ausgewählte Benutzer:innen ändern ({count})",
+  "patrons.batch.explain":
+    "Jede Änderung gilt für alle ausgewählten Benutzer:innen. Ein unverändert gelassenes Feld ändert nichts.",
+  "patrons.batch.keep": "Unverändert lassen",
+  "patrons.batch.setExpiry": "Neues Datum setzen",
+  "patrons.batch.newExpiry": "Neues Ablaufdatum",
+  "patrons.batch.apply": "Anwenden",
+  "patrons.batch.applying": "Wird angewendet...",
+  "patrons.batch.couldNotApply":
+    "Die Benutzer:innen konnten nicht geändert werden.",
+  "patrons.batch.done":
+    "Geändert: {updated}. Schon so: {unchanged}. Nicht mehr angemeldet: {skipped}.",
   "patrons.desk.explain":
     "Benutzer:innen am Schalter finden: über den Namen, die ganze Ausweisnummer oder deren letzte vier Zeichen.",
   "patrons.desk.searchPlaceholder": "Name oder Ausweisnummer",
@@ -2362,8 +2431,8 @@ export const de: Messages = {
   // ── Bibliotheksausweise ─────────────────────────────────────────────────
   "cards.title": "Bibliotheksausweise drucken",
   "cards.print": "Ausweis drucken",
-  "cards.select": "{name} zum Ausweisdruck auswählen",
-  "cards.selected": "Für Ausweise ausgewählt: {count}",
+  "cards.select": "{name} auswählen",
+  "cards.selected": "Ausgewählt: {count}",
   "cards.printSelected": "Die Ausweise drucken",
   "cards.clearSelection": "Auswahl aufheben",
   "cards.planning": "Ausweise werden angeordnet...",
@@ -2514,6 +2583,22 @@ export const de: Messages = {
   "patronReceipt.method": "Bezahlt mit: {method}",
   "patronReceipt.voided": "Storniert am {date}",
   "patronReceipt.print": "Drucken",
+  "payForAnother.open": "Für diese Person bezahlen",
+  "payForAnother.title": "Für diese Person bezahlen",
+  "payForAnother.explain":
+    "Für die zahlende Person sichtbar: nur die Summe, ohne Titel, Daten oder Ausweis.",
+  "payForAnother.lateItems": "Verspätete Medien: {count}",
+  "payForAnother.named": "Die zahlende Person möchte genannt werden",
+  "payForAnother.payerName": "Name der zahlenden Person",
+  "payForAnother.nameNeeded":
+    "Ein Name fehlt. Bitte eintragen oder das Häkchen entfernen.",
+  "payForAnother.back": "Zurück zur Akte",
+  "payForAnother.paidFor": "Bezahlt für {payee}",
+  "payForAnother.from": "Von {payer}",
+  "paidByOthers.title": "Von anderen an der Theke bezahlt",
+  "paidByOthers.line":
+    "{date}: {amount} von einer anderen Person an der Theke bezahlt",
+  "paidByOthers.lineNamed": "{date}: {amount} von {payer} an der Theke bezahlt",
   "patronSlip.dialogTitle": "Einladungszettel",
   "patronSlip.showsOnce":
     "Dieser Code wird nur einmal gezeigt. Den Zettel deshalb jetzt drucken: Wird dieses Fenster geschlossen, ist er weg, und ein neuer Zettel macht diesen Code ungültig.",
@@ -2722,6 +2807,16 @@ export const de: Messages = {
   "patron.waiting.leaving": "Wird verlassen...",
   "patron.waiting.couldNotLeave":
     "Die Warteschlange konnte nicht verlassen werden. Bitte erneut versuchen.",
+  "patron.list.title": "Eigene Liste",
+  "patron.list.none":
+    "Noch keine Titel auf der Liste. Ein Titel kommt über seinen Eintrag im Katalog dazu.",
+  "patron.list.couldNotLoad": "Die Liste konnte nicht geladen werden.",
+  "patron.list.kept": "Auf der Liste seit {date}",
+  "patron.list.remove": "Entfernen",
+  "patron.list.removeTitle": "{title} von der Liste entfernen",
+  "patron.list.removing": "Wird entfernt...",
+  "patron.list.couldNotRemove":
+    "Der Titel konnte nicht entfernt werden. Bitte erneut versuchen.",
 
   "patronReset.title": "Neues Passwort setzen",
   "patronReset.requestExplain":
@@ -2778,6 +2873,15 @@ export const de: Messages = {
   "patronRecord.due": "Fällig am {date}",
   "patronRecord.overdue": "Überfällig",
   "patronRecord.refusedRequests": "Am Lesepult bestellt, nicht angenommen",
+  "patronRecord.messages": "An die Person versandte E-Mails",
+  "patronRecord.messageLine": "{date} {time}: {what}",
+  "patronRecord.messageKind.contactChanged": "Kontaktdaten geändert",
+  "patronRecord.messageKind.emailChanged": "E-Mail-Adresse geändert",
+  "patronRecord.messageKind.emailCode": "Code für eine neue E-Mail-Adresse",
+  "patronRecord.messageKind.typedRequest": "Am Lesepult eingegebene Bestellung",
+  "patronRecord.messageKind.overdueLetter": "Mahnschreiben per Post",
+  "patronRecord.messagesMore":
+    "Nur die letzten {count} E-Mails sind aufgeführt. Weitere sind gespeichert.",
   "patronRecord.history": "Beendete Ausleihen",
   "patronRecord.noHistory": "Es sind keine beendeten Ausleihen gespeichert.",
   "patronRecord.returned": "Ausgeliehen {out}, zurück {back}",
@@ -2790,8 +2894,21 @@ export const de: Messages = {
   "patronRecord.export": "Für eine Auskunftsanfrage exportieren",
   "patronRecord.exporting": "Wird exportiert...",
   "patronRecord.exportExplain":
-    "Kontakt, Konto, Anmeldungen, Ausleihen, Gebühren, Zahlungen, Anfragen und Mitarbeiternotizen als eine JSON-Datei, die auch nennt, was sie auslässt und warum.",
+    "Kontakt, Konto, Anmeldungen, Ausleihen, Gebühren, Zahlungen, Anfragen, versandte E-Mails und Mitarbeiternotizen als eine JSON-Datei, die auch nennt, was sie auslässt und warum.",
   "patronRecord.couldNotExport": "Die Akte konnte nicht exportiert werden.",
+  "patronRecord.renew": "Um ein Jahr verlängern",
+  "patronRecord.renewing": "Wird verlängert...",
+  "patronRecord.couldNotRenew": "Die Anmeldung konnte nicht verlängert werden.",
+  "patronRecord.renewRefused.noExpiry":
+    "Diese Anmeldung hat kein Ende, das sich verlängern ließe.",
+  "patronRecord.renewRefused.cardFeeCharges":
+    "Diese Person verlängert durch die Jahresgebühr für den Ausweis.",
+  "patronRecord.renewRefused.cardFeeOpen":
+    "Die Ausweisgebühr dieser Person ist berechnet und noch offen. Wird sie bezahlt, verlängert sich die Anmeldung.",
+  "patronRecord.renewRefused.notDue":
+    "Eine Anmeldung wird ab 30 Tagen vor dem Ende verlängert.",
+  "patronRecord.renewRefused.moved":
+    "Das Ende der Anmeldung hat sich inzwischen geändert. Die Akte zeigt jetzt das neue.",
   "recordDesk.title": "Ausleihtheke",
   "recordDesk.scan": "Exemplar oder Ausweis scannen",
   "recordDesk.returned": "Zurückgegeben.",
@@ -2811,6 +2928,13 @@ export const de: Messages = {
     "Für diese Rückgabe wurden {amount} berechnet. Insgesamt offen: {owed}.",
   "recordDesk.fee.collected": "Jetzt kassiert",
   "recordDesk.fee.leaveOpen": "Offen lassen",
+  "recordDesk.phone.open": "Mit dem Handy scannen",
+  "recordDesk.phone.title": "Mit dem Handy scannen",
+  "recordDesk.phone.qr": "Haltecode für diese Person",
+  "recordDesk.phone.worksOnce":
+    "Diesen Code an der Ausleihtheke mit einem Handy oder einer Station scannen. Er gilt einmal, bis {time}.",
+  "recordDesk.phone.failed":
+    "Der Code konnte nicht erstellt werden. Bitte erneut versuchen.",
   "patronNotes.title": "Mitarbeiternotizen",
   "patronNotes.mayAsk": "Die Person kann verlangen, dies zu lesen.",
   "patronNotes.add": "Notiz hinzufügen",
@@ -3127,6 +3251,8 @@ export const de: Messages = {
   "copy.acquisition.other": "Sonstiges",
   "copy.save": "Angaben zum Exemplar speichern",
   "copy.purchaseSourcePlaceholder": "Der Buchladen um die Ecke",
+  "copy.callNumber": "Eigene Signatur dieses Exemplars",
+  "copy.callNumberPlaceholder": "Leer lassen für die Signatur des Titels",
   "copy.existingNumber": "Bisherige Nummer",
   "copy.existingNumberHint":
     "Die Nummer, die schon in diesem Exemplar steht oder gestempelt ist. Ein Scan findet das Exemplar auch darüber.",
@@ -3174,6 +3300,9 @@ export const de: Messages = {
   "labels.assignFailed": "Die Zugangsnummern konnten nicht vergeben werden.",
   "labels.download": "PDF herunterladen",
   "labels.printFailed": "Das PDF konnte nicht erstellt werden.",
+  "labels.sendToPrinter": "An den Etikettendrucker senden",
+  "labels.sentToPrinter": "Für den Drucker eingereiht: {count}.",
+  "labels.sendFailed": "Der Auftrag konnte nicht eingereiht werden.",
   "labels.planFailed": "Der Bogen konnte nicht angeordnet werden.",
   "labels.sheetsFailed": "Die Etikettenbögen konnten nicht geladen werden.",
   "labels.tooMany":
@@ -3248,6 +3377,18 @@ export const de: Messages = {
   "libraryProfile.exceptionDate": "Datum",
   "libraryProfile.addException": "Datum hinzufügen",
   "libraryProfile.removeException": "Dieses Datum entfernen",
+  "libraryProfile.closuresTitle": "Schließzeiten und jährliche Schließtage",
+  "libraryProfile.closuresExplain":
+    "Die Bibliothek ist vom ersten bis zum letzten Tag geschlossen; für einen einzelnen Tag bleibt der letzte leer. Eine jährliche Schließzeit gilt vom ersten Jahr an jedes Jahr an denselben Daten. Ein oben eingetragenes Datum öffnet oder verkürzt einen Tag darin.",
+  "libraryProfile.closureFirst": "Von",
+  "libraryProfile.closureLast": "Bis",
+  "libraryProfile.closureYearly": "Jedes Jahr",
+  "libraryProfile.addClosure": "Schließzeit hinzufügen",
+  "libraryProfile.removeClosure": "Diese Schließzeit entfernen",
+  "libraryProfile.faultClosureEndsFirst":
+    "Diese Schließzeit endet, bevor sie beginnt.",
+  "libraryProfile.faultClosureTooLong":
+    "Eine Schließzeit umfasst höchstens 366 Tage.",
   "libraryProfile.preview": "So zeigt es ein Lesepult: {line}",
   "libraryProfile.faultClosesFirst":
     "Ein Zeitraum hier schließt, bevor er öffnet.",
@@ -3879,6 +4020,7 @@ export const de: Messages = {
   "public.fact.format": "Ausgabeform",
   "public.fact.series": "Reihe",
   "public.fact.location": "Standort",
+  "public.fact.callNumber": "Signatur",
   "public.availability.on_shelf": "Im Regal",
   "public.availability.on_loan": "Ausgeliehen",
   "public.availability.not_for_loan": "Nicht ausleihbar",
@@ -3910,6 +4052,20 @@ export const de: Messages = {
     "Zurzeit lässt sich kein Exemplar dieses Titels zurücklegen.",
   "public.request.refused.other":
     "Die Anfrage ist nicht durchgegangen. Bitte erneut versuchen.",
+  "public.list.add": "Auf die eigene Liste",
+  "public.list.added": "Auf der eigenen Liste.",
+  "public.list.remove": "Von der eigenen Liste entfernen",
+  "public.list.removed": "Von der eigenen Liste entfernt.",
+  "public.list.refused.list_full":
+    "Die Liste ist voll. Für einen neuen Titel bitte zuerst einen entfernen.",
+  "public.list.refused.other":
+    "Die Liste hat sich nicht geändert. Bitte erneut versuchen.",
+  "public.report.open": "Einen Fehler in dieser Aufnahme melden",
+  "public.report.label": "Was stimmt an dieser Aufnahme nicht?",
+  "public.report.send": "Senden",
+  "public.report.thanks": "Danke, die Bibliothek ist informiert.",
+  "public.report.failed":
+    "Die Meldung ist nicht durchgegangen. Bitte erneut versuchen.",
   "origin.label": "Herkunft der Aufnahme",
   "origin.unknown": "Unbekannt",
   "origin.manual": "Von Hand erfasst",
@@ -4298,6 +4454,7 @@ export const de: Messages = {
     "Dieser Code passt auf mehrere Exemplare. Bitte das vorliegende auswählen.",
   "desk.pick": "Dieses",
   "desk.in": "Im Regal",
+  "desk.reshelving": "Auf dem Weg ins Regal",
   "desk.out": "Ausgeliehen",
   "desk.overdue": "Überfällig",
   "desk.failed": "Das hat nicht geklappt. Bitte erneut versuchen.",
@@ -4368,6 +4525,12 @@ export const de: Messages = {
     "Ein Betrag über null, mit nicht mehr Nachkommastellen als die Währung hat.",
   "desk.fees.pay": "Zahlung annehmen",
   "desk.fees.cancel": "Abbrechen",
+  "desk.hold.holding": "Die Person aus dem Datensatz bleibt hier bis {time}.",
+  "desk.hold.letGo": "Loslassen",
+  "desk.hold.ended":
+    "Das Halten ist beendet. Bitte im Datensatz der Person einen neuen Code zeigen.",
+  "desk.hold.refused":
+    "Dieser Code wurde schon benutzt, ist abgelaufen oder existiert nicht. Bitte im Datensatz der Person einen neuen zeigen.",
   "desk.pickups": "Abholungen",
   "desk.pickupsWaiting": "Abholungen: {count} warten",
   "pickups.title": "Abholungen",
@@ -4416,6 +4579,7 @@ export const de: Messages = {
   "print.role.spineLabel": "Rückenetiketten",
   "print.role.itemLabel": "Exemplaretiketten",
   "print.role.libraryCard": "Bibliotheksausweise",
+  "print.role.overdueNotice": "Mahnschreiben",
   "print.queue.title": "Druckwarteschlange",
   "print.queue.loadFailed":
     "Die Druckwarteschlange konnte nicht geladen werden.",
@@ -4428,7 +4592,46 @@ export const de: Messages = {
   "print.queue.queuedAt": "Eingereiht {date}, {time}",
   "print.queue.due": "Wartet auf einen Drucker",
   "print.queue.claimed": "Ein Drucker hat ihn übernommen",
+  "print.queue.waiting":
+    "Wird zurückgehalten, um mit anderen auf einem Bogen zu drucken",
+  "print.queue.strandedOne":
+    "Ein Eintrag wartet, kein Drucker online für {role}",
+  "print.queue.stranded":
+    "{count} Einträge warten, kein Drucker online für {role}",
   "print.queue.markPrinted": "Als gedruckt markieren",
+  "print.slip.print": "Abholzettel drucken",
+  "print.slip.until": "Bereit bis",
+  "print.slip.faceDown":
+    "Ein Drucker, der die Blätter mit der Schrift nach unten ablegt, legt das erste zuunterst: Bitte den Stapel vor dem Schneiden umdrehen.",
+  "print.slip.printFailed":
+    "Die Abholzettel konnten nicht erstellt werden. Bitte erneut versuchen.",
+  "print.slip.markPrinted": "Diese Abholzettel als gedruckt markieren",
+  "print.slip.markFailed":
+    "Die Abholzettel konnten nicht als gedruckt markiert werden. Bitte erneut versuchen.",
+  "print.notice.print": "Briefe drucken",
+  "print.notice.printFailed":
+    "Die Briefe konnten nicht erstellt werden. Bitte erneut versuchen.",
+  "print.slip.oldestOnly":
+    "Gedruckt werden die ältesten {max} von {total} Zettelaufträgen. Diese als gedruckt markieren, dann für den Rest erneut drucken.",
+  "print.slip.format": "Zettelformat",
+  "print.slip.layout": "Zettelaufbau",
+  "print.slip.automatic": "Für jede abgelegte Abholung einen Zettel einreihen",
+  "print.slip.format.a4One": "A4, ein Zettel je Seite",
+  "print.slip.format.a4TwoAcross": "A4 einmal quer geschnitten, zwei A5-Zettel",
+  "print.slip.format.a4TwoStrips": "A4 einmal längs geschnitten, zwei Streifen",
+  "print.slip.format.a4FourStrips": "A4 in vier lange Streifen geschnitten",
+  "print.slip.format.a4Four":
+    "A4 je einmal längs und quer geschnitten, vier A6-Zettel",
+  "print.slip.format.a4Eight": "A4 in acht kurze Streifen geschnitten",
+  "print.slip.format.a5TwoStrips": "A5 einmal längs geschnitten, zwei Streifen",
+  "print.slip.format.a5Four":
+    "A5 je einmal längs und quer geschnitten, vier Streifen",
+  "print.slip.format.roll80": "80-mm-Rolle, ein Zettel nach dem anderen",
+  "print.slip.format.roll58": "58-mm-Rolle, ein Zettel nach dem anderen",
+  "print.slip.layout.tail": "Fuß: die Person unten",
+  "print.slip.layout.flag": "Fahne: der Nachname längs am Fuß",
+  "print.slip.layout.bothEnds": "Beide Enden: die Person auch oben",
+  "print.slip.layout.card": "Karte: das Exemplar links, die Person rechts",
   "print.roles.title": "Druckaufgaben",
   "print.roles.hint":
     "Jede Aufgabe druckt auf ein Papierformat oder einen Etikettenbogen und lässt sich einem Drucker oder mehreren geben; der Drucker, der einen Auftrag zuerst übernimmt, druckt ihn.",
@@ -4441,6 +4644,19 @@ export const de: Messages = {
   "print.roles.waitingNoneOnline": "Wartend: {count}, kein Drucker online.",
   "print.roles.layout": "{role} drucken auf",
   "print.roles.layoutNone": "Noch nicht gewählt",
+  "print.automatic.title": "Drucken ohne Nachfrage",
+  "print.automatic.labels":
+    "Etiketten einreihen, wenn ein Exemplar eine Nummer erhält",
+  "print.automatic.labelsHint":
+    "Ein Rückenetikett und ein Exemplaretikett kommen in die Warteschlange, wenn ein Exemplar seine Zugangsnummer erhält.",
+  "print.automatic.card":
+    "Einen Ausweis einreihen, wenn eine Ausweisnummer vergeben wird",
+  "print.automatic.cardHint":
+    "Ein Ausweis kommt in die Warteschlange, wenn eine Person eine neue Ausweisnummer erhält, bei der Anmeldung oder als Ersatz.",
+  "print.automatic.notices":
+    "Ein Mahnschreiben einreihen, wenn eine Person keine E-Mail-Adresse hat",
+  "print.automatic.noticesHint":
+    "Wen die Mahnung nicht per E-Mail erreicht, erhält stattdessen einen Brief für ein Fensterkuvert in der Warteschlange, den ein Admin druckt. Nur solange die E-Mail an Benutzer:innen eingeschaltet ist, und nur mit einer Postanschrift im Eintrag.",
   "print.roles.layOutFirst":
     "Bitte erst wählen, worauf diese Aufgabe druckt, dann einen Drucker.",
   "print.roles.holder": "{printer} an {station}",
@@ -4451,11 +4667,22 @@ export const de: Messages = {
   "print.roles.holderPick": "Ein Drucker für {role}",
   "print.roles.give": "Aufgabe geben",
   "print.roles.refused.wrongKind":
-    "Abholzettel werden auf einem Papierformat gedruckt, alle anderen Aufgaben auf einem Etikettenbogen.",
+    "Abholzettel werden in einem Zettelformat angelegt, alle anderen Aufgaben auf einem Etikettenbogen.",
+  "print.roles.refused.layoutNotOffered":
+    "Dieses Zettelformat nimmt diesen Aufbau nicht: Ein Streifen nimmt Fuß, Fahne oder Beide Enden, ein breiterer Zettel nimmt Karte.",
   "print.roles.refused.holdersDiffer":
     "Ein Drucker mit dieser Aufgabe ist anders bestückt. Bitte ihn erst umrüsten oder entfernen.",
   "print.roles.refused.stockMismatch":
     "Dieser Drucker ist mit etwas anderem bestückt, als diese Aufgabe druckt.",
+  "print.roles.timing.when": "{role} gehen an den Drucker",
+  "print.roles.timing.atOnce": "Sofort",
+  "print.roles.timing.batched": "Gesammelt",
+  "print.roles.timing.atOnceWastes":
+    "Sofort druckt einen auf einen Bogen mit {count} Plätzen, der Rest des Bogens geht verloren.",
+  "print.roles.timing.sheets": "Bogen je Sammlung",
+  "print.roles.timing.waitOpen": "Minuten warten, solange geöffnet",
+  "print.roles.timing.waitClosed": "Stunden warten, solange geschlossen",
+  "print.roles.timing.save": "Zeitplan für {role} speichern",
   "scanModes.label": "Was ein Scan hier bewirkt",
   "scanModes.acquire": "Erwerben",
   "scanModes.circulate": "Ausleihtheke",
@@ -4549,6 +4776,11 @@ export const de: Messages = {
     "Dieser Code passt auf mehrere Exemplare. Bitte das zu korrigierende auswählen.",
   "maintain.failed":
     "Der Datensatz konnte nicht geöffnet werden. Bitte erneut versuchen.",
+  "maintain.reports.title": "Meldungen von Benutzer:innen",
+  "maintain.reports.done": "Erledigt",
+  "maintain.reports.failed": "Die Meldungen konnten nicht geladen werden.",
+  "maintain.reports.doneFailed":
+    "Die Meldung konnte nicht als erledigt markiert werden. Bitte erneut versuchen.",
   "maintain.backToScanning": "Zurück zum Scannen",
   "maintain.thisCopy": "Dieses Exemplar",
   "maintain.markDamaged": "Als beschädigt markieren",
@@ -4941,6 +5173,8 @@ export const de: Messages = {
   "mailTexts.role.fee": "Gebühr",
   "mailTexts.role.closing": "Schlussabsatz",
   "mailTexts.role.body": "Text",
+  "mailTexts.role.bodyNamed": "Text mit Namen der zahlenden Person",
+  "mailTexts.role.record": "Wo es vermerkt ist",
   "mailTexts.role.text": "Text",
   "mailTexts.role.whereLink": "Wo, mit Link",
   "mailTexts.role.whereNoLink": "Wo, ohne Link",
@@ -4959,7 +5193,9 @@ export const de: Messages = {
   "mailTexts.message.ready": "Zur Abholung bereit",
   "mailTexts.message.lapsing": "Bald abholen",
   "mailTexts.message.dueSoon": "Bald zurückzugeben",
+  "mailTexts.message.expiry": "Anmeldung läuft bald ab",
   "mailTexts.message.fileLoan": "Link zur Dateiausleihe",
+  "mailTexts.message.paidForYou": "Zahlung durch eine andere Person",
   "mailTexts.message.verify": "Adressprüfung",
   "mailTexts.message.invite": "Einladung zum Konto",
   "mailTexts.message.reset": "Passwort zurücksetzen",
@@ -4969,6 +5205,7 @@ export const de: Messages = {
   "mailTexts.message.patronSignIn":
     "Gescheiterte Anmeldungen von Benutzer:innen",
   "mailTexts.message.patronResets": "Passwortrücksetzungen an ihrer Grenze",
+  "mailTexts.message.printOutage": "Druckaufträge ohne Drucker online",
   "mailTexts.refusal.brace":
     "Eine geschweifte Klammer ist ohne Gegenstück. Zwei in Folge schreiben eine.",
   "mailTexts.refusal.unknownPlaceholder":

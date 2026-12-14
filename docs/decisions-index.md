@@ -1020,7 +1020,7 @@ repeat the argument.
 | The HTML export carries six columns, not the CSV's | [The HTML export carries no covers](decisions.md#the-html-export-carries-no-covers) | 220 |
 | The HTML export carries six columns, not the CSV's | [The HTML export has no size cap of its own](decisions.md#the-html-export-has-no-size-cap-of-its-own) | 143 |
 |  | [Five exports a minute is held to the formats the menu offers](decisions.md#five-exports-a-minute-is-held-to-the-formats-the-menu-offers) | 76 |
-|  | [CRAP under 10 on every pipeline, as a ratchet, with a scorer of our own in Go](decisions.md#crap-under-10-on-every-pipeline-as-a-ratchet-with-a-scorer-of-our-own-in-go) | 3,783 |
+|  | [CRAP under 10 on every pipeline, as a ratchet, with a scorer of our own in Go](decisions.md#crap-under-10-on-every-pipeline-as-a-ratchet-with-a-scorer-of-our-own-in-go) | 3,877 |
 |  | [SonarQube is read by hand before a release tag, and never gated on](decisions.md#sonarqube-is-read-by-hand-before-a-release-tag-and-never-gated-on) | 1,083 |
 | SonarQube is read by hand before a release tag, and never gated on | [SonarQube's style rules are not this repository's rules](decisions.md#sonarqubes-style-rules-are-not-this-repositorys-rules) | 116 |
 | SonarQube is read by hand before a release tag, and never gated on | [A regex SonarQube calls super linear is accepted where its input is bounded](decisions.md#a-regex-sonarqube-calls-super-linear-is-accepted-where-its-input-is-bounded) | 63 |
@@ -1222,7 +1222,7 @@ repeat the argument.
 |  | [The first run asks household or library (2026-11-28)](decisions.md#the-first-run-asks-household-or-library-2026-11-28) | 385 |
 | The first run asks household or library (2026-11-28) | [A library with nothing published greets a signed out browser with doors (phase 2)](decisions.md#a-library-with-nothing-published-greets-a-signed-out-browser-with-doors-phase-2) | 103 |
 | The first run asks household or library (2026-11-28) | [A published catalogue greets a signed out browser (phase 3)](decisions.md#a-published-catalogue-greets-a-signed-out-browser-phase-3) | 96 |
-|  | [The library's name and opening hours (2026-11-27)](decisions.md#the-librarys-name-and-opening-hours-2026-11-27) | 727 |
+|  | [The library's name and opening hours (2026-11-27)](decisions.md#the-librarys-name-and-opening-hours-2026-11-27) | 981 |
 | The library's name and opening hours (2026-11-27) | [Public while library mode is on](decisions.md#public-while-library-mode-is-on) | 28 |
 | The library's name and opening hours (2026-11-27) | [No span runs over midnight](decisions.md#no-span-runs-over-midnight) | 13 |
 | The library's name and opening hours (2026-11-27) | [Exceptions are kept 400 days, at most 120](decisions.md#exceptions-are-kept-400-days-at-most-120) | 72 |
@@ -1230,6 +1230,7 @@ repeat the argument.
 | The library's name and opening hours (2026-11-27) | [The welcome screen's admin page (phase 3)](decisions.md#the-welcome-screens-admin-page-phase-3) | 63 |
 | The library's name and opening hours (2026-11-27) | [The welcome screen on a Lectern (phase 4)](decisions.md#the-welcome-screen-on-a-lectern-phase-4) | 121 |
 | The library's name and opening hours (2026-11-27) | [Legal pages are text a library writes, or a link to where it publishes them (2026-12-01)](decisions.md#legal-pages-are-text-a-library-writes-or-a-link-to-where-it-publishes-them-2026-12-01) | 168 |
+| The library's name and opening hours (2026-11-27) | [Closures over a run of days, once or every year (2026-12-11)](decisions.md#closures-over-a-run-of-days-once-or-every-year-2026-12-11) | 242 |
 |  | [Overdue fees (2026-11-28)](decisions.md#overdue-fees-2026-11-28) | 2,138 |
 | Overdue fees (2026-11-28) | [A currency change is refused while an amount is stored in the current one](decisions.md#a-currency-change-is-refused-while-an-amount-is-stored-in-the-current-one) | 82 |
 | Overdue fees (2026-11-28) | [A fee rule is append only, in the ORM too](decisions.md#a-fee-rule-is-append-only-in-the-orm-too) | 29 |
@@ -1266,7 +1267,7 @@ repeat the argument.
 | Patron accounts and invites at the desk (2026-11-27) | [The patron validation door (2026-12-01)](decisions.md#the-patron-validation-door-2026-12-01) | 388 |
 | Patron accounts and invites at the desk (2026-11-27) | [SIP2 card validation (2026-12-01)](decisions.md#sip2-card-validation-2026-12-01) | 186 |
 | Patron accounts and invites at the desk (2026-11-27) | [The SIP2 listener over TLS (2026-12-04)](decisions.md#the-sip2-listener-over-tls-2026-12-04) | 332 |
-|  | [The circulation desk: loan rule, renewals and retention (2026-11-23)](decisions.md#the-circulation-desk-loan-rule-renewals-and-retention-2026-11-23) | 4,622 |
+|  | [The circulation desk: loan rule, renewals and retention (2026-11-23)](decisions.md#the-circulation-desk-loan-rule-renewals-and-retention-2026-11-23) | 4,629 |
 | The circulation desk: loan rule, renewals and retention (2026-11-23) | [Loan terms per patron category (2026-11-30)](decisions.md#loan-terms-per-patron-category-2026-11-30) | 154 |
 | The circulation desk: loan rule, renewals and retention (2026-11-23) | [Loan terms per collection (2026-12-01)](decisions.md#loan-terms-per-collection-2026-12-01) | 219 |
 | The circulation desk: loan rule, renewals and retention (2026-11-23) | [A reading room shelf (2026-12-02)](decisions.md#a-reading-room-shelf-2026-12-02) | 572 |
@@ -1275,7 +1276,7 @@ repeat the argument.
 | The circulation desk: loan rule, renewals and retention (2026-11-23) | [An admin lends past a loan limit (2026-11-30)](decisions.md#an-admin-lends-past-a-loan-limit-2026-11-30) | 108 |
 | The circulation desk: loan rule, renewals and retention (2026-11-23) | [The request limit (2026-12-04)](decisions.md#the-request-limit-2026-12-04) | 203 |
 | The circulation desk: loan rule, renewals and retention (2026-11-23) | [What a patron sees of their own loan terms (2026-12-05)](decisions.md#what-a-patron-sees-of-their-own-loan-terms-2026-12-05) | 76 |
-| The circulation desk: loan rule, renewals and retention (2026-11-23) | [A due date skips the days the library is closed (2026-11-30)](decisions.md#a-due-date-skips-the-days-the-library-is-closed-2026-11-30) | 268 |
+| The circulation desk: loan rule, renewals and retention (2026-11-23) | [A due date skips the days the library is closed (2026-11-30)](decisions.md#a-due-date-skips-the-days-the-library-is-closed-2026-11-30) | 275 |
 | The circulation desk: loan rule, renewals and retention (2026-11-23) | [A copy put aside for one borrower (2026-11-30)](decisions.md#a-copy-put-aside-for-one-borrower-2026-11-30) | 257 |
 | The circulation desk: loan rule, renewals and retention (2026-11-23) | [A signed in patron asks for a title (2026-12-01)](decisions.md#a-signed-in-patron-asks-for-a-title-2026-12-01) | 272 |
 | The circulation desk: loan rule, renewals and retention (2026-11-23) | [The holds queue (2026-12-01)](decisions.md#the-holds-queue-2026-12-01) | 118 |
@@ -1298,11 +1299,11 @@ repeat the argument.
 | Loan statistics outlive the loans they count (2026-11-23) | [The pickups and holds figures (ticket 898 A13, 2026-12-07)](decisions.md#the-pickups-and-holds-figures-ticket-898-a13-2026-12-07) | 208 |
 | Loan statistics outlive the loans they count (2026-11-23) | [Visits counted at the door, and the counter's token (ticket 906 A8, 2026-12-06)](decisions.md#visits-counted-at-the-door-and-the-counters-token-ticket-906-a8-2026-12-06) | 229 |
 | Loan statistics outlive the loans they count (2026-11-23) | [Lost and claimed at the desk and on the record (ticket 844 phase 5, 2026-12-06)](decisions.md#lost-and-claimed-at-the-desk-and-on-the-record-ticket-844-phase-5-2026-12-06) | 319 |
-|  | [A joined scanning station (2026-11-23)](decisions.md#a-joined-scanning-station-2026-11-23) | 1,438 |
+|  | [A joined scanning station (2026-11-23)](decisions.md#a-joined-scanning-station-2026-11-23) | 1,443 |
 | A joined scanning station (2026-11-23) | [A joined station runs the desk, and lends as its member could (2026-11-26)](decisions.md#a-joined-station-runs-the-desk-and-lends-as-its-member-could-2026-11-26) | 202 |
 | A joined scanning station (2026-11-23) | [A joined station reads its member's private Books as absent (2026-11-27)](decisions.md#a-joined-station-reads-its-members-private-books-as-absent-2026-11-27) | 445 |
 | A joined scanning station (2026-11-23) | [A device asks an admin to join it (2026-11-30)](decisions.md#a-device-asks-an-admin-to-join-it-2026-11-30) | 142 |
-| A joined scanning station (2026-11-23) | [The devices register (2026-12-01)](decisions.md#the-devices-register-2026-12-01) | 156 |
+| A joined scanning station (2026-11-23) | [The devices register (2026-12-01)](decisions.md#the-devices-register-2026-12-01) | 161 |
 |  | [Each scanning mode is a route (2026-11-26)](decisions.md#each-scanning-mode-is-a-route-2026-11-26) | 136 |
 |  | [Withdrawn is an ownership, damaged a condition (2026-11-26)](decisions.md#withdrawn-is-an-ownership-damaged-a-condition-2026-11-26) | 1,696 |
 | Withdrawn is an ownership, damaged a condition (2026-11-26) | [A lost loan and a lost copy (2026-12-01)](decisions.md#a-lost-loan-and-a-lost-copy-2026-12-01) | 116 |
@@ -1342,7 +1343,7 @@ repeat the argument.
 | A Book is an item; its description is an instance (2026-11-23) | [The revision and a restore version a cover by its bytes](decisions.md#the-revision-and-a-restore-version-a-cover-by-its-bytes) | 44 |
 | A Book is an item; its description is an instance (2026-11-23) | [The revision keeps a losing cover as an image; a merge sweeps it](decisions.md#the-revision-keeps-a-losing-cover-as-an-image-a-merge-sweeps-it) | 99 |
 | A Book is an item; its description is an instance (2026-11-23) | [Each revision commits on its own](decisions.md#each-revision-commits-on-its-own) | 64 |
-|  | [A library forks and types its own catalogue sources (2026-11-25)](decisions.md#a-library-forks-and-types-its-own-catalogue-sources-2026-11-25) | 6,018 |
+|  | [A library forks and types its own catalogue sources (2026-11-25)](decisions.md#a-library-forks-and-types-its-own-catalogue-sources-2026-11-25) | 9,418 |
 | A library forks and types its own catalogue sources (2026-11-25) | [A fork is an overlay that keeps the shipped door](decisions.md#a-fork-is-an-overlay-that-keeps-the-shipped-door) | 213 |
 | A library forks and types its own catalogue sources (2026-11-25) | [A fork edits the timeout alone, up to the existing ceiling](decisions.md#a-fork-edits-the-timeout-alone-up-to-the-existing-ceiling) | 191 |
 | A library forks and types its own catalogue sources (2026-11-25) | [A fork, a revert and a list reset exist in library mode only](decisions.md#a-fork-a-revert-and-a-list-reset-exist-in-library-mode-only) | 238 |
@@ -1372,4 +1373,19 @@ repeat the argument.
 | A library forks and types its own catalogue sources (2026-11-25) | [WebUSB detection is evidence, as every other reported fact is (2026-12-10)](decisions.md#webusb-detection-is-evidence-as-every-other-reported-fact-is-2026-12-10) | 90 |
 | A library forks and types its own catalogue sources (2026-11-25) | [The print queue holds ids, never a document (2026-12-10)](decisions.md#the-print-queue-holds-ids-never-a-document-2026-12-10) | 212 |
 | A library forks and types its own catalogue sources (2026-11-25) | [A renewal may wait, and a category may carry a hard due date (2026-12-10)](decisions.md#a-renewal-may-wait-and-a-category-may-carry-a-hard-due-date-2026-12-10) | 618 |
+| A library forks and types its own catalogue sources (2026-11-25) | [Labels and cards are queued where a number is given, one job per transaction (2026-12-13)](decisions.md#labels-and-cards-are-queued-where-a-number-is-given-one-job-per-transaction-2026-12-13) | 207 |
+| A library forks and types its own catalogue sources (2026-11-25) | [Pickup slips: a code of their own, a format the admin picks, the Shelf at every door (2026-12-13)](decisions.md#pickup-slips-a-code-of-their-own-a-format-the-admin-picks-the-shelf-at-every-door-2026-12-13) | 220 |
+| A library forks and types its own catalogue sources (2026-11-25) | [Print timing: batches, and the outage line (2026-12-13)](decisions.md#print-timing-batches-and-the-outage-line-2026-12-13) | 211 |
+| A library forks and types its own catalogue sources (2026-11-25) | [The desk hold code hands a patron to a phone (2026-12-13)](decisions.md#the-desk-hold-code-hands-a-patron-to-a-phone-2026-12-13) | 202 |
+| A library forks and types its own catalogue sources (2026-11-25) | [Paying for another patron at the desk (2026-12-13)](decisions.md#paying-for-another-patron-at-the-desk-2026-12-13) | 118 |
+| A library forks and types its own catalogue sources (2026-11-25) | [A free patron is renewed in one action, and told before the end (2026-12-11)](decisions.md#a-free-patron-is-renewed-in-one-action-and-told-before-the-end-2026-12-11) | 327 |
+| A library forks and types its own catalogue sources (2026-11-25) | [A copy leaves the New collection by itself (2026-12-11)](decisions.md#a-copy-leaves-the-new-collection-by-itself-2026-12-11) | 211 |
+| A library forks and types its own catalogue sources (2026-11-25) | [A return scan of a copy on the shelf is an in house use (2026-12-13)](decisions.md#a-return-scan-of-a-copy-on-the-shelf-is-an-in-house-use-2026-12-13) | 136 |
+| A library forks and types its own catalogue sources (2026-11-25) | [A message log per patron (2026-12-13)](decisions.md#a-message-log-per-patron-2026-12-13) | 134 |
+| A library forks and types its own catalogue sources (2026-11-25) | [A collection's call number prefix and a copy's own call number (2026-12-13)](decisions.md#a-collections-call-number-prefix-and-a-copys-own-call-number-2026-12-13) | 148 |
+| A library forks and types its own catalogue sources (2026-11-25) | [A copy being reshelved is a label at the desk, never a lock (2026-12-13)](decisions.md#a-copy-being-reshelved-is-a-label-at-the-desk-never-a-lock-2026-12-13) | 184 |
+| A library forks and types its own catalogue sources (2026-11-25) | [A patron's private list names a title only while the public catalogue shows it (2026-12-13)](decisions.md#a-patrons-private-list-names-a-title-only-while-the-public-catalogue-shows-it-2026-12-13) | 269 |
+| A library forks and types its own catalogue sources (2026-11-25) | [A patron reports a problem with a record (2026-12-13)](decisions.md#a-patron-reports-a-problem-with-a-record-2026-12-13) | 239 |
+| A library forks and types its own catalogue sources (2026-11-25) | [Overdue notices on paper (2026-12-13)](decisions.md#overdue-notices-on-paper-2026-12-13) | 319 |
+| A library forks and types its own catalogue sources (2026-11-25) | [Device and print figures of the library statistics (2026-12-13)](decisions.md#device-and-print-figures-of-the-library-statistics-2026-12-13) | 292 |
 <!-- index: end -->

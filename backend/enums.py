@@ -1251,10 +1251,17 @@ class SettingKey(StrEnum):
     # (owner, Q252), and how many days ahead.
     DUE_SOON_PATRON_MAIL_ENABLED = "due_soon_patron_mail_enabled"
     DUE_SOON_DAYS = "due_soon_days"
+    # The patron's expiry notice: one mail as the registration nears its end
+    # (`notifications.run_expiry_notices`), from `fees.CARD_FEE_DUE_DAYS` before
+    # it. Its own switch, off by default.
+    EXPIRY_PATRON_MAIL_ENABLED = "expiry_patron_mail_enabled"
     # How many days after today a hold's pause may end (`lending.hold_pause_max_days`;
     # owner, Q270): a paused hold keeps its place, so an uncapped pause parks
     # everyone behind it.
     HOLD_PAUSE_MAX_DAYS = "hold_pause_max_days"
+    # How many hours a returned copy reads as being reshelved (`lending.reshelving_on`;
+    # ticket 859). 0 is off.
+    RESHELVING_HOURS = "reshelving_hours"
     # Whether the overdue digest carries the fetch inbox's and the holds
     # queue's counts, and the hourly tick sends them alone when they change
     # (`notifications._inbox`, `run_desk_line`; owner, Q247, Q287). Off by default.
@@ -1415,6 +1422,20 @@ class SettingKey(StrEnum):
     LABEL_STOCKS = "label_stocks"
     PRINTER_PROFILES = "printer_profiles"
 
+    # How each print role's jobs are timed (ticket 825, second design section
+    # 4, Q127): at once or in batches, the batch size in sheets, and the waits
+    # while open and while closed. One JSON object keyed by `PrintRole`,
+    # `schemas.printing.PrintTiming` each, for LABEL_STOCKS's reason; a role
+    # left out, or an entry that no longer passes the schema, reads as the
+    # defaults (`printing.timings`). Written only through `routers.printing`.
+    PRINT_TIMING = "print_timing"
+
+    # The print outage the channels were last told of, as one JSON object:
+    # when jobs were first seen waiting with no holder online, and whether the
+    # line went out (`notifications.run_print_outage_line`), so it is sent once per
+    # outage. `{}` while none is. Bookkeeping, never a preference.
+    PRINT_OUTAGE_TOLD = "print_outage_told"
+
     # The library's name and its opening hours, read by whatever shows either
     # (the Lectern's welcome screen first). The name is plain text, empty
     # until an admin gives one; the hours are one JSON object,
@@ -1443,6 +1464,17 @@ class SettingKey(StrEnum):
     # their record has one (owner, Q57: off unless an admin turns it on, for a
     # yearly fee). Written through `PUT /api/settings`.
     CARD_SHOWS_VALID_UNTIL = "card_shows_valid_until"
+
+    # Whether a copy given its accession number queues a spine and an item
+    # label, and whether a card number issued queues a library card
+    # (`printing.queue_labels`, `printing.queue_card`; owner, Q128). Off by
+    # default, so a library that prints weekly keeps doing so.
+    PRINT_LABELS_AT_ACCESSION = "print_labels_at_accession"
+    PRINT_CARD_AT_ISSUE = "print_card_at_issue"
+    # Whether the patron overdue notice queues a printed notice for each patron
+    # it finds with no usable email address (`printing.queue_notices`, ticket
+    # 876). Off by default, so the run still reports them as `NO_ADDRESS`.
+    PRINT_OVERDUE_NOTICES = "print_overdue_notices"
 
     # Overdue fees (ticket 831): the switch, the one currency, and the balance
     # at which the desk is asked first. Written only through
@@ -1595,6 +1627,40 @@ class OverdueSender(StrEnum):
     PICKUP_READY = "pickup_ready"
     PICKUP_LAPSING = "pickup_lapsing"
     DUE_SOON = "due_soon"
+    #: The expiry notice of ticket 877: one patron told their registration ends
+    #: soon. Kept out of the digest by `notifications._NOTICES` like the three above.
+    EXPIRY = "expiry"
+
+
+class PatronMessageKind(StrEnum):
+    """Which mail went to a patron, as their message log keeps it (ticket 891, owner Q353).
+
+    **Every mail sent to a patron**, so the record's list is complete and a desk
+    member never wrongly tells a patron nothing was mailed. A closed set for
+    `OverdueSender`'s reason. The five tick notices share their sender's value,
+    so `notifications` logs a sender by it.
+    """
+
+    PATRON_MAIL = "patron_mail"
+    PICKUP_READY = "pickup_ready"
+    PICKUP_LAPSING = "pickup_lapsing"
+    DUE_SOON = "due_soon"
+    EXPIRY = "expiry"
+    #: Which contact details changed (Q134, Q299): one row per address it went to.
+    CONTACT_CHANGED = "contact_changed"
+    #: A confirmed change of address, told to the address it replaced.
+    EMAIL_CHANGED = "email_changed"
+    #: The code that confirms a new address, mailed to that address.
+    EMAIL_CODE = "email_code"
+    INVITE_CODE = "invite_code"
+    #: A reset code: the desk's, or one asked for as a forgotten password.
+    RESET_CODE = "reset_code"
+    PASSWORD_CHANGED = "password_changed"  # noqa: S105  a kind of mail, not a secret
+    #: A request typed with the patron's card at a Lectern (Q131, Q291).
+    TYPED_REQUEST = "typed_request"
+    #: A printed overdue notice (ticket 876), logged when an admin marks its job
+    #: printed: paper counts as mail here, so the list stays complete.
+    OVERDUE_LETTER = "overdue_letter"
 
 
 class OverdueNotifyReason(StrEnum):
@@ -2458,15 +2524,61 @@ class StationKind(StrEnum):
 
 
 class PaperSize(StrEnum):
-    """A plain paper sheet a declared printer is loaded with, rather than a label stock.
+    """A plain paper a declared printer is loaded with, rather than a label stock.
 
-    The office sizes Q115 names; a slip's cut layout (ticket 825) is drawn
-    onto one of these. A printer loaded with labels names a stock instead
-    (`models.Printer`).
+    The office sheets and the two thermal rolls Q115 names; a slip format
+    (`SlipFormat`) is drawn onto one of these. A printer loaded with labels
+    names a stock instead (`models.Printer`).
     """
 
     A4 = "a4"
     A5 = "a5"
+    #: An 80 mm thermal roll, cut by the printer after each slip.
+    ROLL_80 = "roll_80"
+    #: A 58 mm thermal roll, cut by the printer after each slip.
+    ROLL_58 = "roll_58"
+
+
+class SlipFormat(StrEnum):
+    """How pickup slips are cut from their paper (ticket 825, Q115: all ten sizes).
+
+    Each names the paper and how many slips it parts into; `slips.FORMATS`
+    holds the geometry. The names follow the first design's ids.
+    """
+
+    #: F1: one slip on a whole A4 page, nothing to cut.
+    A4_ONE = "a4_one"
+    #: F2: A4 cut once across, two A5 slips.
+    A4_TWO_ACROSS = "a4_two_across"
+    #: F3: A4 cut once lengthwise, two long strips of 105 x 297 mm.
+    A4_TWO_STRIPS = "a4_two_strips"
+    #: F4: A4 cut into four long strips of 52.5 x 297 mm.
+    A4_FOUR_STRIPS = "a4_four_strips"
+    #: F5: A4 cut once each way, four A6 slips.
+    A4_FOUR = "a4_four"
+    #: F4b: A4 cut into four strips and once across, eight of 52.5 x 148.5 mm.
+    A4_EIGHT = "a4_eight"
+    #: F5a: A5 cut once lengthwise, two strips of 74 x 210 mm.
+    A5_TWO_STRIPS = "a5_two_strips"
+    #: F5b: A5 cut once each way, four of 74 x 105 mm.
+    A5_FOUR = "a5_four"
+    #: F6: an 80 mm roll, one slip of 80 x 120 mm each.
+    ROLL_80 = "roll_80"
+    #: F7: a 58 mm roll, one slip of 58 x 150 mm each.
+    ROLL_58 = "roll_58"
+
+
+class SlipLayout(StrEnum):
+    """Where a pickup slip's two parts sit (Q116): three for strips, one for wider slips."""
+
+    #: The copy on top, the patron part upright at the bottom edge. The default.
+    TAIL = "tail"
+    #: The surname large and turned along the bottom edge, read with books spine out.
+    FLAG = "flag"
+    #: The patron part at the bottom and again, turned over, at the top.
+    BOTH_ENDS = "both_ends"
+    #: Wide and short: the copy left, the patron right, for books laid flat.
+    CARD = "card"
 
 
 class PrintRole(StrEnum):
@@ -2485,6 +2597,10 @@ class PrintRole(StrEnum):
     #: A library card, which carries the full card number: only a station
     #: acting as an admin receives it (Q124), and only an admin by hand.
     LIBRARY_CARD = "library_card"
+    #: An overdue notice on paper for a patron with no email address (ticket
+    #: 876): a name, a postal address and what they borrowed, so an admin alone
+    #: prints it, by hand, since no layout is offered for it.
+    OVERDUE_NOTICE = "overdue_notice"
 
 
 class PrintJobState(StrEnum):
@@ -2494,6 +2610,9 @@ class PrintJobState(StrEnum):
     it (`printing.claim`), so a printer that went offline mid job holds nothing.
     """
 
+    #: Held for its role's batch (`printing.due`): no holder claims it until
+    #: the minute ticker releases it, though a member may print it by hand.
+    WAITING = "waiting"
     #: Waiting for a holder to claim it, or for a member to print it by hand.
     DUE = "due"
     #: Claimed by one printer until `lease_until`.
@@ -2768,6 +2887,17 @@ class StatisticsMetric(StrEnum):
     LCP_LICENCES = "lcp_licences"
     #: Lendable files held now, by rights basis: DBS 34.
     FILES_HELD = "files_held"
+    #: The share of the months read each joined device was online, by its label.
+    DEVICE_UPTIME = "device_uptime"
+    #: Patron sign ins, catalogue searches and requests made at a Lectern.
+    LECTERN_USE = "lectern_use"
+    #: Print jobs sent, by role, beside those sent by hand, the lapsed leases
+    #: and the mean wait in minutes.
+    PRINT_VOLUME = "print_volume"
+    #: Minutes each printer's station was away while the library was open.
+    PRINTER_OFFLINE = "printer_offline"
+    #: Lecterns joined in the period, beside those revoked and the passes that ended.
+    VISITOR_DEVICES = "visitor_devices"
 
 
 class StatisticsTab(StrEnum):
@@ -2872,6 +3002,8 @@ class Ticker(StrEnum):
     PICKUP_LAPSING = "pickup_lapsing"
     #: The due soon notice to patrons (`notifications.run_due_soon_notices`).
     DUE_SOON = "due_soon"
+    #: The expiry notice to patrons (`notifications.run_expiry_notices`).
+    EXPIRY = "expiry"
     #: The loan history prune.
     PRUNE = "prune"
     #: `patron_access.purge`.
@@ -2880,6 +3012,8 @@ class Ticker(StrEnum):
     SNAPSHOTS = "snapshots"
     #: `circulation.declare_overdue_lost`, the automatic declare (ticket 844).
     LOST = "lost"
+    #: `ageing.move_aged`, a copy leaving a New shelf by itself (ticket 869).
+    AGEING = "ageing"
     #: `lcp_licences.poll`, the LCP licence status poll (ticket 842, experimental).
     LCP_LICENCES = "lcp_licences"
     #: `reports.run`, the scheduled report mail (ticket 908).

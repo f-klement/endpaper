@@ -117,6 +117,13 @@ class TestAnybodyReadsItInLibraryMode:
         assert res.json()["name"] == "Stadtbibliothek"
         assert res.json()["opening_hours"]["week"]["sat"] == WEEK["sat"]
 
+    def test_a_saved_yearly_closure_reads_back_to_a_signed_out_caller(self, client, admin, library_mode):
+        winter = {"first": "2020-12-24", "last": "2021-01-06", "yearly": True}
+        hours = {"week": WEEK, "exceptions": [], "closures": [winter]}
+        assert put(client, admin["headers"], profile(opening_hours=hours)).status_code == 200
+
+        assert client.get("/api/library/public").json()["opening_hours"]["closures"] == [winter]
+
     def test_a_household_answers_404(self, client, admin):
         put(client, admin["headers"], profile())
         assert client.get("/api/library/public").status_code == 404

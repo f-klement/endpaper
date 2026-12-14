@@ -17,6 +17,7 @@ import {
 import { Icon } from "../../components";
 import { useTranslation } from "../../i18n";
 import { classify, type Reading } from "../../lib/accession";
+import { holdCode } from "../../lib/scanRouting";
 import {
   CAMERA_CONSTRAINTS,
   readIsbnBarcode,
@@ -58,16 +59,19 @@ export const ACCESSION_FORMATS = [
 ];
 
 /**
- * What the camera reads: a book's own barcode, or the desk's labels.
+ * What the camera reads: a book's own barcode, the labels, or the desk's.
  *
- * The desk reads both, since an unlabelled copy is scanned by its ISBN
- * (ticket 25), so its formats are the labels' and the book's together.
+ * A label reader reads both, since an unlabelled copy is scanned by its ISBN
+ * (ticket 25), so its formats are the labels' and the book's together. The
+ * desk's reads a QR code too, the hold code a patron's record shows (ticket
+ * 825 phase 9); no other scanner pays for that format on every frame.
  */
-export type ScannerReads = "books" | "labels";
+export type ScannerReads = "books" | "labels" | "desk";
 
 const READ_FORMATS: Record<ScannerReads, readonly BarcodeFormat[]> = {
   books: BOOK_FORMATS,
   labels: [...ACCESSION_FORMATS, ...BOOK_FORMATS],
+  desk: [...ACCESSION_FORMATS, ...BOOK_FORMATS, BarcodeFormat.QR_CODE],
 };
 
 export function readerHints(reads: ScannerReads): Map<DecodeHintType, unknown> {
@@ -145,7 +149,8 @@ interface BarcodeScannerProps {
   onRejected?: (code: string) => void;
   /**
    * `labels` also reads accession labels and library cards, and reports each
-   * as read, an ISBN in its canonical form. Books by default.
+   * as read, an ISBN in its canonical form; `desk` reads those and a desk
+   * hold code's QR code. Books by default.
    */
   reads?: ScannerReads;
 }
@@ -165,9 +170,14 @@ function stopTracks(stream: MediaStream | null) {
  * its ISBN-13 reprint resolve to the same book. A label reader also reports an
  * accession number or an issued library card, as printed: the page's
  * `routeScan` decides what a card does there, so a desk camera can read one.
+ * The desk's reader also reports a desk hold code, upper cased.
  */
 export function readCode(text: string, reads: ScannerReads): string | null {
-  if (reads === "labels" && isLabelled(classify(text))) return text.trim();
+  if (reads === "desk") {
+    const hold = holdCode(text);
+    if (hold !== null) return hold;
+  }
+  if (reads !== "books" && isLabelled(classify(text))) return text.trim();
   return readIsbnBarcode(text);
 }
 

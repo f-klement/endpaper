@@ -20,6 +20,7 @@ from enums import (
     HoldState,
     LoanRequestStatus,
     PatronCodePurpose,
+    PatronMessageKind,
     PaymentMethod,
     PickupSource,
     PickupState,
@@ -30,7 +31,8 @@ from schemas.common import UtcDateTime
 from schemas.desk import DeskCopyOut, DeskLendIn
 from schemas.loan import HeldForOut, LoanRequestOut
 from schemas.patron import PatronOut
-from schemas.patron_card import RefusedRequestOut
+from schemas.patron_card import PaidByAnotherOut, RefusedRequestOut
+from schemas.record_report import ExportRecordReportOut
 
 
 def _a_note(value: str) -> str:
@@ -95,6 +97,16 @@ class RecordFeeOut(BaseModel):
     title: str | None = None
 
 
+class PatronMessageOut(BaseModel):
+    """One mail sent to the patron that the mail server accepted (ticket 891, owner Q353).
+
+    Which mail and when, and nothing else: `models.PatronMessage` says why.
+    """
+
+    kind: PatronMessageKind
+    sent_at: UtcDateTime
+
+
 class PatronRecordOut(BaseModel):
     """One patron as staff at the desk read them: a member in library mode, or an admin."""
 
@@ -103,6 +115,10 @@ class PatronRecordOut(BaseModel):
     given_names: str | None = None
     card_last_four: str
     expires_on: date | None = None
+    #: Whether staff may renew the registration for a year with no fee
+    #: (`fees.free_renewal_refused`, ticket 877): an end within `CARD_FEE_DUE_DAYS`
+    #: or passed, no card fee charged and none unsettled.
+    renews_free: bool
     #: The category's name, null for none; and the fee mark, so the desk knows
     #: why nothing is owed. Both null in a household, where fees do not exist.
     category: str | None = None
@@ -126,9 +142,17 @@ class PatronRecordOut(BaseModel):
     #: The requests made with the card at a Lectern that filed nothing, newest
     #: first, as the patron reads them on My card (Q291).
     refused_requests: list[RefusedRequestOut]
+    #: The payments another person brought to the desk for the patron, newest
+    #: first, as the patron reads them on My card (Q161). Empty to a member:
+    #: receipts are the patron's history, an admin's (Q132).
+    paid_by_others: list[PaidByAnotherOut]
+    #: The mails sent to the patron that retention keeps, newest first, at
+    #: most `HISTORY_SHOWN` of them; `messages_more` says that more are kept.
+    messages: list[PatronMessageOut]
+    messages_more: bool
 
 
-#: The most returned loans the record lists. The export carries every one.
+#: The most returned loans, and the most mails sent, the record lists. The export carries every one.
 HISTORY_SHOWN: Final = 100
 
 
@@ -143,10 +167,13 @@ class RecordScanIn(DeskLendIn):
 class AccruedFeeOut(BaseModel):
     """The fee a return on the record just wrote, for the desk's popup (Q136).
 
-    On the record and nowhere else, since the record already shows the
-    viewer what is owed: the counter's own desk shows no money."""
+    On the record, and on a member's phone holding the patron (Q348), since
+    the member there may see what is owed: the counter's own desk, a
+    station's included, shows no money. `patron_id` is whom the popup's
+    payment is for, which a holding phone is told nowhere else."""
 
     fee_id: int
+    patron_id: int
     amount_minor: int
     #: What the patron owes now, this fee included, in `currency`.
     owed_minor: int
@@ -173,6 +200,45 @@ class RecordScanOut(BaseModel):
     fee: AccruedFeeOut | None = None
     patron_id: int | None = None
     pickup_cancelled: bool = False
+
+
+#: The longest code or hold secret a desk hold route reads; both are far shorter.
+DESK_HOLD_SECRET_MAX: Final = 64
+
+
+class DeskHoldCodeOut(BaseModel):
+    """A desk hold code for one patron (Q137), shown on their record as a QR code.
+
+    Spent once, by the first phone or station to send it before
+    `expires_at`.
+    """
+
+    code: str
+    expires_at: UtcDateTime
+
+
+class DeskHoldIn(BaseModel):
+    """A desk hold code a phone or station read off a patron's record."""
+
+    code: str = Field(max_length=DESK_HOLD_SECRET_MAX)
+
+
+class DeskHoldOut(BaseModel):
+    """The hold a spent code gave this device: sent with every scan, and ended at `expires_at`.
+
+    Each scan under the hold moves its end to ten minutes from that scan
+    (Q347). Nothing naming the patron, since the device's screen may face the
+    queue.
+    """
+
+    hold: str
+    expires_at: UtcDateTime
+
+
+class HeldScanIn(RecordScanIn):
+    """A scan on a device holding a patron: the record's scan, with the device's hold."""
+
+    hold: str = Field(max_length=DESK_HOLD_SECRET_MAX)
 
 
 class ExportSettlementOut(BaseModel):
@@ -207,7 +273,8 @@ class ExportFeeOut(BaseModel):
 
 class ExportReceiptOut(BaseModel):
     """One receipt the patron was given, voided ones included; the receipt number is `id`.
-    What it paid on each fee is under that fee's `settlements`."""
+    What it paid on each fee is under that fee's `settlements`. `for_another` marks money
+    another person brought for the patron, `payer_name` naming them where they agreed."""
 
     id: int
     currency: str
@@ -219,6 +286,8 @@ class ExportReceiptOut(BaseModel):
     voided_at: UtcDateTime | None = None
     voided_by: str | None = None
     void_reason: str | None = None
+    for_another: bool = False
+    payer_name: str | None = None
 
 
 class ExportRefundOut(BaseModel):
@@ -326,6 +395,19 @@ class ExportHoldOut(BaseModel):
     pickup_id: int | None = None
 
 
+class ExportListedOut(BaseModel):
+    """One title on the patron's own private list, in the export (ticket 886).
+
+    Titled whoever owns the copies, as a hold is (Q234): the patron named it
+    through a public copy.
+    """
+
+    id: int
+    title: str
+    author: str | None = None
+    added_at: UtcDateTime
+
+
 #: What the export leaves out, and why, written into every file so that the
 #: admin answering an access request knows what else to say. **Each line names
 #: a field or table that exists**: a new table about a patron joins the export
@@ -343,7 +425,16 @@ LEFT_OUT: Final = (
     "own dates, and the link is the desk's bookkeeping, saying nothing the two rows do not.",
     "The print queue: `print_job_items` holds only the id of a pickup, a copy or a patron's card "
     "waiting to print, for at most a week after it was sent, and an erasure deletes it with the patron.",
+    "Desk hold codes: `desk_hold_codes` holds only digests of the code a record showed and of the "
+    "hold it gave one device, each ending ten minutes after it was made.",
+    "The notice stamps: a loan's `patron_notified_at` and `due_soon_notified_at`, a pickup's "
+    "`patron_notified_at` and `lapsing_notified_at`, and the registration's `expiry_notified_on`, "
+    "when each notice reached the patron or, for the last, passed over one with no address. They are "
+    "the mailer's bookkeeping, so one notice goes once, and say only that a mail went out about a "
+    "loan, a pickup or an end the file lists already.",
     "In `record`, `open_loans` lists only the copies the exporting admin may see; `loans` lists every loan.",
+    "In `listed`, only the titles the public catalogue shows now, as the patron's own list does: an "
+    "entry whose title it no longer shows, or every entry while it is unpublished, is kept but not named.",
 )
 
 
@@ -352,10 +443,12 @@ class PatronExportOut(BaseModel):
 
     The register's record with its contact, account and waiting code; every
     loan retention keeps; every fee with its settlements, every receipt and
-    refund, every loan request, pickup and hold, and every typed card request
+    refund, every loan request, pickup and hold, every title on their private
+    list the public catalogue shows, and every typed card request
     refused; the account's sessions and codes, never a secret; the calendar
     years the patron borrowed in, which the statistics keep after the loans
-    are gone; and **every staff note**, which
+    are gone; every mail sent to them (ticket 891); every report of a problem
+    with a record not yet marked done (ticket 887); and **every staff note**, which
     the patron never sees on a screen but may ask to read. A loan, a fee on
     one, a loan request, a pickup and a hold are titled even where the copy is
     another member's private book (Q234, Q238).
@@ -372,6 +465,8 @@ class PatronExportOut(BaseModel):
     requests: list[ExportRequestOut]
     pickups: list[ExportPickupOut]
     holds: list[ExportHoldOut]
+    #: The titles on the patron's own private list, the latest kept first.
+    listed: list[ExportListedOut]
     refused_requests: list[RefusedRequestOut]
     sessions: list[ExportSessionOut]
     codes: list[ExportCodeOut]
@@ -379,4 +474,9 @@ class PatronExportOut(BaseModel):
     #: least once, oldest first: no copy, no date and no count is kept.
     borrower_years: list[int]
     notes: list[PatronNoteOut]
+    #: Every mail sent to the patron that retention keeps, newest first.
+    messages: list[PatronMessageOut]
+    #: Every problem with a record the patron reported that staff have not yet
+    #: marked done, oldest first (ticket 887): the patron's own words.
+    record_reports: list[ExportRecordReportOut]
     left_out: list[str]

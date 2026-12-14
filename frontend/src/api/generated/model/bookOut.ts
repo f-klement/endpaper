@@ -46,6 +46,8 @@ export interface BookOut {
   added_by?: UserOut | null;
   author: string | null;
   authors?: string[];
+  call_number?: string | null;
+  call_number_prefix: string | null;
   categories?: string[];
   classifications?: ClassificationOut[];
   collection_id?: number | null;

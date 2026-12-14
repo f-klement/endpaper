@@ -107,6 +107,9 @@ TREE_GUARDS = {
     "TestTheRouteHandlerPopulationIsDerivedTwice": ("application_modules",),
 }
 
+#: The guards here a builder runs before each commit, the structural run (`corpus.py`).
+STRUCTURAL_GUARDS = ("TestAOneTimeCodeIsServedOnlyWhereItIsNamed", "TestEveryTableIsInTheDataModelDocument")
+
 
 def _docstring_nodes(tree: ast.Module) -> set[ast.AST]:
     """Every string constant that is a module, class or function docstring.
@@ -6841,14 +6844,15 @@ class TestTheMarkdownWalkReadsWhatTheRepositoryVersions:
 
 
 class TestAOneTimeCodeIsServedOnlyWhereItIsNamed:
-    """A recovery code reaches the one response that exists to carry it.
+    """A one time code reaches the one response that exists to carry it.
 
     The same mechanism as `TestAnAddressIsServedOnlyWhereItIsNamed` and for a
-    sharper reason: a code is a credential for the hour it lives, and it exists
-    in plaintext exactly once, in the response to an approval. It is stored as a
-    bcrypt hash, so no route **could** serve it a second time from the database;
-    what this rule stops is a second response carrying it forward from the one
-    that may, which no amount of hashing prevents.
+    sharper reason: a code is a credential for as long as it lives, and it
+    exists in plaintext exactly once, in the response that issues it. It is
+    stored as a digest (bcrypt or SHA-256), so no route **could** serve it a
+    second time from the database; what this rule stops is a second response
+    carrying it forward from the one that may, which no amount of hashing
+    prevents.
 
     **Both schema modes**, because a request body naming a code is fine and a
     response naming one is not, and the two are told apart by which model it is
@@ -6874,6 +6878,8 @@ class TestAOneTimeCodeIsServedOnlyWhereItIsNamed:
         "DeviceApprove": "the body an admin approves a waiting device with",
         "PatronReset": "the body a patron spends a reset code with",
         "PatronEmailCodeIn": "the body a patron confirms a new address with",
+        "DeskHoldCodeOut": "the mint response, which is where a desk hold code exists once",
+        "DeskHoldIn": "the body a phone or station spends a desk hold code with",
     }
 
     CODE_FIELD = "code"
@@ -6901,7 +6907,7 @@ class TestAOneTimeCodeIsServedOnlyWhereItIsNamed:
         assert not offenders, (
             "These put a one time code on the wire and are not one of the "
             f"schemas that may: {offenders}. A code is a credential and exists "
-            "in plaintext once, in the approval response. Serve it from "
+            "in plaintext once, in the response that issues it. Serve it from "
             + "; ".join(f"{name} ({why})" for name, why in self.CODE_MODELS.items())
             + " instead."
         )
@@ -11082,7 +11088,9 @@ class TestOnlyTheLendingDeskNamesReturnedAt:
             "order, and the switch that forgets the loans already back. "
             "`unavailable_on` is the open filter beside a live pickup, whether a "
             "copy is in, for ids in hand. `oldest_back` is the statistics' oldest "
-            "return retention has kept (SYS4), over the whole table as the cutoff is"
+            "return retention has kept (SYS4), over the whole table as the cutoff is. "
+            "`reshelving_on` is the returns within the reshelving time, a cutoff "
+            "over ids in hand as `unavailable_on`"
         ),
         "notifications.py": (
             "`_open_loan_clauses`, the part of `overdue_clauses` that does not "
@@ -11136,6 +11144,8 @@ class TestOnlyTheLendingDeskNamesReturnedAt:
         column; this one reads its value, `min(returned_at)`, and no existing
         site hands a value out. Reaching it through `NEWEST_BACK_FIRST` or
         `_COUNTED` would hide the name from this count rather than remove it.
+        Eighteen since `reshelving_on`, the returns within the reshelving time:
+        a cutoff as in `back_since`, over ids with no viewer, as `unavailable_on`.
 
         **It is also the only tripwire on a new use inside `lending.py`.** Both
         allowlists here are keyed on the module, so a function added beside
@@ -11145,7 +11155,7 @@ class TestOnlyTheLendingDeskNamesReturnedAt:
         the figure and this is what failed, and a mutation of `is_open` took it
         one under and this is what failed."""
         found = _names_returned_at(application_sources()["lending.py"])
-        assert len(found) == 17, found
+        assert len(found) == 18, found
         assert set(self.NAMES_RETURNED_AT) < set(application_sources())
 
     @pytest.mark.parametrize(
@@ -11187,13 +11197,17 @@ class TestOnlyTheLendingDeskNamesReturnedAt:
 
 
 class TestTheLendingCycleStaysPlain:
-    """`lending` and `notifications` import each other, and only a plain
-    `import` on both sides makes that work.
+    """`lending` imports `notifications` and `printing`, each of which imports
+    it back, and only a plain `import` on both sides of each pair makes that
+    work.
 
     `build_digest` reads the clock facts from `lending`, and `Loans.overdue`
     calls the predicate in `notifications`. Both are settled: the predicate has
     five callers and a clause the Python form cannot carry, so it stays where
-    it is, and the door calls it rather than absorbing it.
+    it is, and the door calls it rather than absorbing it. `printing` reads
+    whether a pickup is open, and `lending` queues the slip of every pickup it
+    files (`printing.slip_filed`), so no door that files one can forget the
+    switch.
 
     A plain `import X` binds the module object and defers every attribute read
     to call time, so the cycle resolves whichever side is imported first. A
@@ -11211,10 +11225,15 @@ class TestTheLendingCycleStaysPlain:
     `serialisation.py` does `from lending import Loans`, so an
     `import serialisation` added to `notifications.py` closes a three module
     ring whose third side is a `from` form, and whichever order the interpreter
-    starts in decides whether it survives. `CYCLE` is a pair rather than a
+    starts in decides whether it survives. `CYCLES` holds pairs rather than a
     derivation, so nothing here reports it. Deriving the ring instead was
     refused as more machinery than the one edit it would catch, and the edit is
-    named here instead.
+    named here instead. The printing pair has them too: `lending`'s `import
+    printing` reaches every module `printing` imports, so a `from lending
+    import` added to any of them, `fees.py` and `patrons.py` today, is an
+    ImportError when `lending` is imported first, for any name `lending`
+    defines below its `import printing`. Neither is a pair here because
+    `lending` does not import it directly, which the arm below would refuse.
 
     **Measured 2026-09-17, both directions, because the ring is loud in one and
     silent in the other.** `import serialisation` added to `lending.py` does not
@@ -11224,32 +11243,34 @@ class TestTheLendingCycleStaysPlain:
     direction a person would reach for first is the one nothing here catches.
     """
 
-    CYCLE = ("lending.py", "notifications.py")
+    CYCLES = (("lending.py", "notifications.py"), ("lending.py", "printing.py"))
 
-    def test_neither_side_reaches_into_the_other_with_a_from_import(self):
+    @pytest.mark.parametrize("cycle", CYCLES, ids=["notifications", "printing"])
+    def test_neither_side_reaches_into_the_other_with_a_from_import(self, cycle):
         sources = application_sources()
         offences = []
-        for name in self.CYCLE:
-            other = next(o for o in self.CYCLE if o != name).removesuffix(".py")
+        for name in cycle:
+            other = next(o for o in cycle if o != name).removesuffix(".py")
             offences += [
                 f"{name}:{node.lineno}"
                 for node in ast.walk(ast.parse(sources[name]))
                 if isinstance(node, ast.ImportFrom) and node.module == other
             ]
         assert offences == [], (
-            f"{offences}: `lending` and `notifications` import each other, so "
+            f"{offences}: {cycle[0]} and {cycle[1]} import each other, so "
             "each must bind the other as a module and read its attributes at "
             "call time. A `from` form on both sides is an ImportError at "
             "startup."
         )
 
-    def test_the_cycle_is_really_there(self):
+    @pytest.mark.parametrize("cycle", CYCLES, ids=["notifications", "printing"])
+    def test_the_cycle_is_really_there(self, cycle):
         """Anti vacuity. With either import gone the rule above passes for a
         reason that has nothing to do with what it claims, and the next person
         to add a `from` form gets no warning."""
         sources = application_sources()
-        for name in self.CYCLE:
-            other = next(o for o in self.CYCLE if o != name).removesuffix(".py")
+        for name in cycle:
+            other = next(o for o in cycle if o != name).removesuffix(".py")
             # The module body, not `ast.walk`, and the difference is what the
             # claim is about. A deferred `import notifications` inside
             # `Loans.overdue` satisfies a walk and leaves no cycle at import

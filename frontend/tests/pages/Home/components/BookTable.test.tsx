@@ -285,6 +285,28 @@ describe("BookTable, the cataloguer's columns", () => {
     );
   });
 
+  it("leads the call number with its collection's prefix", () => {
+    renderTable({
+      books: [{ ...CATALOGUED(), call_number_prefix: "REF" }],
+      columns: ["title", "callNumber"],
+    });
+
+    expect(cell(/Call number/)).toHaveTextContent(
+      "REF Dewey 155.9042 · Library of Congress BF575.S75 E64 2022",
+    );
+  });
+
+  it("shows a copy's own call number in place of its title's", () => {
+    renderTable({
+      books: [
+        { ...CATALOGUED(), call_number_prefix: "REF", call_number: "030 BRI" },
+      ],
+      columns: ["title", "callNumber"],
+    });
+
+    expect(cell(/Call number/).textContent).toBe("REF 030 BRI");
+  });
+
   it("keeps the subjects out of the call number", () => {
     // The split is `ClassificationScheme`'s own: GND is an authority file
     // rather than a shelf order, and an LCSH heading is a phrase.

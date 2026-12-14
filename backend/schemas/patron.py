@@ -404,6 +404,43 @@ class PatronEmailCodeIn(BaseModel):
     code: Annotated[str, Field(min_length=1, max_length=CODE_MAX)]
 
 
+class PatronRenewalIn(BaseModel):
+    """A free patron's registration renewed for a year (ticket 877)."""
+
+    #: The registration end the staff member saw: refused with 409
+    #: `registration_moved` once it has moved, so a repeated renewal moves
+    #: nothing.
+    expires_on: date
+
+
+class PatronBatchEdit(BaseModel):
+    """One category, one expiry or both, set on every patron selected (ticket 882).
+
+    A field left out is left alone; null clears it, as on `PatronUpdate`. One
+    of the two is sent, or there is nothing to do and the request is a 422.
+    """
+
+    #: The bound `CardRequest.patron_ids` has, for the same reason.
+    patron_ids: list[RowIdField] = Field(min_length=1, max_length=500)
+    category_id: CategoryId = None
+    expires_on: date | None = None
+
+    @model_validator(mode="after")
+    def _changes_something(self) -> Self:
+        if not self.model_fields_set & {"category_id", "expires_on"}:
+            raise ValueError("A batch edit sets a category, an expiry or both.")
+        return self
+
+
+class PatronBatchOut(BaseModel):
+    """What a batch edit did: `unchanged` already held what was sent, and
+    `skipped` counts the ids no patron carries, erased since they were selected."""
+
+    updated: int = Field(ge=0)
+    unchanged: int = Field(ge=0)
+    skipped: int = Field(ge=0)
+
+
 class PatronUpdatedOut(PatronOut):
     """A patron's record after an admin's edit, with whether the patron was told of it."""
 

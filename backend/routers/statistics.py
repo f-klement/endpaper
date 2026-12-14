@@ -37,6 +37,7 @@ from schemas.statistics import (
     StatisticsCollectionsOut,
     StatisticsCounterIssuedOut,
     StatisticsCounterOut,
+    StatisticsDeviceDaysOut,
     StatisticsIdleOut,
     StatisticsLentOut,
     StatisticsMonthOut,
@@ -66,6 +67,7 @@ from schemas.statistics import (
     StatisticsTileOut,
     StatisticsTillTotalOut,
     StatisticsUncheckedOut,
+    StatisticsUptimeOut,
     StatisticsVisitDayOut,
     StatisticsVisitMonthOut,
     StatisticsVisitsImportOut,
@@ -240,6 +242,25 @@ def read_file_saturation(db: DbSession, user: CurrentUser, chosen: Chosen) -> St
         days=found.days,
         total=found.total,
         files=[StatisticsSaturatedOut.model_validate(row, from_attributes=True) for row in found.files],
+    )
+
+
+@router.get("/device-uptime", response_model=StatisticsUptimeOut, dependencies=[Depends(require_admin)])
+def read_device_uptime(db: DbSession, chosen: Chosen) -> StatisticsUptimeOut:
+    """Each joined Lectern's share online per day, over the whole months inside the period (DEV2).
+
+    Admin only, as the DEV2 tile is: a station is one member's (owner, Q302).
+    400 for a period refused (`_chosen`).
+    """
+    found = analytics.device_uptime(db, chosen.span, _now())
+    return StatisticsUptimeOut(
+        period=_span(chosen.span),
+        complete=found.complete,
+        first=found.first,
+        devices=[
+            StatisticsDeviceDaysOut(station_id=row.station_id, label=row.label, shares=list(row.shares))
+            for row in found.devices
+        ],
     )
 
 

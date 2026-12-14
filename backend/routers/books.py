@@ -65,6 +65,7 @@ import metadata
 import open_access
 import openurl
 import pending_headings
+import printing
 import recognition
 import settings_store
 import tallies
@@ -2255,8 +2256,10 @@ def _create_book(payload: BookCreate, current_user: User, db: Session, conflict:
     # number it was added with (owner, Q43). The flush gives the row the id the
     # number is minted from.
     db.flush()
-    book.take_accession()
-    tallies.count_holding(db, book, None, datetime.now(UTC).replace(tzinfo=None))
+    at = datetime.now(UTC).replace(tzinfo=None)
+    if book.take_accession():
+        printing.queue_labels(db, [book.id], at)
+    tallies.count_holding(db, book, None, at)
     # This commit runs the cover removals of the instances the purged holders
     # took with them, which is why it comes before `_store_cover`. At head
     # neither engine gives a deleted instance's id to a new one. Should
@@ -2737,7 +2740,7 @@ def _bulk_assign_accession(
     for that copy alone rather than as a 500 for the whole selection. The
     upgrade `e830f2c6b9a3` skips such a copy the same way.
     """
-    numbered = 0
+    numbered: list[int] = []
     for book in books:
         try:
             with db.begin_nested():
@@ -2745,8 +2748,12 @@ def _bulk_assign_accession(
                 db.flush()
         except IntegrityError:
             continue
-        numbered += took
-    return numbered, len(books) - numbered
+        if took:
+            numbered.append(book.id)
+    # One job per label for the selection, after the loop: a savepoint rolled
+    # back above has numbered nothing, so no label is queued for it.
+    printing.queue_labels(db, numbered, datetime.now(UTC).replace(tzinfo=None))
+    return len(numbered), len(books) - len(numbered)
 
 
 def _require_tag(db: Session, value: str | int | None, viewer_id: int) -> Tag:
@@ -5652,8 +5659,10 @@ def add_copy(
     db.add(copy)
     # For `_create_book`'s reason: numbered in the transaction that adds it.
     db.flush()
-    copy.take_accession()
-    tallies.count_holding(db, copy, None, datetime.now(UTC).replace(tzinfo=None))
+    at = datetime.now(UTC).replace(tzinfo=None)
+    if copy.take_accession():
+        printing.queue_labels(db, [copy.id], at)
+    tallies.count_holding(db, copy, None, at)
     db.commit()
     db.refresh(copy)
 
@@ -7878,6 +7887,7 @@ def _edit_ownership(
     or a find committing between the read and the write is not overwritten,
     which would set or clear lost past its verbs (ticket 844).
     """
+    had_a_number = book.accession is not None
     try:
         lending.edit_ownership(db, book, to, reason, at)
     except lending.OwnershipMoved as moved:
@@ -7885,6 +7895,10 @@ def _edit_ownership(
             status_code=status.HTTP_409_CONFLICT,
             detail={"message": "This copy changed while it was being edited.", "code": OWNERSHIP_MOVED},
         ) from moved
+    # `Book.change_ownership` numbers a copy that came to be held; it says
+    # nothing back, so the number appearing is what tells.
+    if not had_a_number and book.accession is not None:
+        printing.queue_labels(db, [book.id], at)
 
 
 def _refuse_lost_by_verb(book: Book, wanted: OwnershipStatus) -> None:

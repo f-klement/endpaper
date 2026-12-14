@@ -82,6 +82,31 @@ describe("LendingSettingsPage", () => {
     });
   });
 
+  it("saves a reshelving time of 0, which turns the state off", async () => {
+    api.on("/api/settings/features", {
+      body: {
+        goodreads_lookup_enabled: false,
+        default_locale: "en",
+        library_mode: true,
+      },
+    });
+    api.on(/\/api\/settings$/, {
+      body: { ...SETTINGS, reshelving_hours: 4 },
+    });
+    const user = userEvent.setup();
+    render();
+
+    fireEvent.change(
+      await screen.findByLabelText("Hours a returned copy is being reshelved"),
+      { target: { value: "0" } },
+    );
+    await user.click(screen.getByRole("button", { name: "Save hours" }));
+
+    expect(api.lastCall(/\/api\/settings$/, "PUT")?.body).toEqual({
+      reshelving_hours: 0,
+    });
+  });
+
   it("says plainly that it is admin only rather than showing an error", async () => {
     api.on(
       /\/api\/settings$/,

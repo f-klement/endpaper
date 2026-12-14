@@ -432,6 +432,9 @@ describe("PatronsPage", () => {
         open_fees: [],
         notes: [],
         refused_requests: [],
+        paid_by_others: [],
+        messages: [],
+        messages_more: false,
       },
     });
     renderWithProviders(<PatronsPage isAdmin />);
@@ -818,15 +821,15 @@ describe("PatronsPage, library cards", () => {
 
     await user.click(
       await screen.findByRole("checkbox", {
-        name: "Select Ada Lovelace for printing a card",
+        name: "Select Ada Lovelace",
       }),
     );
     await user.click(
       screen.getByRole("checkbox", {
-        name: "Select Grace Hopper for printing a card",
+        name: "Select Grace Hopper",
       }),
     );
-    expect(screen.getByText("Selected for cards: 2")).toBeInTheDocument();
+    expect(screen.getByText("Selected: 2")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Print their cards" }));
 
     expect(
@@ -867,13 +870,13 @@ describe("PatronsPage, library cards", () => {
     searchFor("ada");
     await user.click(
       await screen.findByRole("checkbox", {
-        name: "Select Ada Lovelace for printing a card",
+        name: "Select Ada Lovelace",
       }),
     );
     searchFor("grace");
     await user.click(
       await screen.findByRole("checkbox", {
-        name: "Select Grace Hopper for printing a card",
+        name: "Select Grace Hopper",
       }),
     );
     await user.click(screen.getByRole("button", { name: "Print their cards" }));
@@ -894,6 +897,72 @@ describe("PatronsPage, library cards", () => {
       name: "Lovelace, Ada",
     });
     expect(heading.closest("label")).toBeNull();
+  });
+
+  it("changes the expiry of every patron ticked and says what it did", async () => {
+    api
+      .on("/api/fees/categories", { body: [] })
+      .on(SEARCH, { body: [makePatron()] }, "POST")
+      .on(
+        "/api/patrons/batch",
+        { body: { updated: 1, unchanged: 0, skipped: 0 } },
+        "POST",
+      );
+    renderWithProviders(<PatronsPage isAdmin />);
+    const user = userEvent.setup();
+    searchFor("ada");
+
+    await user.click(
+      await screen.findByRole("checkbox", { name: "Select Ada Lovelace" }),
+    );
+    await user.click(
+      screen.getByRole("button", { name: "Change category or expiry" }),
+    );
+    await user.selectOptions(
+      screen.getByRole("combobox", { name: "Registered until" }),
+      "clear",
+    );
+    await user.click(screen.getByRole("button", { name: "Apply" }));
+
+    expect(
+      await screen.findByText(
+        "Changed: 1. Already so: 0. No longer registered: 0.",
+      ),
+    ).toBeInTheDocument();
+    expect(api.lastCall("/api/patrons/batch", "POST")?.body).toEqual({
+      patron_ids: [7],
+      expires_on: null,
+    });
+  });
+
+  it("asks for the search again once a batch edit lands", async () => {
+    api
+      .on("/api/fees/categories", { body: [] })
+      .on(SEARCH, { body: [makePatron()] }, "POST")
+      .on(
+        "/api/patrons/batch",
+        { body: { updated: 1, unchanged: 0, skipped: 0 } },
+        "POST",
+      );
+    const searches = () =>
+      api.calls.filter((call) => call.url.includes(SEARCH)).length;
+    renderWithProviders(<PatronsPage isAdmin />);
+    const user = userEvent.setup();
+    searchFor("ada");
+    await user.click(
+      await screen.findByRole("checkbox", { name: "Select Ada Lovelace" }),
+    );
+    const before = searches();
+    await user.click(
+      screen.getByRole("button", { name: "Change category or expiry" }),
+    );
+    await user.selectOptions(
+      screen.getByRole("combobox", { name: "Registered until" }),
+      "clear",
+    );
+    await user.click(screen.getByRole("button", { name: "Apply" }));
+
+    await waitFor(() => expect(searches()).toBeGreaterThan(before));
   });
 
   it("offers no card to print outside library mode", async () => {

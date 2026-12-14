@@ -114,7 +114,7 @@
         "type": "object"
       },
       "AccruedFeeOut": {
-        "description": "The fee a return on the record just wrote, for the desk's popup (Q136).\n\nOn the record and nowhere else, since the record already shows the\nviewer what is owed: the counter's own desk shows no money.",
+        "description": "The fee a return on the record just wrote, for the desk's popup (Q136).\n\nOn the record, and on a member's phone holding the patron (Q348), since\nthe member there may see what is owed: the counter's own desk, a\nstation's included, shows no money. `patron_id` is whom the popup's\npayment is for, which a holding phone is told nowhere else.",
         "properties": {
           "amount_minor": {
             "title": "Amount Minor",
@@ -131,10 +131,15 @@
           "owed_minor": {
             "title": "Owed Minor",
             "type": "integer"
+          },
+          "patron_id": {
+            "title": "Patron Id",
+            "type": "integer"
           }
         },
         "required": [
           "fee_id",
+          "patron_id",
           "amount_minor",
           "owed_minor",
           "currency"
@@ -1254,6 +1259,17 @@
             "title": "Authors",
             "type": "array"
           },
+          "call_number": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Call Number"
+          },
           "categories": {
             "default": [],
             "items": {
@@ -1963,6 +1979,18 @@
               }
             ],
             "title": "Author"
+          },
+          "call_number": {
+            "anyOf": [
+              {
+                "maxLength": 120,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Call Number"
           },
           "categories": {
             "default": [],
@@ -2734,6 +2762,28 @@
             "title": "Authors",
             "type": "array"
           },
+          "call_number": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Call Number"
+          },
+          "call_number_prefix": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Call Number Prefix"
+          },
           "categories": {
             "default": [],
             "items": {
@@ -3205,6 +3255,7 @@
           "added_at",
           "active_loan",
           "collection_name",
+          "call_number_prefix",
           "copy_count",
           "discuss_with",
           "my_status",
@@ -4361,6 +4412,38 @@
         "title": "ClosedDaysOut",
         "type": "object"
       },
+      "Closure": {
+        "description": "Days the library is closed, `first` to `last` inclusive: once, or\nwhere `yearly` on the same dates every year from `first`'s year on. No\n`last` is the one day. A yearly closure may run over New Year, Christmas\nto Epiphany. **One from 29 February closes only in a leap year**, since\nother years have no such day to start on.",
+        "properties": {
+          "first": {
+            "format": "date",
+            "title": "First",
+            "type": "string"
+          },
+          "last": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last"
+          },
+          "yearly": {
+            "default": false,
+            "title": "Yearly",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "first"
+        ],
+        "title": "Closure",
+        "type": "object"
+      },
       "CodeDelivery": {
         "description": "How a patron's code reached them, which the desk's Account box shows.",
         "enum": [
@@ -4431,6 +4514,39 @@
         "title": "CollectionCreate",
         "type": "object"
       },
+      "CollectionMovesIn": {
+        "description": "Where a copy filed in one collection moves by itself, and after how many\ndays since it was added (ticket 869): both, or neither to stop it.\n\nIts own body and its own route for `CollectionAccessIn`'s reason: an admin's.",
+        "properties": {
+          "moves_after_days": {
+            "anyOf": [
+              {
+                "maximum": 3650.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Moves After Days"
+          },
+          "moves_to_collection_id": {
+            "anyOf": [
+              {
+                "maximum": 2147483647.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Moves To Collection Id"
+          }
+        },
+        "title": "CollectionMovesIn",
+        "type": "object"
+      },
       "CollectionOut": {
         "description": "A named part of the shelf, and how much of it the caller can see.\n\n**Both fields are the caller's view, and the row set is too.** `book_count`\nis filtered by `visible_to`, like every other count this API serves; an\nunfiltered one would announce that somebody's private books exist and how\nmany. The rows this appears in are filtered by the same question one level\nout, so a collection nothing the caller may see is filed in is absent\nrather than present with a zero. `shelving.Shelving` decides both.\n\nOne consequence for a reader of the wire: a `book_count` of 0 means the\ncollection is empty, or holds only books the caller can see in the trash.\nIt no longer means \"or holds books you cannot see\".",
         "properties": {
@@ -4443,9 +4559,42 @@
             "title": "Book Count",
             "type": "integer"
           },
+          "call_number_prefix": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Call Number Prefix"
+          },
           "id": {
             "title": "Id",
             "type": "integer"
+          },
+          "moves_after_days": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Moves After Days"
+          },
+          "moves_to_collection_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Moves To Collection Id"
           },
           "name": {
             "title": "Name",
@@ -4458,6 +4607,25 @@
           "access"
         ],
         "title": "CollectionOut",
+        "type": "object"
+      },
+      "CollectionPrefixIn": {
+        "description": "The call number prefix of one collection, or null for none (ticket 870).\n\nIts own route rather than a field on `CollectionUpdate`, whose name is\nrequired: a prefix is set without retyping the name. Any member's, as a\nrename is.",
+        "properties": {
+          "call_number_prefix": {
+            "anyOf": [
+              {
+                "maxLength": 20,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Call Number Prefix"
+          }
+        },
+        "title": "CollectionPrefixIn",
         "type": "object"
       },
       "CollectionStat": {
@@ -4543,6 +4711,35 @@
         "title": "ContactNotice",
         "type": "string"
       },
+      "CopyCallNumberOut": {
+        "description": "One held copy's call number as a reader in library mode is shown it\n(owner, Q356): its shelf's prefix and its own number, each null for none.\n\n**Never both null**: a copy with neither files under its title's class\nnumbers, which the record already carries, so it is left out. A prefix\nwith no own number leads the title's class number, as the copy's spine\nlabel prints it; the client joins the two.",
+        "properties": {
+          "number": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Number"
+          },
+          "prefix": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Prefix"
+          }
+        },
+        "title": "CopyCallNumberOut",
+        "type": "object"
+      },
       "CopyCreate": {
         "description": "Another copy of a book already in the catalogue.\n\nCarries only what differs between two copies of one title. Everything about\nthe *work* (title, author, ISBN, cover, series, description) is taken from\nthe book being copied rather than accepted here, because a payload that\ncould restate them is a payload that can disagree with them, and two rows\nclaiming to be copies of each other while naming different books is a state\nnothing else in this app knows how to render.\n\n`is_private` is absent for a sharper reason: it is inherited from the\nsource. A copy of somebody's private book that came back public would\ndisclose the book, and this is the one field where the caller getting their\nway is a privacy leak rather than a preference. The copy belongs to whoever\nadded it, so `PATCH /api/books/{id}/privacy` can change it afterwards.",
         "properties": {
@@ -4555,6 +4752,18 @@
                 "type": "null"
               }
             ]
+          },
+          "call_number": {
+            "anyOf": [
+              {
+                "maxLength": 120,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Call Number"
           },
           "collection_id": {
             "anyOf": [
@@ -5146,6 +5355,11 @@
             "title": "Is Overdue",
             "type": "boolean"
           },
+          "is_reshelving": {
+            "default": false,
+            "title": "Is Reshelving",
+            "type": "boolean"
+          },
           "location": {
             "anyOf": [
               {
@@ -5174,6 +5388,61 @@
           "is_out"
         ],
         "title": "DeskCopyOut",
+        "type": "object"
+      },
+      "DeskHoldCodeOut": {
+        "description": "A desk hold code for one patron (Q137), shown on their record as a QR code.\n\nSpent once, by the first phone or station to send it before\n`expires_at`.",
+        "properties": {
+          "code": {
+            "title": "Code",
+            "type": "string"
+          },
+          "expires_at": {
+            "format": "date-time",
+            "title": "Expires At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "expires_at"
+        ],
+        "title": "DeskHoldCodeOut",
+        "type": "object"
+      },
+      "DeskHoldIn": {
+        "description": "A desk hold code a phone or station read off a patron's record.",
+        "properties": {
+          "code": {
+            "maxLength": 64,
+            "title": "Code",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code"
+        ],
+        "title": "DeskHoldIn",
+        "type": "object"
+      },
+      "DeskHoldOut": {
+        "description": "The hold a spent code gave this device: sent with every scan, and ended at `expires_at`.\n\nEach scan under the hold moves its end to ten minutes from that scan\n(Q347). Nothing naming the patron, since the device's screen may face the\nqueue.",
+        "properties": {
+          "expires_at": {
+            "format": "date-time",
+            "title": "Expires At",
+            "type": "string"
+          },
+          "hold": {
+            "title": "Hold",
+            "type": "string"
+          }
+        },
+        "required": [
+          "hold",
+          "expires_at"
+        ],
+        "title": "DeskHoldOut",
         "type": "object"
       },
       "DeskResultOut": {
@@ -6250,6 +6519,42 @@
         "title": "ExportHoldOut",
         "type": "object"
       },
+      "ExportListedOut": {
+        "description": "One title on the patron's own private list, in the export (ticket 886).\n\nTitled whoever owns the copies, as a hold is (Q234): the patron named it\nthrough a public copy.",
+        "properties": {
+          "added_at": {
+            "format": "date-time",
+            "title": "Added At",
+            "type": "string"
+          },
+          "author": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Author"
+          },
+          "id": {
+            "title": "Id",
+            "type": "integer"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "title",
+          "added_at"
+        ],
+        "title": "ExportListedOut",
+        "type": "object"
+      },
       "ExportPickupOut": {
         "description": "One copy put aside for the patron, live or closed, in the export.\n\nTitled whoever owns the copy, as the patron's own loans are (Q234): the\nhold was theirs. `state` is as stored, so a `ready` row past `expires_at`\nreads `ready` until a write stores `lapsed`.",
         "properties": {
@@ -6371,7 +6676,7 @@
         "type": "object"
       },
       "ExportReceiptOut": {
-        "description": "One receipt the patron was given, voided ones included; the receipt number is `id`.\nWhat it paid on each fee is under that fee's `settlements`.",
+        "description": "One receipt the patron was given, voided ones included; the receipt number is `id`.\nWhat it paid on each fee is under that fee's `settlements`. `for_another` marks money\nanother person brought for the patron, `payer_name` naming them where they agreed.",
         "properties": {
           "at_station": {
             "title": "At Station",
@@ -6381,12 +6686,28 @@
             "title": "Currency",
             "type": "string"
           },
+          "for_another": {
+            "default": false,
+            "title": "For Another",
+            "type": "boolean"
+          },
           "id": {
             "title": "Id",
             "type": "integer"
           },
           "method": {
             "$ref": "#/components/schemas/PaymentMethod"
+          },
+          "payer_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Payer Name"
           },
           "taken_at": {
             "format": "date-time",
@@ -6446,6 +6767,36 @@
           "at_station"
         ],
         "title": "ExportReceiptOut",
+        "type": "object"
+      },
+      "ExportRecordReportOut": {
+        "description": "One report a patron sent and staff have not yet marked done, in the export of that patron.",
+        "properties": {
+          "body": {
+            "title": "Body",
+            "type": "string"
+          },
+          "book_id": {
+            "title": "Book Id",
+            "type": "integer"
+          },
+          "id": {
+            "title": "Id",
+            "type": "integer"
+          },
+          "reported_at": {
+            "format": "date-time",
+            "title": "Reported At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "book_id",
+          "body",
+          "reported_at"
+        ],
+        "title": "ExportRecordReportOut",
         "type": "object"
       },
       "ExportRefundOut": {
@@ -8002,6 +8353,67 @@
           "in_building"
         ],
         "title": "HeldForOut",
+        "type": "object"
+      },
+      "HeldScanIn": {
+        "description": "A scan on a device holding a patron: the record's scan, with the device's hold.",
+        "properties": {
+          "acknowledge_fees_due": {
+            "default": false,
+            "title": "Acknowledge Fees Due",
+            "type": "boolean"
+          },
+          "acknowledge_held_for_another": {
+            "default": false,
+            "title": "Acknowledge Held For Another",
+            "type": "boolean"
+          },
+          "acknowledge_limit": {
+            "default": false,
+            "title": "Acknowledge Limit",
+            "type": "boolean"
+          },
+          "acknowledge_not_lendable": {
+            "default": false,
+            "title": "Acknowledge Not Lendable",
+            "type": "boolean"
+          },
+          "book_id": {
+            "anyOf": [
+              {
+                "maximum": 2147483647.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Book Id"
+          },
+          "hold": {
+            "maxLength": 64,
+            "title": "Hold",
+            "type": "string"
+          },
+          "scanned": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scanned"
+          }
+        },
+        "required": [
+          "hold"
+        ],
+        "title": "HeldScanIn",
         "type": "object"
       },
       "HighlightImportOut": {
@@ -9837,6 +10249,14 @@
               "type": "string"
             },
             "title": "Authors",
+            "type": "array"
+          },
+          "call_numbers": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/CopyCallNumberOut"
+            },
+            "title": "Call Numbers",
             "type": "array"
           },
           "categories": {
@@ -11684,6 +12104,27 @@
         "title": "NoteOut",
         "type": "object"
       },
+      "NoticesPdfIn": {
+        "description": "The overdue notice jobs to print by hand as one PDF, a letter per patron (ticket 876).",
+        "properties": {
+          "job_ids": {
+            "items": {
+              "maximum": 2147483647.0,
+              "minimum": 1.0,
+              "type": "integer"
+            },
+            "maxItems": 50,
+            "minItems": 1,
+            "title": "Job Ids",
+            "type": "array"
+          }
+        },
+        "required": [
+          "job_ids"
+        ],
+        "title": "NoticesPdfIn",
+        "type": "object"
+      },
       "OnlineLinkOut": {
         "description": "The URL, the link text the record gave, and what the link is to the Book.\n\nA fact about the object as a catalogue record, so it is visible exactly\nwhen the Book is: `PublicBookOut` carries the same three fields as\n`schemas.public.PublicOnlineLinkOut`. The client renders `url` only through\n`safeHref`.",
         "properties": {
@@ -12223,8 +12664,17 @@
         "type": "object"
       },
       "OpeningHours": {
-        "description": "The weekly table and the days that differ from it (owner, Q54).",
+        "description": "The weekly table, the days that differ from it (owner, Q54) and the\nclosures over a run of days or every year (ticket 889).\n\n**A dated exception outranks a closure, which outranks the week**, so one\ndated day may open inside a closure: a day's own entry is the most\nspecific thing said about it, as in Koha's calendar.",
         "properties": {
+          "closures": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/Closure"
+            },
+            "maxItems": 60,
+            "title": "Closures",
+            "type": "array"
+          },
           "exceptions": {
             "default": [],
             "items": {
@@ -12342,7 +12792,8 @@
           "patron_mail",
           "pickup_ready",
           "pickup_lapsing",
-          "due_soon"
+          "due_soon",
+          "expiry"
         ],
         "title": "OverdueSender",
         "type": "string"
@@ -12732,11 +13183,55 @@
         "title": "Page[VisitBookOut]",
         "type": "object"
       },
+      "PaidByAnotherOut": {
+        "description": "A payment another person brought to the desk for this patron (Q161).\n\n**The amount and the day, and the payer only where they agreed to be\nnamed**: never the member who took it, nor which fees it settled, so the\nline tells the patron the hatch was used and no more.\n\n`currency_exponent` is the currency's decimals by ISO 4217: the browser's\nown table differs for some codes, and would tell the patron a multiple\nof the amount.",
+        "properties": {
+          "amount_minor": {
+            "title": "Amount Minor",
+            "type": "integer"
+          },
+          "currency": {
+            "title": "Currency",
+            "type": "string"
+          },
+          "currency_exponent": {
+            "title": "Currency Exponent",
+            "type": "integer"
+          },
+          "paid_at": {
+            "format": "date-time",
+            "title": "Paid At",
+            "type": "string"
+          },
+          "payer_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Payer Name"
+          }
+        },
+        "required": [
+          "currency",
+          "currency_exponent",
+          "amount_minor",
+          "paid_at",
+          "payer_name"
+        ],
+        "title": "PaidByAnotherOut",
+        "type": "object"
+      },
       "PaperSize": {
-        "description": "A plain paper sheet a declared printer is loaded with, rather than a label stock.\n\nThe office sizes Q115 names; a slip's cut layout (ticket 825) is drawn\nonto one of these. A printer loaded with labels names a stock instead\n(`models.Printer`).",
+        "description": "A plain paper a declared printer is loaded with, rather than a label stock.\n\nThe office sheets and the two thermal rolls Q115 names; a slip format\n(`SlipFormat`) is drawn onto one of these. A printer loaded with labels\nnames a stock instead (`models.Printer`).",
         "enum": [
           "a4",
-          "a5"
+          "a5",
+          "roll_80",
+          "roll_58"
         ],
         "title": "PaperSize",
         "type": "string"
@@ -12792,6 +13287,79 @@
           "password_set_via"
         ],
         "title": "PatronAccountOut",
+        "type": "object"
+      },
+      "PatronBatchEdit": {
+        "description": "One category, one expiry or both, set on every patron selected (ticket 882).\n\nA field left out is left alone; null clears it, as on `PatronUpdate`. One\nof the two is sent, or there is nothing to do and the request is a 422.",
+        "properties": {
+          "category_id": {
+            "anyOf": [
+              {
+                "maximum": 2147483647.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Category Id"
+          },
+          "expires_on": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expires On"
+          },
+          "patron_ids": {
+            "items": {
+              "maximum": 2147483647.0,
+              "minimum": 1.0,
+              "type": "integer"
+            },
+            "maxItems": 500,
+            "minItems": 1,
+            "title": "Patron Ids",
+            "type": "array"
+          }
+        },
+        "required": [
+          "patron_ids"
+        ],
+        "title": "PatronBatchEdit",
+        "type": "object"
+      },
+      "PatronBatchOut": {
+        "description": "What a batch edit did: `unchanged` already held what was sent, and\n`skipped` counts the ids no patron carries, erased since they were selected.",
+        "properties": {
+          "skipped": {
+            "minimum": 0.0,
+            "title": "Skipped",
+            "type": "integer"
+          },
+          "unchanged": {
+            "minimum": 0.0,
+            "title": "Unchanged",
+            "type": "integer"
+          },
+          "updated": {
+            "minimum": 0.0,
+            "title": "Updated",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "updated",
+          "unchanged",
+          "skipped"
+        ],
+        "title": "PatronBatchOut",
         "type": "object"
       },
       "PatronCardLoanOut": {
@@ -12928,7 +13496,7 @@
         "type": "object"
       },
       "PatronCardOut": {
-        "description": "A patron's loans: those out, and those back that the library still keeps.\n\n`history` is the newest `routers.patron.CARD_LOANS_MAX` returns, of\n`history_total`, as far back as `history_days` (null: as far as any loan\nis kept). Empty while the patron asks to be forgotten.\n\n`loan_limit` and `request_limit` are the patron's own terms as they stand\nnow: how many loans and how many open requests the card may hold at once,\nnull for no limit. The figures alone, never which category set them\n(owner, Q144 of ticket 841).\n\n`refused_requests` is every request made with this card at a Lectern that\nfiled nothing, newest first, as the loan retention keeps them (Q291).",
+        "description": "A patron's loans: those out, and those back that the library still keeps.\n\n`history` is the newest `routers.patron.CARD_LOANS_MAX` returns, of\n`history_total`, as far back as `history_days` (null: as far as any loan\nis kept). Empty while the patron asks to be forgotten.\n\n`loan_limit` and `request_limit` are the patron's own terms as they stand\nnow: how many loans and how many open requests the card may hold at once,\nnull for no limit. The figures alone, never which category set them\n(owner, Q144 of ticket 841).\n\n`refused_requests` is every request made with this card at a Lectern that\nfiled nothing, newest first, as the loan retention keeps them (Q291).\n\n`paid_by_others` is every payment another person brought to the desk for\nthis patron, newest first, a voided one left out (Q161).",
         "properties": {
           "forgets_returned_loans": {
             "title": "Forgets Returned Loans",
@@ -12974,6 +13542,13 @@
             "title": "Open",
             "type": "array"
           },
+          "paid_by_others": {
+            "items": {
+              "$ref": "#/components/schemas/PaidByAnotherOut"
+            },
+            "title": "Paid By Others",
+            "type": "array"
+          },
           "refused_requests": {
             "items": {
               "$ref": "#/components/schemas/RefusedRequestOut"
@@ -13001,7 +13576,8 @@
           "forgets_returned_loans",
           "loan_limit",
           "request_limit",
-          "refused_requests"
+          "refused_requests",
+          "paid_by_others"
         ],
         "title": "PatronCardOut",
         "type": "object"
@@ -13487,7 +14063,7 @@
         "type": "object"
       },
       "PatronExportOut": {
-        "description": "What this application holds about one patron, for a right of access request (Q133).\n\nThe register's record with its contact, account and waiting code; every\nloan retention keeps; every fee with its settlements, every receipt and\nrefund, every loan request, pickup and hold, and every typed card request\nrefused; the account's sessions and codes, never a secret; the calendar\nyears the patron borrowed in, which the statistics keep after the loans\nare gone; and **every staff note**, which\nthe patron never sees on a screen but may ask to read. A loan, a fee on\none, a loan request, a pickup and a hold are titled even where the copy is\nanother member's private book (Q234, Q238).\n`left_out` says in the file what is not here, and why.",
+        "description": "What this application holds about one patron, for a right of access request (Q133).\n\nThe register's record with its contact, account and waiting code; every\nloan retention keeps; every fee with its settlements, every receipt and\nrefund, every loan request, pickup and hold, every title on their private\nlist the public catalogue shows, and every typed card request\nrefused; the account's sessions and codes, never a secret; the calendar\nyears the patron borrowed in, which the statistics keep after the loans\nare gone; every mail sent to them (ticket 891); every report of a problem\nwith a record not yet marked done (ticket 887); and **every staff note**, which\nthe patron never sees on a screen but may ask to read. A loan, a fee on\none, a loan request, a pickup and a hold are titled even where the copy is\nanother member's private book (Q234, Q238).\n`left_out` says in the file what is not here, and why.",
         "properties": {
           "borrower_years": {
             "items": {
@@ -13540,11 +14116,25 @@
             "title": "Left Out",
             "type": "array"
           },
+          "listed": {
+            "items": {
+              "$ref": "#/components/schemas/ExportListedOut"
+            },
+            "title": "Listed",
+            "type": "array"
+          },
           "loans": {
             "items": {
               "$ref": "#/components/schemas/RecordLoanOut"
             },
             "title": "Loans",
+            "type": "array"
+          },
+          "messages": {
+            "items": {
+              "$ref": "#/components/schemas/PatronMessageOut"
+            },
+            "title": "Messages",
             "type": "array"
           },
           "notes": {
@@ -13570,6 +14160,13 @@
           },
           "record": {
             "$ref": "#/components/schemas/PatronOut"
+          },
+          "record_reports": {
+            "items": {
+              "$ref": "#/components/schemas/ExportRecordReportOut"
+            },
+            "title": "Record Reports",
+            "type": "array"
           },
           "refunds": {
             "items": {
@@ -13610,11 +14207,14 @@
           "requests",
           "pickups",
           "holds",
+          "listed",
           "refused_requests",
           "sessions",
           "codes",
           "borrower_years",
           "notes",
+          "messages",
+          "record_reports",
           "left_out"
         ],
         "title": "PatronExportOut",
@@ -14155,6 +14755,60 @@
         "title": "PatronLateLoanOut",
         "type": "object"
       },
+      "PatronListOut": {
+        "description": "The titles on the patron's own private list, the latest kept first.",
+        "properties": {
+          "titles": {
+            "items": {
+              "$ref": "#/components/schemas/PatronListedOut"
+            },
+            "title": "Titles",
+            "type": "array"
+          }
+        },
+        "required": [
+          "titles"
+        ],
+        "title": "PatronListOut",
+        "type": "object"
+      },
+      "PatronListedOut": {
+        "description": "One title on the patron's own private list (ticket 886): what it is and when they kept it.\n\n**The title and author alone**, never which copy named it or where one\nstands. Named whatever became of its copies since, as a hold is.",
+        "properties": {
+          "added_at": {
+            "format": "date-time",
+            "title": "Added At",
+            "type": "string"
+          },
+          "author": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Author"
+          },
+          "id": {
+            "title": "Id",
+            "type": "integer"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "title",
+          "author",
+          "added_at"
+        ],
+        "title": "PatronListedOut",
+        "type": "object"
+      },
       "PatronLoanOut": {
         "description": "One loan a patron still holds, as their record lists it.\n`in_building` marks a reading room loan (ticket 848).",
         "properties": {
@@ -14276,6 +14930,45 @@
           "valid_until"
         ],
         "title": "PatronMeOut",
+        "type": "object"
+      },
+      "PatronMessageKind": {
+        "description": "Which mail went to a patron, as their message log keeps it (ticket 891, owner Q353).\n\n**Every mail sent to a patron**, so the record's list is complete and a desk\nmember never wrongly tells a patron nothing was mailed. A closed set for\n`OverdueSender`'s reason. The five tick notices share their sender's value,\nso `notifications` logs a sender by it.",
+        "enum": [
+          "patron_mail",
+          "pickup_ready",
+          "pickup_lapsing",
+          "due_soon",
+          "expiry",
+          "contact_changed",
+          "email_changed",
+          "email_code",
+          "invite_code",
+          "reset_code",
+          "password_changed",
+          "typed_request",
+          "overdue_letter"
+        ],
+        "title": "PatronMessageKind",
+        "type": "string"
+      },
+      "PatronMessageOut": {
+        "description": "One mail sent to the patron that the mail server accepted (ticket 891, owner Q353).\n\nWhich mail and when, and nothing else: `models.PatronMessage` says why.",
+        "properties": {
+          "kind": {
+            "$ref": "#/components/schemas/PatronMessageKind"
+          },
+          "sent_at": {
+            "format": "date-time",
+            "title": "Sent At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "sent_at"
+        ],
+        "title": "PatronMessageOut",
         "type": "object"
       },
       "PatronNoteIn": {
@@ -14796,6 +15489,17 @@
             "title": "Id",
             "type": "integer"
           },
+          "messages": {
+            "items": {
+              "$ref": "#/components/schemas/PatronMessageOut"
+            },
+            "title": "Messages",
+            "type": "array"
+          },
+          "messages_more": {
+            "title": "Messages More",
+            "type": "boolean"
+          },
           "notes": {
             "items": {
               "$ref": "#/components/schemas/PatronNoteOut"
@@ -14821,12 +15525,23 @@
             "title": "Owed Minor",
             "type": "integer"
           },
+          "paid_by_others": {
+            "items": {
+              "$ref": "#/components/schemas/PaidByAnotherOut"
+            },
+            "title": "Paid By Others",
+            "type": "array"
+          },
           "refused_requests": {
             "items": {
               "$ref": "#/components/schemas/RefusedRequestOut"
             },
             "title": "Refused Requests",
             "type": "array"
+          },
+          "renews_free": {
+            "title": "Renews Free",
+            "type": "boolean"
           },
           "surname": {
             "title": "Surname",
@@ -14837,6 +15552,7 @@
           "id",
           "surname",
           "card_last_four",
+          "renews_free",
           "has_account",
           "open_loans",
           "history",
@@ -14845,7 +15561,10 @@
           "blocks_lending",
           "open_fees",
           "notes",
-          "refused_requests"
+          "refused_requests",
+          "paid_by_others",
+          "messages",
+          "messages_more"
         ],
         "title": "PatronRecordOut",
         "type": "object"
@@ -15072,6 +15791,21 @@
           "card_number"
         ],
         "title": "PatronRegisteredOut",
+        "type": "object"
+      },
+      "PatronRenewalIn": {
+        "description": "A free patron's registration renewed for a year (ticket 877).",
+        "properties": {
+          "expires_on": {
+            "format": "date",
+            "title": "Expires On",
+            "type": "string"
+          }
+        },
+        "required": [
+          "expires_on"
+        ],
+        "title": "PatronRenewalIn",
         "type": "object"
       },
       "PatronRequestIn": {
@@ -15658,6 +16392,89 @@
         "title": "PatronValidationOut",
         "type": "object"
       },
+      "PayForAnotherOut": {
+        "description": "What the person paying for another patron is told (Q160): the open\ntotal, its currency and how many late items it holds. **Nothing else**:\nno title, no date, no card and no fee line, so a screen turned across\nthe counter shows nobody's loans. `fees.late_items` says what is counted.",
+        "properties": {
+          "currency": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Currency"
+          },
+          "currency_exponent": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Currency Exponent"
+          },
+          "late_items": {
+            "title": "Late Items",
+            "type": "integer"
+          },
+          "owed_minor": {
+            "title": "Owed Minor",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "currency",
+          "currency_exponent",
+          "owed_minor",
+          "late_items"
+        ],
+        "title": "PayForAnotherOut",
+        "type": "object"
+      },
+      "PaymentForAnotherIn": {
+        "description": "Money another person brought to the desk for this patron (ticket 825, Q160 to Q162).\n\n`total_minor`, `method` and `request_key` as on `PaymentIn`; the payment\ngoes to the oldest fees first, since the payer never sees a fee to name.\n`payer_name` is sent only when the payer agrees to be named: then the\nreceipt and the patron's notice name them, else nobody is named.",
+        "properties": {
+          "method": {
+            "$ref": "#/components/schemas/PaymentMethod"
+          },
+          "payer_name": {
+            "anyOf": [
+              {
+                "maxLength": 120,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Payer Name"
+          },
+          "request_key": {
+            "maxLength": 36,
+            "minLength": 36,
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Request Key",
+            "type": "string"
+          },
+          "total_minor": {
+            "maximum": 1000000000.0,
+            "minimum": 1.0,
+            "title": "Total Minor",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "total_minor",
+          "method",
+          "request_key"
+        ],
+        "title": "PaymentForAnotherIn",
+        "type": "object"
+      },
       "PaymentIn": {
         "description": "A payment taken at the desk.\n\n`request_key` is a UUID the payment form makes when it opens; sending it\ntwice answers the first receipt. `fee_ids` names the fees paid, oldest\nfirst among them; absent, the payment goes to the oldest fees first.",
         "properties": {
@@ -16138,7 +16955,7 @@
         "type": "object"
       },
       "PrintJobOut": {
-        "description": "A job a member may print by hand: its role, when it was queued, and how many items are left.\n\nNames nobody: what the job prints is the PDF's, rendered at delivery.",
+        "description": "A job a member may print by hand: its role, when it was queued, how many items are left, and\nwhether it is stranded with no printer online.\n\nNames nobody: what the job prints is the PDF's, rendered at delivery.",
         "properties": {
           "id": {
             "title": "Id",
@@ -16158,6 +16975,10 @@
           },
           "state": {
             "$ref": "#/components/schemas/PrintJobState"
+          },
+          "stranded": {
+            "title": "Stranded",
+            "type": "boolean"
           }
         },
         "required": [
@@ -16165,7 +16986,8 @@
           "role",
           "state",
           "queued_at",
-          "items"
+          "items",
+          "stranded"
         ],
         "title": "PrintJobOut",
         "type": "object"
@@ -16173,6 +16995,7 @@
       "PrintJobState": {
         "description": "Where one print job stands (`models.PrintJob`). Constrained by `ck_print_jobs_state`.\n\nA claim whose lease has run out reads as due again before anything stores\nit (`printing.claim`), so a printer that went offline mid job holds nothing.",
         "enum": [
+          "waiting",
           "due",
           "claimed",
           "sent"
@@ -16181,12 +17004,27 @@
         "type": "string"
       },
       "PrintLayoutIn": {
-        "description": "What a role prints on: a paper size for a slip, a label stock for anything else.\n\n**Exactly one of the two**, as `models.PrintRoleLayout` stores it. Which\none a role takes, and whether the stock exists, are the route's to check.",
+        "description": "What a role prints on: a slip format for a slip, a label stock for anything else.\n\n**Exactly one of the two.** A slip's layout defaults to its format's first\n(Tail on a strip, Card on a wider slip), and `automatic` is the slip's\nswitch: on, every pickup filed queues its slip (Q110). Which one a role\ntakes, whether the format takes the layout, and whether the stock exists\nare the route's to check.",
         "properties": {
-          "paper": {
+          "automatic": {
+            "default": false,
+            "title": "Automatic",
+            "type": "boolean"
+          },
+          "slip_format": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/PaperSize"
+                "$ref": "#/components/schemas/SlipFormat"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "slip_layout": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SlipLayout"
               },
               {
                 "type": "null"
@@ -16216,14 +17054,19 @@
           "pickup_slip",
           "spine_label",
           "item_label",
-          "library_card"
+          "library_card",
+          "overdue_notice"
         ],
         "title": "PrintRole",
         "type": "string"
       },
       "PrintRoleOut": {
-        "description": "One role as the settings show it: its layout, its holders and how many jobs wait.\n\n`paper` and `stock` are both null until an admin lays the role out, and a\nrole with no layout takes no holder. `waiting` counts jobs with something\nleft to print, and `online` how many holders could claim one now.",
+        "description": "One role as the settings show it: its layout, its holders and how many jobs wait.\n\n`paper` and `stock` are both null until an admin lays the role out, and a\nslip also names its format, its layout and its switch (null and false on\nevery other role). A role with no layout takes no holder. `waiting`\ncounts jobs with something left to print, and `online` how many holders\ncould claim one now. `per_sheet` is how many items the layout places on\none sheet, which says whether `timing` may batch at all.",
         "properties": {
+          "automatic": {
+            "title": "Automatic",
+            "type": "boolean"
+          },
           "holders": {
             "items": {
               "$ref": "#/components/schemas/RoleHolderOut"
@@ -16245,8 +17088,39 @@
               }
             ]
           },
+          "per_sheet": {
+            "title": "Per Sheet",
+            "type": "integer"
+          },
           "role": {
             "$ref": "#/components/schemas/PrintRole"
+          },
+          "slip_format": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SlipFormat"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "slip_layout": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SlipLayout"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "slip_layouts": {
+            "items": {
+              "$ref": "#/components/schemas/SlipLayout"
+            },
+            "title": "Slip Layouts",
+            "type": "array"
           },
           "stock": {
             "anyOf": [
@@ -16259,6 +17133,9 @@
             ],
             "title": "Stock"
           },
+          "timing": {
+            "$ref": "#/components/schemas/PrintTiming"
+          },
           "waiting": {
             "title": "Waiting",
             "type": "integer"
@@ -16268,11 +17145,83 @@
           "role",
           "paper",
           "stock",
+          "slip_format",
+          "slip_layout",
+          "automatic",
+          "slip_layouts",
           "holders",
           "waiting",
-          "online"
+          "online",
+          "timing",
+          "per_sheet"
         ],
         "title": "PrintRoleOut",
+        "type": "object"
+      },
+      "PrintSendIn": {
+        "description": "What *Send to the label printer* queues: a label role and copies, or the card role and patrons.\n\n**The ids of the role's kind alone**, at least one: copies for a label,\npatrons for a card. A pickup slip and an overdue notice are not sent from\nhere: each is queued by what it is about. The bound is the label dialog's\nselection's (`LabelRequest.book_ids`).",
+        "properties": {
+          "book_ids": {
+            "items": {
+              "maximum": 2147483647.0,
+              "minimum": 1.0,
+              "type": "integer"
+            },
+            "maxItems": 500,
+            "title": "Book Ids",
+            "type": "array"
+          },
+          "patron_ids": {
+            "items": {
+              "maximum": 2147483647.0,
+              "minimum": 1.0,
+              "type": "integer"
+            },
+            "maxItems": 500,
+            "title": "Patron Ids",
+            "type": "array"
+          },
+          "role": {
+            "$ref": "#/components/schemas/PrintRole"
+          }
+        },
+        "required": [
+          "role"
+        ],
+        "title": "PrintSendIn",
+        "type": "object"
+      },
+      "PrintTiming": {
+        "description": "When a role's jobs reach a printer (second design section 4, Q127): at once, or in batches.\n\n**A batch only on a layout with more than one per sheet**: a one per page\nslip is always at once, whatever this says (`printing.due`). A batch is due\nonce its waiting items fill `sheets` sheets, or once the oldest has waited\n`wait_open_minutes` while the library is open, or `wait_closed_hours`\nwhile it is closed. The defaults are at once, one sheet, 15 minutes and 12\nhours.",
+        "properties": {
+          "batched": {
+            "default": false,
+            "title": "Batched",
+            "type": "boolean"
+          },
+          "sheets": {
+            "default": 1,
+            "maximum": 50.0,
+            "minimum": 1.0,
+            "title": "Sheets",
+            "type": "integer"
+          },
+          "wait_closed_hours": {
+            "default": 12,
+            "maximum": 96.0,
+            "minimum": 1.0,
+            "title": "Wait Closed Hours",
+            "type": "integer"
+          },
+          "wait_open_minutes": {
+            "default": 15,
+            "maximum": 480.0,
+            "minimum": 1.0,
+            "title": "Wait Open Minutes",
+            "type": "integer"
+          }
+        },
+        "title": "PrintTiming",
         "type": "object"
       },
       "PrinterIn": {
@@ -17151,6 +18100,63 @@
         "title": "ReadwiseWaitingOut",
         "type": "object"
       },
+      "ReceiptForAnotherOut": {
+        "description": "The payer's receipt: the patron as surname and initial, the amount, the\ndate and the library, and the payer's name only where they asked for it.\n**No title, no card digit and no fee line**: the paper leaves the building\nwith somebody who is not the patron.",
+        "properties": {
+          "currency": {
+            "title": "Currency",
+            "type": "string"
+          },
+          "currency_exponent": {
+            "title": "Currency Exponent",
+            "type": "integer"
+          },
+          "id": {
+            "title": "Id",
+            "type": "integer"
+          },
+          "library": {
+            "title": "Library",
+            "type": "string"
+          },
+          "payee": {
+            "title": "Payee",
+            "type": "string"
+          },
+          "payer_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Payer Name"
+          },
+          "taken_at": {
+            "format": "date-time",
+            "title": "Taken At",
+            "type": "string"
+          },
+          "total_minor": {
+            "title": "Total Minor",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "payee",
+          "library",
+          "currency",
+          "currency_exponent",
+          "total_minor",
+          "taken_at",
+          "payer_name"
+        ],
+        "title": "ReceiptForAnotherOut",
+        "type": "object"
+      },
       "ReceiptLineOut": {
         "description": "What one receipt paid on one fee.",
         "properties": {
@@ -17175,7 +18181,7 @@
         "type": "object"
       },
       "ReceiptOut": {
-        "description": "One receipt, to show and to print; the receipt number is `id`.\n\n`patron_name` and `card_number` are null once the receipt is anonymised,\nand they and `void_reason` are null at a station. `taken_by` and `voided_by` are usernames.",
+        "description": "One receipt, to show and to print; the receipt number is `id`.\n\n`patron_name` and `card_number` are null once the receipt is anonymised,\nand they and `void_reason` are null at a station. `taken_by` and `voided_by` are usernames.\n`for_another` marks money another person brought for the patron, and\n`payer_name` names them where they agreed to be named; null at a station.",
         "properties": {
           "at_station": {
             "title": "At Station",
@@ -17195,6 +18201,11 @@
           "currency": {
             "title": "Currency",
             "type": "string"
+          },
+          "for_another": {
+            "default": false,
+            "title": "For Another",
+            "type": "boolean"
           },
           "id": {
             "title": "Id",
@@ -17231,6 +18242,17 @@
               }
             ],
             "title": "Patron Name"
+          },
+          "payer_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Payer Name"
           },
           "taken_at": {
             "format": "date-time",
@@ -17488,6 +18510,110 @@
         ],
         "title": "RecordOrigin",
         "type": "string"
+      },
+      "RecordReportIn": {
+        "description": "What a signed in patron says is wrong with the record of a copy the catalogue showed them.",
+        "properties": {
+          "body": {
+            "maxLength": 1000,
+            "minLength": 1,
+            "title": "Body",
+            "type": "string"
+          },
+          "book_id": {
+            "maximum": 2147483647.0,
+            "minimum": 1.0,
+            "title": "Book Id",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "book_id",
+          "body"
+        ],
+        "title": "RecordReportIn",
+        "type": "object"
+      },
+      "RecordReportOut": {
+        "description": "One report on the Maintain page: the copy, what the patron said, and who said it.\n\n**Names by Q107**, as the fetch inbox's `PickupInboxEntryOut`: the\npatron's surname, given names and the card's last four; `card_number` is\nan admin's alone. No address and no contact.",
+        "properties": {
+          "author": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Author"
+          },
+          "body": {
+            "title": "Body",
+            "type": "string"
+          },
+          "book_id": {
+            "title": "Book Id",
+            "type": "integer"
+          },
+          "card_last_four": {
+            "title": "Card Last Four",
+            "type": "string"
+          },
+          "card_number": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Card Number"
+          },
+          "given_names": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Given Names"
+          },
+          "id": {
+            "title": "Id",
+            "type": "integer"
+          },
+          "reported_at": {
+            "format": "date-time",
+            "title": "Reported At",
+            "type": "string"
+          },
+          "surname": {
+            "title": "Surname",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "book_id",
+          "title",
+          "author",
+          "body",
+          "reported_at",
+          "surname",
+          "given_names",
+          "card_last_four",
+          "card_number"
+        ],
+        "title": "RecordReportOut",
+        "type": "object"
       },
       "RecordScanIn": {
         "description": "A code scanned on one patron's record: a copy to lend or return, or another card.",
@@ -18810,6 +19936,11 @@
             "title": "Due Soon Patron Mail Enabled",
             "type": "boolean"
           },
+          "expiry_patron_mail_enabled": {
+            "default": false,
+            "title": "Expiry Patron Mail Enabled",
+            "type": "boolean"
+          },
           "goodreads_lookup_enabled": {
             "title": "Goodreads Lookup Enabled",
             "type": "boolean"
@@ -19004,6 +20135,21 @@
             "title": "Pickup Patron Mail Enabled",
             "type": "boolean"
           },
+          "print_card_at_issue": {
+            "default": false,
+            "title": "Print Card At Issue",
+            "type": "boolean"
+          },
+          "print_labels_at_accession": {
+            "default": false,
+            "title": "Print Labels At Accession",
+            "type": "boolean"
+          },
+          "print_overdue_notices": {
+            "default": false,
+            "title": "Print Overdue Notices",
+            "type": "boolean"
+          },
           "public_availability_enabled": {
             "default": false,
             "title": "Public Availability Enabled",
@@ -19023,6 +20169,13 @@
             "default": false,
             "title": "Public Catalogue Published",
             "type": "boolean"
+          },
+          "reshelving_hours": {
+            "default": 0,
+            "maximum": 168.0,
+            "minimum": 0.0,
+            "title": "Reshelving Hours",
+            "type": "integer"
           },
           "setup_pending": {
             "default": false,
@@ -19161,6 +20314,17 @@
               }
             ],
             "title": "Due Soon Patron Mail Enabled"
+          },
+          "expiry_patron_mail_enabled": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expiry Patron Mail Enabled"
           },
           "goodreads_lookup_enabled": {
             "anyOf": [
@@ -19523,6 +20687,39 @@
             ],
             "title": "Pickup Patron Mail Enabled"
           },
+          "print_card_at_issue": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Print Card At Issue"
+          },
+          "print_labels_at_accession": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Print Labels At Accession"
+          },
+          "print_overdue_notices": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Print Overdue Notices"
+          },
           "public_availability_enabled": {
             "anyOf": [
               {
@@ -19555,6 +20752,19 @@
               }
             ],
             "title": "Public Catalogue Indexing Enabled"
+          },
+          "reshelving_hours": {
+            "anyOf": [
+              {
+                "maximum": 168.0,
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reshelving Hours"
           },
           "sru_server_enabled": {
             "anyOf": [
@@ -19758,6 +20968,88 @@
           "reference_id"
         ],
         "title": "SightingIn",
+        "type": "object"
+      },
+      "SlipFormat": {
+        "description": "How pickup slips are cut from their paper (ticket 825, Q115: all ten sizes).\n\nEach names the paper and how many slips it parts into; `slips.FORMATS`\nholds the geometry. The names follow the first design's ids.",
+        "enum": [
+          "a4_one",
+          "a4_two_across",
+          "a4_two_strips",
+          "a4_four_strips",
+          "a4_four",
+          "a4_eight",
+          "a5_two_strips",
+          "a5_four",
+          "roll_80",
+          "roll_58"
+        ],
+        "title": "SlipFormat",
+        "type": "string"
+      },
+      "SlipLayout": {
+        "description": "Where a pickup slip's two parts sit (Q116): three for strips, one for wider slips.",
+        "enum": [
+          "tail",
+          "flag",
+          "both_ends",
+          "card"
+        ],
+        "title": "SlipLayout",
+        "type": "string"
+      },
+      "SlipsPdfIn": {
+        "description": "The slip jobs to print by hand as one PDF, and the caption of its ready until line.\n\n`until_caption` is the caller's word for \"until\" in the library's\nlanguage, since the sheet is drawn with no locale, as a card's valid until\ncaption is; the date follows it in ISO 8601. Empty prints the date alone.",
+        "properties": {
+          "job_ids": {
+            "items": {
+              "maximum": 2147483647.0,
+              "minimum": 1.0,
+              "type": "integer"
+            },
+            "maxItems": 200,
+            "minItems": 1,
+            "title": "Job Ids",
+            "type": "array"
+          },
+          "until_caption": {
+            "default": "",
+            "maxLength": 40,
+            "title": "Until Caption",
+            "type": "string"
+          }
+        },
+        "required": [
+          "job_ids"
+        ],
+        "title": "SlipsPdfIn",
+        "type": "object"
+      },
+      "SlipsPrintedIn": {
+        "description": "The body a slips PDF was drawn from, marked sent once the member says the paper came out.\n\nThe PDF's own body, caption included, since whether a slip fits depends on\nits text: the mark redraws the same plan and marks only what it placed.",
+        "properties": {
+          "job_ids": {
+            "items": {
+              "maximum": 2147483647.0,
+              "minimum": 1.0,
+              "type": "integer"
+            },
+            "maxItems": 200,
+            "minItems": 1,
+            "title": "Job Ids",
+            "type": "array"
+          },
+          "until_caption": {
+            "default": "",
+            "maxLength": 40,
+            "title": "Until Caption",
+            "type": "string"
+          }
+        },
+        "required": [
+          "job_ids"
+        ],
+        "title": "SlipsPrintedIn",
         "type": "object"
       },
       "SourceCredentialIn": {
@@ -20552,6 +21844,33 @@
         "title": "StatisticsCounterOut",
         "type": "object"
       },
+      "StatisticsDeviceDaysOut": {
+        "description": "One joined Lectern's share online of each day read, in percent, the first day first (DEV2).\n\n`station_id` keys the row, since two devices may share a label.",
+        "properties": {
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "shares": {
+            "items": {
+              "type": "integer"
+            },
+            "title": "Shares",
+            "type": "array"
+          },
+          "station_id": {
+            "title": "Station Id",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "station_id",
+          "label",
+          "shares"
+        ],
+        "title": "StatisticsDeviceDaysOut",
+        "type": "object"
+      },
       "StatisticsIdleOut": {
         "description": "One copy on the weeding list. No borrower; `last_lent` is the first of the month of its newest loan.",
         "properties": {
@@ -20763,7 +22082,12 @@
           "file_loans_by_basis",
           "reader_app_use",
           "lcp_licences",
-          "files_held"
+          "files_held",
+          "device_uptime",
+          "lectern_use",
+          "print_volume",
+          "printer_offline",
+          "visitor_devices"
         ],
         "title": "StatisticsMetric",
         "type": "string"
@@ -21714,6 +23038,45 @@
           "last_closed"
         ],
         "title": "StatisticsUncheckedOut",
+        "type": "object"
+      },
+      "StatisticsUptimeOut": {
+        "description": "Each Lectern joined in the whole months inside the period, its share online per day up to today (DEV2).\n\nA member's station keeps no day, so it is no row (owner, Q361).\n\n`first` is the day `shares` start on, null where the period holds no\nwhole month. `complete` is false where the tallies began counting inside\nthe period, or where it cuts a month and only the whole months were read.",
+        "properties": {
+          "complete": {
+            "title": "Complete",
+            "type": "boolean"
+          },
+          "devices": {
+            "items": {
+              "$ref": "#/components/schemas/StatisticsDeviceDaysOut"
+            },
+            "title": "Devices",
+            "type": "array"
+          },
+          "first": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "First"
+          },
+          "period": {
+            "$ref": "#/components/schemas/StatisticsSpanOut"
+          }
+        },
+        "required": [
+          "period",
+          "complete",
+          "first",
+          "devices"
+        ],
+        "title": "StatisticsUptimeOut",
         "type": "object"
       },
       "StatisticsVisitDayOut": {
@@ -22928,10 +24291,12 @@
           "pickup_ready",
           "pickup_lapsing",
           "due_soon",
+          "expiry",
           "prune",
           "patron_access",
           "snapshots",
           "lost",
+          "ageing",
           "lcp_licences",
           "reports",
           "tallies",
@@ -23270,7 +24635,7 @@
         "type": "object"
       },
       "VisitBookOut": {
-        "description": "One catalogue record as a reader standing in the library sees it.\n\n**The public record and three facts about the copies on the shelves**, and\nnothing else (owner, Q19 of ticket 825). It extends `PublicBookOut` rather\nthan `BookOut`, so the floor is what the internet is already shown and a\nfield added to `BookOut` reaches neither. What the three add, and why each\nis safe, is `tests/schemas/test_public.py::VISIT_ADDS`.\n\n**For the title, as `PublicAvailabilityOut` is**: every public copy of this\nrecord's work counts, and a private one counts for nothing either way. A\ncopy counts when the library owns it, in any format, so a wishlist row, an\nunchecked import and a withdrawn copy are not copies here.\n\n**Never a due date or a borrower.** A due date says when a person brings a\nbook home and back, which a stranger at a terminal has no business knowing.",
+        "description": "One catalogue record as a reader standing in the library sees it.\n\n**The public record and four facts about the copies on the shelves**, and\nnothing else (owner, Q19 of ticket 825). It extends `PublicBookOut` rather\nthan `BookOut`, so the floor is what the internet is already shown and a\nfield added to `BookOut` reaches neither. What the four add, and why each\nis safe, is `tests/schemas/test_public.py::VISIT_ADDS`.\n\n**For the title, as `PublicAvailabilityOut` is**: every public copy of this\nrecord's work counts, and a private one counts for nothing either way. A\ncopy counts when the library owns it, in any format, so a wishlist row, an\nunchecked import and a withdrawn copy are not copies here.\n\n**Never a due date or a borrower.** A due date says when a person brings a\nbook home and back, which a stranger at a terminal has no business knowing.",
         "properties": {
           "author": {
             "anyOf": [
@@ -23289,6 +24654,14 @@
               "type": "string"
             },
             "title": "Authors",
+            "type": "array"
+          },
+          "call_numbers": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/CopyCallNumberOut"
+            },
+            "title": "Call Numbers",
             "type": "array"
           },
           "categories": {
@@ -32198,7 +33571,7 @@
     },
     "/api/collections/{collection_id}": {
       "delete": {
-        "description": "Remove a collection. Its books are unfiled, never deleted.\n\nDeleting a restricted one shows every copy on it that is not private to\nevery member, as opening it would; `harvest` settles their OAI records.\n\n**Admin only, and deliberately asymmetric with creating one**, exactly like\n`DELETE /api/books/tags/{id}`. Creating is additive and undone by deleting;\ndeleting empties a shelf label off every book in the house at once, with no\nundo, and one member should not be able to unpick the library's filing on\ntheir own.\n\nNothing here nulls the column by hand, and two things do it instead. The\nORM nulls the loaded children, which is what this delete actually emits;\n`books.collection_id` is also `ON DELETE SET NULL`, which is what covers a\nrestore or a statement run by hand, neither of which passes through here.\nThe second is the one worth keeping: a row left pointing at a destroyed\ncollection is a dangling foreign key, and it is also why\n`PRAGMA foreign_keys=ON` is load bearing here.\n\n**Deliberately not gated on `shelving.Shelving`, unlike the rename beside\nit, and the reason is what gating would cost.** An admin has no privilege\nover another member's private books, so a collection holding only those is\none no admin may be told about; refusing the delete there would make it\npermanently undeletable while it still holds its name against\n`uq_collections_name_folded`, and the only symptom would be a 409 nobody\ncan explain. What the ungated 404-or-204 discloses is an id, to an admin,\nwith no name in the response. That is the smaller of the two, and it is a\nchoice rather than an oversight.\n\n**Its overdue fee rules are superseded in the same transaction**\n(`fees.collection_gone`), since `fee_rules.collection_id` has no foreign\nkey and a rule must not outlive the shelf it names. **Its loan terms are\ndeleted** (`circulation.collection_gone`), so its copies read their\ncategory's terms.",
+        "description": "Remove a collection. Its books are unfiled, never deleted.\n\nDeleting a restricted one shows every copy on it that is not private to\nevery member, as opening it would; `harvest` settles their OAI records.\n\n**Admin only, and deliberately asymmetric with creating one**, exactly like\n`DELETE /api/books/tags/{id}`. Creating is additive and undone by deleting;\ndeleting empties a shelf label off every book in the house at once, with no\nundo, and one member should not be able to unpick the library's filing on\ntheir own.\n\nNothing here nulls the column by hand, and two things do it instead. The\nORM nulls the loaded children, which is what this delete actually emits;\n`books.collection_id` is also `ON DELETE SET NULL`, which is what covers a\nrestore or a statement run by hand, neither of which passes through here.\nThe second is the one worth keeping: a row left pointing at a destroyed\ncollection is a dangling foreign key, and it is also why\n`PRAGMA foreign_keys=ON` is load bearing here.\n\n**Deliberately not gated on `shelving.Shelving`, unlike the rename beside\nit, and the reason is what gating would cost.** An admin has no privilege\nover another member's private books, so a collection holding only those is\none no admin may be told about; refusing the delete there would make it\npermanently undeletable while it still holds its name against\n`uq_collections_name_folded`, and the only symptom would be a 409 nobody\ncan explain. What the ungated 404-or-204 discloses is an id, to an admin,\nwith no name in the response. That is the smaller of the two, and it is a\nchoice rather than an oversight.\n\n**Its overdue fee rules are superseded in the same transaction**\n(`fees.collection_gone`), since `fee_rules.collection_id` has no foreign\nkey and a rule must not outlive the shelf it names. **Its loan terms are\ndeleted** (`circulation.collection_gone`), so its copies read their\ncategory's terms. **A move rule naming it as its destination is cleared**\n(`ageing.collection_gone`), so the shelf it emptied keeps its copies.",
         "operationId": "delete_collection",
         "parameters": [
           {
@@ -32349,7 +33722,7 @@
     },
     "/api/collections/{collection_id}/access": {
       "put": {
-        "description": "Mark how the library handles every copy filed in one collection.\n\n**Admin only, unlike a rename or filing a copy**, which stay any member's:\nthe mark changes what every member's desk does with every copy on the\nshelf, including copies filed there later, and one member should not\ndecide that for the library. Filing into a reserved collection changes\nnobody's sight, so it needs no admin (`enums.CollectionAccess`).\n\nThe same 404 as a rename for a collection this admin may not be told\nabout, because the response carries its name.\n\n**A 409 for marking a shelf restricted while a copy on it is out**\n(`_refuse_hiding_a_loan`).",
+        "description": "Mark how the library handles every copy filed in one collection.\n\n**Admin only, unlike a rename or filing a copy**, which stay any member's:\nthe mark changes what every member's desk does with every copy on the\nshelf, including copies filed there later, and one member should not\ndecide that for the library. Filing into a reserved collection changes\nnobody's sight, so it needs no admin (`enums.CollectionAccess`).\n\nThe same 404 as a rename for a collection this admin may not be told\nabout, because the response carries its name.\n\n**A 409 for marking a shelf restricted while a copy on it is out**\n(`_refuse_hiding_a_loan`), **or while a move rule names it, to or from**\n(`_refuse_restricting_a_moving_shelf`).",
         "operationId": "set_collection_access",
         "parameters": [
           {
@@ -32432,6 +33805,176 @@
           }
         ],
         "summary": "Set Collection Access",
+        "tags": [
+          "collections"
+        ]
+      }
+    },
+    "/api/collections/{collection_id}/moves": {
+      "put": {
+        "description": "Name where a copy filed in one collection moves by itself, and after how\nmany days since it was added, or stop it with both null (ticket 869).\n\n**Admin only**, for `set_collection_access`'s reason: the rule refiles\nevery copy on the shelf, a member's own included. The ticker makes each\nmove (`ageing.move_aged`).\n\nA 404 for a collection, either one, this admin may not be told about. A\n409 for a destination that is the collection itself (`MOVES_TO_ITSELF`),\nfor a restricted collection at either end (`MOVES_FROM_RESTRICTED`,\n`MOVES_TO_RESTRICTED`; the destination by the owner, Q350, the source by the\nsame reasoning): the ticker would hide or show copies\nwith no person deciding so for each; or for a destination whose own rule\nleads back here (`MOVES_IN_A_LOOP`), which would move the same copies round\non every tick. Stopping a rule is never refused.",
+        "operationId": "set_collection_moves",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "collection_id",
+            "required": true,
+            "schema": {
+              "maximum": 2147483647,
+              "minimum": 1,
+              "title": "Collection Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CollectionMovesIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CollectionOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "Set Collection Moves",
+        "tags": [
+          "collections"
+        ]
+      }
+    },
+    "/api/collections/{collection_id}/prefix": {
+      "put": {
+        "description": "Set the call number prefix of one collection, or clear it with a null.\n\nAny member, as a rename: it moves no book and another member undoes it.\nThe same 404 as a rename for a collection this caller may not be told\nabout, since the response carries its name.",
+        "operationId": "set_collection_prefix",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "collection_id",
+            "required": true,
+            "schema": {
+              "maximum": 2147483647,
+              "minimum": 1,
+              "title": "Collection Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CollectionPrefixIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CollectionOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "Set Collection Prefix",
         "tags": [
           "collections"
         ]
@@ -37545,7 +39088,7 @@
         ]
       },
       "put": {
-        "description": "Replace the name, the hours and the library's time zone, and answer\nthem as stored, with the closed days ahead a loan out is still due on, as\nthe read does. **The one writer of the zone** (`fees.zone`), which fees,\ndue dates and reading room closings read: a save always carries one, so no\ninstall stores hours it cannot read.\n\n**422** for a zone this server does not hold, a span closing before it\nopens, a third span in a day, two spans overlapping, a time past `23:59`\nand more than `EXCEPTIONS_MAX` exceptions.\nExceptions older than `EXCEPTIONS_KEPT_DAYS` are dropped\n(`OpeningHours.kept_from`), but they count toward the ceiling first: the\neditor never sends one, since every read leaves them out. A past one within\nit is kept, so an overdue fee still skips the day the library was closed.\n`opening_hours: null` removes the table.",
+        "description": "Replace the name, the hours and the library's time zone, and answer\nthem as stored, with the closed days ahead a loan out is still due on, as\nthe read does. **The one writer of the zone** (`fees.zone`), which fees,\ndue dates and reading room closings read: a save always carries one, so no\ninstall stores hours it cannot read.\n\n**422** for a zone this server does not hold, a span closing before it\nopens, a third span in a day, two spans overlapping, a time past `23:59`,\nmore than `EXCEPTIONS_MAX` exceptions, more than `CLOSURES_MAX` closures\nand a closure ending before it starts or spanning `CLOSURE_DAYS_MAX` days.\nExceptions older than `EXCEPTIONS_KEPT_DAYS`, and closures that do not repeat\nending before then, are dropped\n(`OpeningHours.kept_from`), but they count toward the ceiling first: the\neditor never sends one, since every read leaves them out. A past one within\nit is kept, so an overdue fee still skips the day the library was closed.\n`opening_hours: null` removes the table.",
         "operationId": "set_library_profile",
         "requestBody": {
           "content": {
@@ -39253,6 +40796,172 @@
         "x-station": true
       }
     },
+    "/api/loans/desk/held": {
+      "post": {
+        "description": "A scan on a phone or station holding a patron by a spent desk hold code (Q137).\n\n**What the record's desk does** (`record_scan`): a copy out to the patron\nis returned, one on the shelf lent to them, with each of its refusals,\nread through this device's Shelf, so a station meets a station's, and a\nmember's phone answers a return's fee once as the record does (Q348).\nTwo differences, both for a screen that may face the queue: a card\nanswers `switch` with no `patron_id`, so the device lets go and holds\nthat card as the desk does; and a station sends no `fee`, since the\ncounter's own desk shows no money. An admin's lend past another reader's\npickup is refused at a station, as passing a limit is. A hold that is\nover, or never was, is a 409 coded `hold_ended`. **Every other scan keeps\nthe hold ten more minutes** (Q347), a refused one too, so the extension\nis committed before the scan is read.",
+        "operationId": "held_scan",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/HeldScanIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecordScanOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecordScanOut"
+                }
+              }
+            },
+            "description": "A member's lend of a copy on an approval shelf, filed for an admin to answer."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "Held Scan",
+        "tags": [
+          "loans"
+        ],
+        "x-station": true
+      }
+    },
+    "/api/loans/desk/hold": {
+      "post": {
+        "description": "Spend a desk hold code read off a patron's record: this device now holds that patron (Q137).\n\n**Once**: the first device to send the code gets the hold secret, and the\ncode is spent. The hold ends at `expires_at`, ten minutes from now, unless\na scan under it starts the ten minutes again (Q347). A code never made,\nspent already or past its ten minutes is the same 404, so a refusal tells\na guesser nothing. The answer names nobody, since a station's screen faces\nthe queue.",
+        "operationId": "spend_hold_code",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DeskHoldIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeskHoldOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "Spend Hold Code",
+        "tags": [
+          "loans"
+        ],
+        "x-station": true
+      }
+    },
     "/api/loans/desk/lost": {
       "post": {
         "description": "Declare the scanned copy's open loan lost, at the desk (ticket 844).\n\n**The station's door to a declare** (owner, Q233: any joined station may\ndeclare): a station lists no loans and the desk names no borrower, so the\ncopy is named by a typed or scanned code, as a renewal's is, and the loan\nis the copy's open one. Who may is `_refuse_a_declare_by`'s, as at\n`POST /api/loans/{id}/lost`; **no amount is taken**, so the computed\nreplacement is charged (Q254: typing one is an admin's in their own\nsession, on the loan's own route). A scan naming several copies on loan\ndeclares none and answers `choose`. A lost copy is not on the desk's shelf\nand a station reads a private copy as absent, both as `_scanned` says.",
@@ -39333,7 +41042,7 @@
     },
     "/api/loans/desk/patrons/{patron_id}": {
       "post": {
-        "description": "The desk on one patron's record (ticket 825 phase 8): what a scan does depends on whose copy it is.\n\n| Scanned | Answer |\n|---|---|\n| another card | `switch`, its holder's id; nothing done |\n| a copy out to this patron | `returned` (or `held`), with the fee it charged |\n| a copy on the shelf, or put aside for this patron | `lent`, the pickup collected |\n| a copy out to anybody else | 409 `lent_to_another`, nothing credited to the wrong person (Q135) |\n| a lost copy | 409 `lost`: the desk's return finds it, the record does not |\n| held for another | 409 `held_for_another`; an admin passes it, cancelling the pickup (Q106) |\n| several copies that fit | `choose` |\n\n**Whoever may check out** (`_desk_lender`), in their own session: no\nstation mark, since the record is not a station's. A lend meets every\nrefusal of the desk's checkout, through the same `_lend_at_the_desk`. **A\nreturn is never refused or undone for a fee** (owner, Q136): the fee it\ncharged comes back with it, once, for the desk's popup, and collecting it\nis a payment on the patron's ledger like any other. The copy is read\nthrough the viewer's Shelf, so a private copy is the 404 an absent one is.",
+        "description": "The desk on one patron's record (ticket 825 phase 8): what a scan does depends on whose copy it is.\n\n| Scanned | Answer |\n|---|---|\n| another card, or a live pickup's slip | `switch`, its patron's id; nothing done |\n| a copy out to this patron | `returned` (or `held`), with the fee it charged |\n| a copy on the shelf, or put aside for this patron | `lent`, the pickup collected |\n| a copy out to anybody else | 409 `lent_to_another`, nothing credited to the wrong person (Q135) |\n| a lost copy | 409 `lost`: the desk's return finds it, the record does not |\n| held for another | 409 `held_for_another`; an admin passes it, cancelling the pickup (Q106) |\n| several copies that fit | `choose` |\n\n**Whoever may check out** (`_desk_lender`), in their own session: no\nstation mark, since the record is not a station's. A lend meets every\nrefusal of the desk's checkout, through the same `_lend_at_the_desk`. **A\nreturn is never refused or undone for a fee** (owner, Q136): the fee it\ncharged comes back with it, once, for the desk's popup, and collecting it\nis a payment on the patron's ledger like any other. The copy is read\nthrough the viewer's Shelf, so a private copy is the 404 an absent one is.",
         "operationId": "record_scan",
         "parameters": [
           {
@@ -39431,6 +41140,86 @@
         ]
       }
     },
+    "/api/loans/desk/patrons/{patron_id}/hold": {
+      "post": {
+        "description": "A desk hold code for this patron (ticket 825 phase 9, Q137), for their record to show as a QR code.\n\n**Whoever may use the record's desk** (`_desk_lender`), in their own\nsession: no station mark, since the record is not a station's. The first\nphone or station to send the code (`POST /desk/hold`) before\n`expires_at`, ten minutes from now, holds the patron. A newer code for this\npatron cancels this one if it is still unspent. The code is in this answer\nand nowhere else: the server keeps its digest.",
+        "operationId": "mint_hold_code",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "patron_id",
+            "required": true,
+            "schema": {
+              "maximum": 2147483647,
+              "minimum": 1,
+              "title": "Patron Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeskHoldCodeOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "Mint Hold Code",
+        "tags": [
+          "loans"
+        ]
+      }
+    },
     "/api/loans/desk/renew": {
       "post": {
         "description": "Give the scanned copy's open loan another loan period, as the borrower's terms allow.\n\nThe terms are the borrower's for the copy as filed now (`circulation.borrower_terms`),\nso a category, a shelf or their terms changed while the loan is out apply\nfrom this renewal (owner, Q70 A); a typed name, and a member in a\nhousehold, renew under `circulation.fallback_terms`.\n\n**A member renews only a loan made to them; an admin renews any** (owner,\n2026-11-23). Membership may be open to anybody, and a patron's loan is one\nonly an admin could have issued, so another member may not change what the\npatron owes. What the rule refuses, and why an overdue loan may be\nrenewed, is `lending.renew`'s. A refusal is a 409 carrying the rule's `code`;\nanother member's loan is a 403. A station reads a private copy as absent,\nas `_scanned` says. A renewal past the hard due date is shortened to it\nrather than refused (`circulation.settle_due`), and `at_hard_due_date`\nsays so.",
@@ -39511,7 +41300,7 @@
     },
     "/api/loans/desk/return": {
       "post": {
-        "description": "Close the open loan on the scanned copy: a return is one gesture.\n\nA shelf action, as `return_loan` is, so any member may do it, and it\nneeds no patron: a library returns books before it registers anybody. A\nscan naming several copies that are out closes none of them (ticket 25).\n\n**A station takes the return of a private copy that is out**, which\ncheckout and renewal refuse it: the loan is one the member already made,\nand refusing its return would strand the book out. `_returnable` says when.\n\n**A lost copy scanned is found** (ticket 844): back on the shelf as owned,\nanswered `found`, and its lost loan stays lost. Any member and a station may\nrecord it, as a return, of a copy the scanner sees: at a station a private\nlost copy is the 404 an absent one is, as `_returnable` says. A copy on\nloan is preferred to a lost one the same scan names (`_narrowed`).\n\n**A copy a patron waits for is held** (ticket 843): put aside for the\nfirst in its title's queue (`lending.capture`) and answered `held`, naming\nthem by the slip's form, so the desk taps Ready with the book in hand\n(owner, Q200).",
+        "description": "Take the scanned copy in: close its open loan, find it, or record a use.\n\nA shelf action, as `return_loan` is, so any member may do it, and it\nneeds no patron: a library returns books before it registers anybody. A\nscan naming several copies that are out closes none of them (ticket 25).\n\n**A station takes the return of a private copy that is out**, which\ncheckout and renewal refuse it: the loan is one the member already made,\nand refusing its return would strand the book out. `_returnable` says when.\n\n**A lost copy scanned is found** (ticket 844): back on the shelf as owned,\nanswered `found`, and its lost loan stays lost. Any member and a station may\nrecord it, as a return, of a copy the scanner sees: at a station a private\nlost copy is the 404 an absent one is, as `_returnable` says. A copy on\nloan is preferred to a lost one the same scan names (`_narrowed`).\n\n**A copy a patron waits for is held** (ticket 843): put aside for the\nfirst in its title's queue (`lending.capture`) and answered `held`, naming\nthem by the slip's form, so the desk taps Ready with the book in hand\n(owner, Q200).\n\n**A copy on the shelf scanned is a use recorded** (ticket 860, Koha's\nRecordLocalUseOnReturn): counted as `desk_use` counts it and answered\n`used`, or `held` where its title's queue takes it (`lending.capture`).\nA scan naming several on the shelf asks which. **Still the 409\n`not_out`**: a copy a pickup holds, one back within `_RESCAN_WINDOW`\n(the same return scanned again), and a digital copy, since a file is\nnever read at a table. A station reaches only a copy it sees here,\nsince `_returnable` reads past it only for one that is out.",
         "operationId": "desk_return",
         "requestBody": {
           "content": {
@@ -39579,7 +41368,7 @@
     },
     "/api/loans/desk/use": {
       "post": {
-        "description": "Record that the scanned copy was read in the building without a loan\n(analytics INH2, Koha's local use): a copy left on a table, put back by the desk.\n\nA shelf action, as a return is, so any member and a station may record\nit, and it names no borrower. Counted at the event and item free\n(`tallies.Measure.USED_HERE`): a private copy counts nowhere. Answered\n`used`, and nothing about the copy changes.\n\n**Only a copy on the shelf.** One out on loan, a reading room loan\nincluded, is its borrower's to read and its loan is counted already, so\nthe scan is the 409 `already_out` a checkout answers. A scan naming\nseveral copies on the shelf records none and answers `choose`. A lost copy\nis not on the desk's shelf, and a station reads a private copy as absent,\nboth as `_scanned` says: a return scan finds a lost one. **A digital copy\nis the 404 an absent one is**, picked by id as a scan already answers\n(`circulation.copies`): a file is asked for, never read at a table.",
+        "description": "Record that the scanned copy was read in the building without a loan\n(analytics INH2, Koha's local use): a copy left on a table, put back by the desk.\n\nA shelf action, as a return is, so any member and a station may record\nit, and it names no borrower. Counted at the event and item free\n(`tallies.Measure.USED_HERE`): a private copy counts nowhere. Answered\n`used`, and nothing about the copy changes.\n\n**Only a copy on the shelf.** One out on loan, a reading room loan\nincluded, is its borrower's to read and its loan is counted already, so\nthe scan is the 409 `already_out` a checkout answers. A scan naming\nseveral copies on the shelf records none and answers `choose`. A lost copy\nis not on the desk's shelf, and a station reads a private copy as absent,\nboth as `_scanned` says: a return scan finds a lost one. **A digital copy\nis the 404 an absent one is**, picked by id as a scan already answers\n(`circulation.copies`): a file is asked for, never read at a table.\nA return scan of a copy that is not out records the same use (ticket 860),\nsave the 409 exceptions `desk_return` names.",
         "operationId": "desk_use",
         "requestBody": {
           "content": {
@@ -41834,7 +43623,7 @@
     },
     "/api/patron-records/{patron_id}/export": {
       "get": {
-        "description": "What this application holds about one patron, as a JSON file, for a right of access request (Q133).\n\nAdmin only. The register's record with contact and account, every loan\nretention keeps, every fee with its settlements, every receipt, refund and\nloan request, every pickup and hold, every typed card request refused, the\naccount's sessions and codes, the years\nthe patron borrowed in, and every staff note; the file's `left_out` says\nwhat it does not carry and why. Each loan, each fee on one, each loan\nrequest, each pickup and each hold is titled even where the copy is\nanother member's private book (Q234, Q238).\nNamed by id and date, never by the patron, and never cached.",
+        "description": "What this application holds about one patron, as a JSON file, for a right of access request (Q133).\n\nAdmin only. The register's record with contact and account, every loan\nretention keeps, every fee with its settlements, every receipt, refund and\nloan request, every pickup and hold, every title on their private list,\nevery typed card request refused, the\naccount's sessions and codes, the years\nthe patron borrowed in, every notice mailed to them, every report of a\nproblem with a record not yet done, and every staff note; the file's `left_out` says\nwhat it does not carry and why. Each loan, each fee on one, each loan\nrequest, each pickup and each hold is titled even where the copy is\nanother member's private book (Q234, Q238).\nNamed by id and date, never by the patron, and never cached.",
         "operationId": "export_patron",
         "parameters": [
           {
@@ -42175,6 +43964,86 @@
         ]
       }
     },
+    "/api/patron-records/{patron_id}/renewal": {
+      "post": {
+        "description": "Renew a free patron's registration for a year, from the later of its\nend and today, in one action (ticket 877); counted as an edit moving the\nend later is. `expires_on` is the end the viewer saw.\n\n**A member in library mode may**, as they register a patron (Q231) and\ncharge the yearly card fee (Q267): the year is the rule's, not a\njudgement. Never at a station: no `station_route` mark, as registration\nhas none.\n\n**409** `registration_moved` where the end is no longer the one sent, so a\nsecond click renews nothing; `no_expiry` for a registration with no end;\n`card_fee_open` while a card fee is unsettled, whose payment moves the end;\n`card_fee_charges` where a yearly card fee is charged instead; `not_due`\nbefore `fees.CARD_FEE_DUE_DAYS` ahead of the end, when the record offers\nno Renew either.",
+        "operationId": "renew_patron",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "patron_id",
+            "required": true,
+            "schema": {
+              "maximum": 2147483647,
+              "minimum": 1,
+              "title": "Patron Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PatronRenewalIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PatronRecordOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "Renew Patron",
+        "tags": [
+          "patrons"
+        ]
+      }
+    },
     "/api/patron-registrations": {
       "post": {
         "description": "A member registers a patron at the desk, in library mode (Q231).\n\nThe admin's registration without the fee terms (`PatronRegister`), refused\nas `_register` says. **The answer is the name, the whole card number and\nthe expiry**: the member hands the card over, and reads back none of the\ncontact details typed. Never at a station: no `station_route` mark, so a\nshared device enters no patron's personal data.",
@@ -42244,7 +44113,7 @@
     },
     "/api/patron-search": {
       "post": {
-        "description": "The patrons a member at the desk finds by name, or by their whole card or its last four.\n\nNo email and no card prefix are matched, and a row carries the name, the\ncard's last four and its expiry alone: `patrons.find_for_member` says why.\nAt most 25 rows, `more` saying the term needs narrowing; there is no next\npage. A POST with the term in its body for `search_patrons`' reason.",
+        "description": "The patrons a member at the desk finds by name, by their whole card or its last four, or by a slip.\n\nNo email and no card prefix are matched, and a row carries the name, the\ncard's last four and its expiry alone: `patrons.find_for_member` says why.\n**A live pickup's code scanned from its slip finds its patron alone**\n(`lending.patron_of_pickup_code`); a closed one's is searched as any term\nis. At most 25 rows, `more` saying the term needs narrowing; there is no\nnext page. A POST with the term in its body for `search_patrons`' reason.",
         "operationId": "find_patrons",
         "requestBody": {
           "content": {
@@ -43234,6 +45103,181 @@
         ]
       }
     },
+    "/api/patron/list": {
+      "get": {
+        "description": "The titles on the signed in patron's own private list, the latest kept first.\n\n**Their own and nobody else's**: the rows are read for the session's\npatron alone. **Only the titles the public catalogue shows now**: an\nentry whose title it no longer shows is left out and kept, and is listed\nagain once a copy is public again.",
+        "operationId": "patron_list",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PatronListOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Not Found"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "Patron List",
+        "tags": [
+          "patron"
+        ]
+      },
+      "post": {
+        "description": "Keep the title of this copy on the patron's own list; a title already there answers its entry.\n\nBy the title, so any copy of it names the one entry. 404 for a copy the\npublic catalogue does not show, for every reason, as the request answers\n(`_public_copy`). 409 `list_full` at `models.PATRON_LIST_MAX` titles: the\npatron chooses which to let go. 429 past the patron's hourly adds\n(`ratelimit.PATRON_LIST_LIMIT`), counted first.",
+        "operationId": "patron_list_add",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PatronRequestIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PatronListedOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "Patron List Add",
+        "tags": [
+          "patron"
+        ]
+      }
+    },
+    "/api/patron/list/{entry_id}": {
+      "delete": {
+        "description": "Take one title off the patron's own list.\n\n404 for an entry that is not this patron's and for one already gone, one\nanswer for both, so no patron learns another's entry ids.",
+        "operationId": "patron_list_remove",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "entry_id",
+            "required": true,
+            "schema": {
+              "maximum": 2147483647,
+              "minimum": 1,
+              "title": "Entry Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "Patron List Remove",
+        "tags": [
+          "patron"
+        ]
+      }
+    },
     "/api/patron/loans": {
       "get": {
         "description": "The signed in patron's loans: those out, and those back that the library still keeps.\n\n**Their own and nobody else's** (`Loans.lent_to_patron`): a private copy\nlent to them shows its title and never where it stands; a copy removed\nsince shows no title. History reaches back as far as the retention period\nand no further, and is empty for a patron who asks to be forgotten.\nBeside them, the loan and request limits of their own terms, never the\ncategory that sets them.",
@@ -43453,6 +45497,66 @@
           }
         ],
         "summary": "Patron Change Password",
+        "tags": [
+          "patron"
+        ]
+      }
+    },
+    "/api/patron/reports": {
+      "post": {
+        "description": "Tell the library what is wrong with the record of a copy, from home or at a Lectern (ticket 887).\n\nStored for staff, who read it under the Maintain page and clear it there\n(`routers/record_reports.py`, Q357). The patron is told nothing more\nthan that it arrived (Q359). 429 past `ratelimit.RECORD_REPORT_LIMIT`,\ncounted first; 404 for a copy the public catalogue does not show, as the\nrequest answers.",
+        "operationId": "patron_report_a_problem",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RecordReportIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "Patron Report A Problem",
         "tags": [
           "patron"
         ]
@@ -43849,6 +45953,73 @@
           }
         ],
         "summary": "Create Patron",
+        "tags": [
+          "patrons"
+        ]
+      }
+    },
+    "/api/patrons/batch": {
+      "post": {
+        "description": "Set one category, one expiry or both on every patron selected (ticket 882).\n\nRefused whole, with the 409 `category_unavailable` of a single edit, for a\ncategory no patron may be given, so a batch never lands half. An expiry\nmoved later counts a renewal per patron, as a single edit does; a\nhousehold drops the category as it does there.",
+        "operationId": "batch_edit_patrons",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PatronBatchEdit"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PatronBatchOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "Batch Edit Patrons",
         "tags": [
           "patrons"
         ]
@@ -44377,7 +46548,7 @@
     },
     "/api/patrons/{patron_id}/card": {
       "post": {
-        "description": "Replace a lost card: issue a new number and withdraw the old one for good.\n\nThe desk then answers the old number `card_withdrawn`. The patron's loans\nstay with them, since a loan names the patron, never the number.",
+        "description": "Replace a lost card: issue a new number and withdraw the old one for good.\n\nThe desk then answers the old number `card_withdrawn`. The patron's loans\nstay with them, since a loan names the patron, never the number. The new\ncard is queued to print while `print_card_at_issue` is on.",
         "operationId": "replace_card",
         "parameters": [
           {
@@ -44774,6 +46945,154 @@
         "summary": "Invite Patron",
         "tags": [
           "patrons"
+        ]
+      }
+    },
+    "/api/patrons/{patron_id}/pay-for-another": {
+      "get": {
+        "description": "What a member tells the person paying for this patron (Q160): the open\ntotal, its currency and how many late items it holds, and nothing else.\n\n**A view of its own, not the ledger turned to face the payer**, so no\ntitle, date, card or fee line is in the answer to glimpse.",
+        "operationId": "pay_for_another_view",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "patron_id",
+            "required": true,
+            "schema": {
+              "maximum": 2147483647,
+              "minimum": 1,
+              "title": "Patron Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PayForAnotherOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "Pay For Another View",
+        "tags": [
+          "fees"
+        ]
+      },
+      "post": {
+        "description": "Take money another person brought for this patron, oldest fees first,\nand answer the payer's receipt (Q160, Q161).\n\nThe receipt row is marked `for_another`, with the member who took it;\npartial amounts are taken, more than is owed is **400** `overpaid`, and\nthe other refusals are `take_payment`'s. **201** mails the patron the\namount and the day, and the payer only where `payer_name` was sent;\n**200** answers the first receipt where `request_key` was sent before,\nwriting and mailing nothing.",
+        "operationId": "take_payment_for_another",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "patron_id",
+            "required": true,
+            "schema": {
+              "maximum": 2147483647,
+              "minimum": 1,
+              "title": "Patron Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PaymentForAnotherIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReceiptForAnotherOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "Take Payment For Another",
+        "tags": [
+          "fees"
         ]
       }
     },
@@ -45533,7 +47852,7 @@
     },
     "/api/print/jobs": {
       "get": {
-        "description": "The jobs the caller may print by hand, oldest first, with how many items each has left.\n\nLibrary cards to an admin alone: a card's sheet carries the full card number.",
+        "description": "The jobs the caller may print by hand, oldest first, with how many items each has left.\n\nLibrary cards to an admin alone: a card's sheet carries the full card number.\nEach job says whether it is stranded: a printer holds its role, none is\nonline, and a holder would claim it now. So the queue can say which jobs\nonly a member will print, counting as the staff channels' outage line does.",
         "operationId": "list_print_jobs",
         "responses": {
           "200": {
@@ -45567,6 +47886,81 @@
           }
         ],
         "summary": "List Print Jobs",
+        "tags": [
+          "printing"
+        ]
+      },
+      "post": {
+        "description": "*Send to the label printer*: the selected copies' labels, or the selected patrons' cards, as one job.\n\nThe job waits for the role's printer, or for a member printing it by hand.\nA copy is kept where a label door would print it: one the caller sees,\nowned, and numbered for an item label. Every other copy, and a patron who\ndoes not exist, is left out; 404 when nothing is left. 403 for the card\nrole to anyone but an admin, since a card carries the full card number.\nRationed on the label PDF's counter, since each send is a sheet.",
+        "operationId": "send_print_job",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PrintSendIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PrintJobOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "Send Print Job",
         "tags": [
           "printing"
         ]
@@ -45635,9 +48029,90 @@
         ]
       }
     },
+    "/api/print/notices/pdf": {
+      "post": {
+        "description": "These overdue notice jobs as one PDF, a letter per patron for a window envelope (ticket 876).\n\nAdmin only, since a notice carries a patron's postal address and loans.\n404 when none of the jobs is a notice job left to print, and in a\nhousehold; 409 when no patron in them has a loan still overdue, saying\nthat marking the job printed clears it. Marks nothing printed: the admin\ndoes once the paper is out, at `/jobs/{job_id}/printed`. Named by date\nalone, never by a patron. Rationed on the label PDF's counter.",
+        "operationId": "notices_pdf",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NoticesPdfIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/pdf": {}
+            },
+            "description": "Successful Response",
+            "headers": {
+              "Content-Disposition": {
+                "description": "Names the saved file: `attachment; filename=\"...\"`.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "Notices Pdf",
+        "tags": [
+          "printing"
+        ]
+      }
+    },
     "/api/print/roles": {
       "get": {
-        "description": "Every print role: what it prints on, which printers hold it, and how many jobs wait. Admin only.",
+        "description": "Every print role a printer may hold: what it prints on, its printers, how many jobs wait. Admin only.\n\nThe overdue notice is left out: it takes no layout and is printed by hand.",
         "operationId": "list_print_roles",
         "responses": {
           "200": {
@@ -45688,7 +48163,7 @@
     },
     "/api/print/roles/{role}": {
       "put": {
-        "description": "Lay a role out on a paper size or a label stock. Admin only.\n\nEvery role back. 400 for a stock the library does not have; 409 for a\npaper size on a label role or a stock on a slip, and while a holder is\nloaded with anything else.",
+        "description": "Lay a role out as a slip format or on a label stock. Admin only.\n\nEvery role back. 400 for a stock the library does not have; 409 for a\nslip format on a label role or a stock on a slip, for a slip layout its\nformat does not take (Card on a strip, or a strip's layouts on a wider\nslip), and while a holder is loaded with anything else. A slip with no\nlayout named takes its format's default: Tail on a strip, Card otherwise.",
         "operationId": "set_print_layout",
         "parameters": [
           {
@@ -45933,6 +48408,218 @@
           }
         ],
         "summary": "Hold Print Role",
+        "tags": [
+          "printing"
+        ]
+      }
+    },
+    "/api/print/roles/{role}/timing": {
+      "put": {
+        "description": "Time a role's jobs: at once, or in batches with the batch size and the two waits. Admin only.\n\nEvery role back. Batches are kept on a layout placing one per sheet but\nnever wait there (`printing.due`), so changing the layout later needs no\nsecond change here.",
+        "operationId": "set_print_timing",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "role",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/PrintRole"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PrintTiming"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/PrintRoleOut"
+                  },
+                  "title": "Response Set Print Timing",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "Set Print Timing",
+        "tags": [
+          "printing"
+        ]
+      }
+    },
+    "/api/print/slips/pdf": {
+      "post": {
+        "description": "These slip jobs' slips as one PDF, in the stack order, laid out as the admin chose (route (a)).\n\n404 when none of the jobs is a slip job the caller may print; 409 when no\nslip in them can be drawn. Marks nothing printed: the caller does once\nthe paper is out, at `/slips/printed`. Named by date alone, never by a\npatron. Rationed on the label PDF's counter, since it is the same work.",
+        "operationId": "slips_pdf",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SlipsPdfIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/pdf": {}
+            },
+            "description": "Successful Response",
+            "headers": {
+              "Content-Disposition": {
+                "description": "Names the saved file: `attachment; filename=\"...\"`.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "Slips Pdf",
+        "tags": [
+          "printing"
+        ]
+      }
+    },
+    "/api/print/slips/printed": {
+      "post": {
+        "description": "Mark the slip jobs a slips PDF printed as printed, once the paper is out.\n\nSent the same body as the PDF, so the jobs marked are those it printed\nwhole; one with a slip it left out stays listed. 404 when none of them is\na slip job the caller may print. A job already marked, by another member\nor a printer, stays as it was.",
+        "operationId": "mark_slips_printed",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SlipsPrintedIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "Mark Slips Printed",
         "tags": [
           "printing"
         ]
@@ -46554,6 +49241,120 @@
         "summary": "Void Receipt",
         "tags": [
           "fees"
+        ]
+      }
+    },
+    "/api/record-reports": {
+      "get": {
+        "description": "The reports waiting, oldest first, at most `REPORTS_SHOWN`, in one statement.\n\nEach names its patron as the fetch inbox does (Q107, Q358): a member reads\nthe card's last four, an admin the whole card too.",
+        "operationId": "list_record_reports",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/RecordReportOut"
+                  },
+                  "title": "Response List Record Reports",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Not Found"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "List Record Reports",
+        "tags": [
+          "record-reports"
+        ]
+      }
+    },
+    "/api/record-reports/{report_id}": {
+      "delete": {
+        "description": "Done: the record is seen to, and the report is deleted.\n\n404 for no report, and for one on a copy the member may not see, alike.",
+        "operationId": "finish_record_report",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "report_id",
+            "required": true,
+            "schema": {
+              "maximum": 2147483647,
+              "minimum": 1,
+              "title": "Report Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "Finish Record Report",
+        "tags": [
+          "record-reports"
         ]
       }
     },
@@ -49501,6 +52302,141 @@
           }
         ],
         "summary": "Read Collections",
+        "tags": [
+          "statistics"
+        ]
+      }
+    },
+    "/api/statistics/device-uptime": {
+      "get": {
+        "description": "Each joined Lectern's share online per day, over the whole months inside the period (DEV2).\n\nAdmin only, as the DEV2 tile is: a station is one member's (owner, Q302).\n400 for a period refused (`_chosen`).",
+        "operationId": "read_device_uptime",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "period",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/StatisticsPeriod",
+              "default": "month"
+            }
+          },
+          {
+            "description": "A day inside the period; today when omitted",
+            "in": "query",
+            "name": "on",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "A day inside the period; today when omitted",
+              "title": "On"
+            }
+          },
+          {
+            "description": "A custom period's first day",
+            "in": "query",
+            "name": "start",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "A custom period's first day",
+              "title": "Start"
+            }
+          },
+          {
+            "description": "A custom period's last day",
+            "in": "query",
+            "name": "last",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "A custom period's last day",
+              "title": "Last"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StatisticsUptimeOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "Read Device Uptime",
         "tags": [
           "statistics"
         ]

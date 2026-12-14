@@ -28,13 +28,15 @@ details typed. Editing, erasing, cards, accounts and the full search stay here.
 
 **The staff record, `records`** (Q132, Q133): a member in library mode and
 an admin read one patron's record with the loan history retention keeps and
-the staff notes, and add a note; an admin also corrects or deletes a note and
-exports the patron. Every title goes through the viewer's Shelf. Its own
-router for `desk`'s reason.
+the staff notes, add a note, and renew a free patron (ticket 877); an admin
+also corrects or deletes a note and exports the patron. Every title goes
+through the viewer's Shelf. Its own router for `desk`'s reason.
 """
 
 from collections.abc import Iterable
 from datetime import UTC, date, datetime
+from functools import partial
+from types import MappingProxyType
 from typing import Annotated, Any, Final
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Response, status
@@ -48,12 +50,20 @@ import labels
 import lending
 import patron_access
 import patrons
+import printing
 import serialisation
 import settings_store
 from accounts import now
 from auth import get_current_user, require_admin
 from dependencies import DbSession, RowId, library_mode_only
-from enums import CodeDelivery, ContactNotice, PasswordSetVia, PatronCodePurpose, SettingKey
+from enums import (
+    CodeDelivery,
+    ContactNotice,
+    PasswordSetVia,
+    PatronCodePurpose,
+    PatronMessageKind,
+    SettingKey,
+)
 from lending import Loans, set_forgetting
 from models import (
     Book,
@@ -66,9 +76,12 @@ from models import (
     PatronAccount,
     PatronCategory,
     PatronCode,
+    PatronListEntry,
+    PatronMessage,
     PatronNote,
     PatronSession,
     Pickup,
+    RecordReport,
     RefusedRequest,
     User,
 )
@@ -80,6 +93,8 @@ from routers.library import library_name
 from routers.patron import patron_accounts_offered
 from schemas import (
     PatronAccountOut,
+    PatronBatchEdit,
+    PatronBatchOut,
     PatronCodeOut,
     PatronCodeStateOut,
     PatronCreate,
@@ -91,17 +106,20 @@ from schemas import (
     PatronOut,
     PatronRegister,
     PatronRegisteredOut,
+    PatronRenewalIn,
     PatronSearch,
     PatronUpdate,
     PatronUpdatedOut,
 )
 from schemas.labels import CardPlanOut, CardRefused, CardRequest, PlannedCard
+from schemas.patron_card import PaidByAnotherOut
 from schemas.patron_record import (
     HISTORY_SHOWN,
     LEFT_OUT,
     ExportCodeOut,
     ExportFeeOut,
     ExportHoldOut,
+    ExportListedOut,
     ExportPickupOut,
     ExportReceiptOut,
     ExportRefundOut,
@@ -109,13 +127,15 @@ from schemas.patron_record import (
     ExportSessionOut,
     ExportSettlementOut,
     PatronExportOut,
+    PatronMessageOut,
     PatronNoteIn,
     PatronNoteOut,
     PatronRecordOut,
     RecordFeeOut,
     RecordLoanOut,
 )
-from shelf import Shelf, titles_awaited_by, titles_lent_or_held_for
+from schemas.record_report import ExportRecordReportOut
+from shelf import Shelf, titles_awaited_by, titles_lent_or_held_for, titles_listed_by
 
 router = APIRouter(prefix="/api/patrons", tags=["patrons"], dependencies=[Depends(require_admin)])
 #: The member's door (Q138), on a router of its own and gated there for the
@@ -386,14 +406,18 @@ def card_pdf(payload: CardRequest, db: DbSession, admin: Admin) -> label_doors.P
 
 @desk.post("", response_model=PatronFindOut)
 def find_patrons(find: PatronFind, db: DbSession) -> PatronFindOut:
-    """The patrons a member at the desk finds by name, or by their whole card or its last four.
+    """The patrons a member at the desk finds by name, by their whole card or its last four, or by a slip.
 
     No email and no card prefix are matched, and a row carries the name, the
     card's last four and its expiry alone: `patrons.find_for_member` says why.
-    At most 25 rows, `more` saying the term needs narrowing; there is no next
-    page. A POST with the term in its body for `search_patrons`' reason.
+    **A live pickup's code scanned from its slip finds its patron alone**
+    (`lending.patron_of_pickup_code`); a closed one's is searched as any term
+    is. At most 25 rows, `more` saying the term needs narrowing; there is no
+    next page. A POST with the term in its body for `search_patrons`' reason.
     """
-    rows, more = patrons.find_for_member(db, find.q)
+    coded = lending.patron_of_pickup_code(db, find.q)
+    found = db.get(Patron, coded) if coded is not None else None
+    rows, more = ([found], False) if found is not None else patrons.find_for_member(db, find.q)
     return PatronFindOut(
         patrons=[
             PatronFoundOut(
@@ -410,17 +434,22 @@ def find_patrons(find: PatronFind, db: DbSession) -> PatronFindOut:
 
 
 def _register(db: Session, fields: dict[str, Any]) -> Patron:
-    """Store a patron from these fields, issuing a card number where none was typed.
+    """Store a patron from these fields, issuing a card number where none was typed,
+    and queueing its card while `print_card_at_issue` is on (`printing.queue_card`).
 
     One typed is a 409 with `code: card_copy_shaped` where it reads as a copy's
     number or an ISBN, and a plain 409 where it is taken or withdrawn.
     """
-    if fields.get("card_number") is None:
+    issued = fields.get("card_number") is None
+    if issued:
         fields["card_number"] = patrons.issue_card_number(db)
     else:
         _refuse_a_card_number(db, fields["card_number"])
     patron = Patron(**fields)
-    patrons.enrol(db, patron, datetime.now(UTC).replace(tzinfo=None))
+    at = datetime.now(UTC).replace(tzinfo=None)
+    patrons.enrol(db, patron, at)
+    if issued:
+        printing.queue_card(db, patron.id, at)
     db.commit()
     db.refresh(patron)
     return patron
@@ -447,6 +476,35 @@ def register_patron(payload: PatronRegister, db: DbSession) -> PatronRegisteredO
     """
     patron = _register(db, payload.model_dump())
     return PatronRegisteredOut.model_validate(patron)
+
+
+@router.post("/batch", response_model=PatronBatchOut)
+def batch_edit_patrons(payload: PatronBatchEdit, db: DbSession) -> PatronBatchOut:
+    """Set one category, one expiry or both on every patron selected (ticket 882).
+
+    Refused whole, with the 409 `category_unavailable` of a single edit, for a
+    category no patron may be given, so a batch never lands half. An expiry
+    moved later counts a renewal per patron, as a single edit does; a
+    household drops the category as it does there.
+    """
+    changes = payload.model_dump(exclude_unset=True, exclude={"patron_ids"})
+    _fee_terms(db, changes)
+    requested = set(payload.patron_ids)
+    rows = list(db.scalars(select(Patron).where(Patron.id.in_(requested))))
+    # Each old expiry read before any edit: the renewal counts compare against it.
+    renewals = [(patron, patron.expires_on) for patron in rows]
+    updated = sum(_batch_one(patron, changes) for patron in rows)
+    patrons.count_renewals(db, renewals, datetime.now(UTC).replace(tzinfo=None))
+    db.commit()
+    return PatronBatchOut(updated=updated, unchanged=len(rows) - updated, skipped=len(requested) - len(rows))
+
+
+def _batch_one(patron: Patron, changes: dict[str, Any]) -> bool:
+    """Apply a batch's changes to one patron; whether any field moved."""
+    moved = {field: value for field, value in changes.items() if getattr(patron, field) != value}
+    for field, value in moved.items():
+        setattr(patron, field, value)
+    return bool(moved)
 
 
 @router.get("/{patron_id}", response_model=PatronOut)
@@ -503,7 +561,7 @@ def _tell_of_contact(
     """Queue the contact notice for after the response; `contact_notice` logs it on the commit."""
     notice, mails = patron_access.contact_notice(db, patron, before, at)
     for parts in mails:
-        post_mail(background, parts)
+        post_mail(background, parts, partial(patrons.log_sent, patron.id, PatronMessageKind.CONTACT_CHANGED))
     return notice
 
 
@@ -512,9 +570,12 @@ def replace_card(patron: PatronById, db: DbSession, admin: Admin) -> PatronOut:
     """Replace a lost card: issue a new number and withdraw the old one for good.
 
     The desk then answers the old number `card_withdrawn`. The patron's loans
-    stay with them, since a loan names the patron, never the number.
+    stay with them, since a loan names the patron, never the number. The new
+    card is queued to print while `print_card_at_issue` is on.
     """
-    patrons.replace_card(db, patron, datetime.now(UTC).replace(tzinfo=None))
+    at = datetime.now(UTC).replace(tzinfo=None)
+    patrons.replace_card(db, patron, at)
+    printing.queue_card(db, patron.id, at)
     db.commit()
     db.refresh(patron)
     return _records(db, admin, [patron])[0]
@@ -591,6 +652,15 @@ def _refuse_mail_without_a_way(db: Session, patron: Patron, delivery: CodeDelive
         )
 
 
+#: The message log's name for each code a mail carries (ticket 891).
+_CODE_MAILS: Final = MappingProxyType(
+    {
+        PatronCodePurpose.INVITE: PatronMessageKind.INVITE_CODE,
+        PatronCodePurpose.RESET: PatronMessageKind.RESET_CODE,
+    }
+)
+
+
 def _send_code(
     db: Session,
     patron: Patron,
@@ -604,7 +674,8 @@ def _send_code(
     row, code = patron_access.issue_code(db, patron, purpose, delivery, admin, now())
     db.commit()
     if delivery is CodeDelivery.MAIL:
-        post_mail(background, patron_access.code_mail(db, patron, row, code, username))
+        told = partial(patrons.log_sent, patron.id, _CODE_MAILS[purpose])
+        post_mail(background, patron_access.code_mail(db, patron, row, code, username), told)
         return PatronCodeOut(purpose=purpose, delivery=delivery, expires_at=row.expires_at)
     return PatronCodeOut(
         purpose=purpose,
@@ -678,6 +749,31 @@ def _notes(db: Session, patron_id: int) -> list[PatronNoteOut]:
     return [_note_out(note, username) for note, username in rows]
 
 
+def _messages(db: Session, patron_id: int, limit: int | None = None) -> list[PatronMessageOut]:
+    """The mails sent to this patron, newest first, at most `limit` of them, in one statement.
+
+    **Limited in SQL**: without a confirmed retention the log grows for years,
+    and the record reads it on every open and every renewal.
+    """
+    rows = db.scalars(
+        select(PatronMessage)
+        .where(PatronMessage.patron_id == patron_id)
+        .order_by(PatronMessage.sent_at.desc(), PatronMessage.id.desc())
+        .limit(limit)
+    )
+    return [PatronMessageOut.model_validate(row, from_attributes=True) for row in rows]
+
+
+def _record_reports(db: Session, patron_id: int) -> list[ExportRecordReportOut]:
+    """The reports this patron sent that staff have not marked done, oldest first, in one statement."""
+    rows = db.scalars(
+        select(RecordReport)
+        .where(RecordReport.patron_id == patron_id)
+        .order_by(RecordReport.reported_at, RecordReport.id)
+    )
+    return [ExportRecordReportOut.model_validate(row, from_attributes=True) for row in rows]
+
+
 def _note_out(note: PatronNote, username: str) -> PatronNoteOut:
     return PatronNoteOut(
         id=note.id,
@@ -718,12 +814,14 @@ def _staff_record(db: Session, viewer: User, patron: Patron) -> PatronRecordOut:
     fee_titles = _fee_titles(loans, titles)
     category, fee_exempt = _fee_terms_of(db, patron)
     refused = circulation.refused_requests(db, patron.id)
+    messages = _messages(db, patron.id, HISTORY_SHOWN + 1)
     return PatronRecordOut(
         id=patron.id,
         surname=patron.surname,
         given_names=patron.given_names,
         card_last_four=patron.card_number[-patrons.CARD_TAIL :],
         expires_on=patron.expires_on,
+        renews_free=fees.free_renewal_refused(db, patron, at) is None,
         category=category,
         fee_exempt=fee_exempt,
         has_account=patron_access.states(db, [patron.id], at)[patron.id].account is not None,
@@ -746,7 +844,18 @@ def _staff_record(db: Session, viewer: User, patron: Patron) -> PatronRecordOut:
         ],
         notes=_notes(db, patron.id),
         refused_requests=serialisation.refused_requests_out(refused, _seen_titles(db, viewer, refused)),
+        paid_by_others=_paid_by_others(db, viewer, patron.id),
+        messages=messages[:HISTORY_SHOWN],
+        messages_more=len(messages) > HISTORY_SHOWN,
     )
+
+
+def _paid_by_others(db: Session, viewer: User, patron_id: int) -> list[PaidByAnotherOut]:
+    """An admin's only: a receipt is the patron's history with the library,
+    which Q132 keeps from a member, as `_as_read_by` in routers/fees.py does."""
+    if not viewer.is_admin:
+        return []
+    return serialisation.paid_by_others_out(fees.paid_for_by_others(db, patron_id))
 
 
 def _seen_titles(db: Session, viewer: User, refused: list[RefusedRequest]) -> set[str]:
@@ -774,6 +883,40 @@ def get_patron_record(patron: PatronById, db: DbSession, viewer: Staff) -> Patro
     viewer may not see is listed with no title and no Book id, and a refused
     typed card request under a title they may not see with no title.
     """
+    return _staff_record(db, viewer, patron)
+
+
+@records.post("/{patron_id}/renewal", response_model=PatronRecordOut)
+def renew_patron(
+    patron: PatronById, payload: PatronRenewalIn, db: DbSession, viewer: Staff
+) -> PatronRecordOut:
+    """Renew a free patron's registration for a year, from the later of its
+    end and today, in one action (ticket 877); counted as an edit moving the
+    end later is. `expires_on` is the end the viewer saw.
+
+    **A member in library mode may**, as they register a patron (Q231) and
+    charge the yearly card fee (Q267): the year is the rule's, not a
+    judgement. Never at a station: no `station_route` mark, as registration
+    has none.
+
+    **409** `registration_moved` where the end is no longer the one sent, so a
+    second click renews nothing; `no_expiry` for a registration with no end;
+    `card_fee_open` while a card fee is unsettled, whose payment moves the end;
+    `card_fee_charges` where a yearly card fee is charged instead; `not_due`
+    before `fees.CARD_FEE_DUE_DAYS` ahead of the end, when the record offers
+    no Renew either.
+    """
+    at = datetime.now(UTC).replace(tzinfo=None)
+    try:
+        fees.renew_free(db, patron, payload.expires_on, at)
+    except fees.Conflict as error:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT, detail={"message": str(error), "code": error.code}
+        ) from error
+    patrons.count_renewal(db, patron, payload.expires_on, at)
+    db.commit()
+    db.refresh(patron)
     return _staff_record(db, viewer, patron)
 
 
@@ -897,6 +1040,8 @@ def _export_receipts(db: Session, patron_id: int) -> list[ExportReceiptOut]:
             voided_at=row.voided_at,
             voided_by=_named(names, row.voided_by_user_id),
             void_reason=row.void_reason,
+            for_another=row.for_another,
+            payer_name=row.payer_name,
         )
         for row in rows
     ]
@@ -1068,15 +1213,45 @@ def _export_holds(db: Session, patron_id: int) -> list[ExportHoldOut]:
     ]
 
 
+def _export_listed(db: Session, patron_id: int) -> list[ExportListedOut]:
+    """Every title on this patron's private list the public catalogue shows, the latest kept first.
+
+    **What the patron's own list shows, and no more** (CLAUDE.md rule 2):
+    `shelf.titles_listed_by` titles through the public shelf, behind the
+    publish switch, so an entry whose title the catalogue no longer shows is
+    left out, which `LEFT_OUT` tells the admin. The rows are filtered on the
+    patron here, so a title can reach no other patron's.
+    """
+    published = settings_store.public_catalogue_is_published(db)
+    titles = titles_listed_by(db, patron_id) if published else {}
+    rows = db.scalars(
+        select(PatronListEntry)
+        .where(PatronListEntry.patron_id == patron_id)
+        .order_by(PatronListEntry.added_at.desc(), PatronListEntry.id.desc())
+    )
+    return [
+        ExportListedOut(
+            id=row.id,
+            title=titles[row.instance_id][0],
+            author=titles[row.instance_id][1],
+            added_at=row.added_at,
+        )
+        for row in rows
+        if row.instance_id in titles
+    ]
+
+
 @records.get("/{patron_id}/export", response_model=PatronExportOut)
 def export_patron(patron: PatronById, db: DbSession, admin: Admin, response: Response) -> PatronExportOut:
     """What this application holds about one patron, as a JSON file, for a right of access request (Q133).
 
     Admin only. The register's record with contact and account, every loan
     retention keeps, every fee with its settlements, every receipt, refund and
-    loan request, every pickup and hold, every typed card request refused, the
+    loan request, every pickup and hold, every title on their private list,
+    every typed card request refused, the
     account's sessions and codes, the years
-    the patron borrowed in, and every staff note; the file's `left_out` says
+    the patron borrowed in, every notice mailed to them, every report of a
+    problem with a record not yet done, and every staff note; the file's `left_out` says
     what it does not carry and why. Each loan, each fee on one, each loan
     request, each pickup and each hold is titled even where the copy is
     another member's private book (Q234, Q238).
@@ -1101,10 +1276,13 @@ def export_patron(patron: PatronById, db: DbSession, admin: Admin, response: Res
         requests=_export_requests(db, patron.id, titles),
         pickups=_export_pickups(db, patron.id, titles),
         holds=_export_holds(db, patron.id),
+        listed=_export_listed(db, patron.id),
         refused_requests=serialisation.refused_requests_out(circulation.refused_requests(db, patron.id)),
         sessions=_export_sessions(db, patron.id),
         codes=_export_codes(db, patron.id),
         borrower_years=_export_borrower_years(db, patron.id),
         notes=_notes(db, patron.id),
+        messages=_messages(db, patron.id),
+        record_reports=_record_reports(db, patron.id),
         left_out=list(LEFT_OUT),
     )

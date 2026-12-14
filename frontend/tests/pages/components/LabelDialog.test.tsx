@@ -550,3 +550,109 @@ describe("LabelDialog confirming the labels printed", () => {
     ).toBeInTheDocument();
   });
 });
+
+const JOBS = "/api/print/jobs";
+
+/** A plan that places two copies, and a queue that takes the job. */
+function stubQueue() {
+  api.on(PLAN, { body: { ...planOf([]), labels: PLACED } }, "POST");
+  api.on(
+    JOBS,
+    {
+      status: 201,
+      body: {
+        id: 4,
+        items: 2,
+        queued_at: "2026-12-11T09:00:00Z",
+        role: "spine_label",
+        state: "due",
+      },
+    },
+    "POST",
+  );
+}
+
+async function send(name = "Send to the label printer") {
+  fireEvent.click(screen.getByRole("button", { name }));
+  await pass(0);
+}
+
+describe("LabelDialog sending to the label printer", () => {
+  it("queues the placed copies as one job of the spine role", async () => {
+    stubQueue();
+    await openDialog();
+    await send();
+    expect(api.lastCall(JOBS, "POST")?.body).toEqual({
+      role: "spine_label",
+      book_ids: [7, 8],
+    });
+  });
+
+  it("queues the item role for item labels", async () => {
+    stubQueue();
+    await openDialog();
+    fireEvent.change(screen.getByLabelText("Label"), {
+      target: { value: "item" },
+    });
+    await pass(LABEL_PLAN_DEBOUNCE_MS);
+    await pass(0);
+    await send();
+    expect(api.lastCall(JOBS, "POST")?.body).toMatchObject({
+      role: "item_label",
+    });
+  });
+
+  it("says how many were queued", async () => {
+    stubQueue();
+    await openDialog();
+    await send();
+    expect(screen.getByText("Queued for the printer: 2.")).toBeInTheDocument();
+  });
+
+  it("forgets how many were queued once the kind of label changes", async () => {
+    stubQueue();
+    await openDialog();
+    await send();
+    fireEvent.change(screen.getByLabelText("Label"), {
+      target: { value: "item" },
+    });
+    await pass(LABEL_PLAN_DEBOUNCE_MS);
+    await pass(0);
+    expect(
+      screen.queryByText("Queued for the printer: 2."),
+    ).not.toBeInTheDocument();
+  });
+
+  it("offers no send while the plan places nothing", async () => {
+    await openDialog();
+    expect(
+      screen.getByRole("button", { name: "Send to the label printer" }),
+    ).toBeDisabled();
+  });
+
+  it("offers no send of the previous plan while a change settles", async () => {
+    stubQueue();
+    await openDialog();
+    startAt("3");
+    expect(
+      screen.getByRole("button", { name: "Send to the label printer" }),
+    ).toBeDisabled();
+  });
+
+  it("says the send failed", async () => {
+    stubQueue();
+    api.on(JOBS, { status: 404, body: { detail: "Nothing to print" } }, "POST");
+    await openDialog();
+    await send();
+    expect(screen.getByRole("alert")).toHaveTextContent("Nothing to print");
+  });
+
+  it("sends in German", async () => {
+    stubQueue();
+    await openDialog(Locale.de);
+    await send("An den Etikettendrucker senden");
+    expect(
+      screen.getByText("Für den Drucker eingereiht: 2."),
+    ).toBeInTheDocument();
+  });
+});

@@ -9,6 +9,7 @@ import {
 import { PATRON_HOME_IDLE_MS, type UsePatronResult } from "../hooks";
 import MyContact from "./MyContact";
 import MyFees from "./MyFees";
+import MyList from "./MyList";
 import MyLoans from "./MyLoans";
 
 /** How the password was last set, so a reset the patron did not ask for shows. */
@@ -22,7 +23,8 @@ const SET_VIA_TEXT: Record<PasswordSetVia, MessageKey> = {
 /**
  * A signed in patron: their first name, their names on the record and their
  * card's last four, when their password was last set, until when their card is
- * valid where the library says so, their own loans and fees, and Sign out.
+ * valid where the library says so, their own loans, private list and fees,
+ * and Sign out.
  * The Lectern's panel draws the same, saying its own idle (`atLectern`),
  * **except the contact details**, which stand at home alone (`MyContact`):
  * a Lectern stands in a public room, and the server refuses them there too.
@@ -69,6 +71,7 @@ export default function PatronCard({
             </p>
           )}
           <MyLoans signedIn={patron.signedIn} />
+          <MyList signedIn={patron.signedIn} />
           <MyFees signedIn={patron.signedIn} atLectern={atLectern} />
           {!atLectern && <MyContact signedIn={patron.signedIn} />}
         </>

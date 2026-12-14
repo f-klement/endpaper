@@ -351,6 +351,15 @@ class TestTheOverdueTicker:
             await asyncio.sleep(3600)
 
         monkeypatch.setattr(notifications, "ticker", fake_ticker)
+
+        printed: list[object] = []
+        self.printed = printed
+
+        async def fake_print_ticker(release, stranded) -> None:
+            printed.extend((release, stranded))
+            await asyncio.sleep(3600)
+
+        monkeypatch.setattr(notifications, "print_ticker", fake_print_ticker)
         monkeypatch.setenv("ENABLE_OVERDUE_TICKER", enabled)
 
         async with main.lifespan(main.app):
@@ -361,13 +370,15 @@ class TestTheOverdueTicker:
     async def test_it_starts_a_ticker(self, monkeypatch):
         assert await self._run_lifespan(monkeypatch, enabled="true") == ["started"]
 
-    async def test_it_hands_the_ticker_its_purges_the_term_prune_the_lcp_poll_and_reports(self, monkeypatch):
+    async def test_it_hands_the_ticker_its_purges_the_moves_the_lcp_poll_and_reports(self, monkeypatch):
         """`notifications` cannot import `patron_access` or `snapshots` (an
         import cycle each), so without this hand over nothing purges and no
         month end is taken on the ticker's beat; nor is any LCP licence polled,
         nor any search term digest deleted at its fortnight (owner, Q304 A), nor
-        any print job deleted a week after it was sent, nor any report mailed
+        any print job deleted a week after it was sent, nor any copy moved off a
+        New shelf (ticket 869), nor any report mailed
         (`reports` reads `analytics`, which imports `notifications`)."""
+        import ageing
         import lcp_licences
         import patron_access
         import printing
@@ -382,6 +393,7 @@ class TestTheOverdueTicker:
             snapshots.catch_up,
             tallies.forget_search_terms,
             printing.purge,
+            ageing.move_aged,
             lcp_licences.poll,
             reports.tick,
         ]
@@ -411,6 +423,20 @@ class TestTheOverdueTicker:
         table between tests is a source of order-dependent failures, which is
         why `conftest.py` sets this."""
         assert await self._run_lifespan(monkeypatch, enabled="false") == []
+
+    @pytest.mark.parametrize("enabled", ["true", "false"])
+    async def test_the_print_ticker_runs_under_the_same_switch_handed_the_release_and_the_count(
+        self, monkeypatch, enabled
+    ):
+        """`notifications` may not import the print doors, which read the
+        stocks and the devices above it: without the hand over no batch is
+        released and no outage told."""
+        from routers import printing as print_doors
+
+        await self._run_lifespan(monkeypatch, enabled=enabled)
+
+        handed = [print_doors.release_due, print_doors.stranded_count]
+        assert self.printed == (handed if enabled == "true" else [])
 
     def test_the_suite_runs_with_it_switched_off(self):
         import config

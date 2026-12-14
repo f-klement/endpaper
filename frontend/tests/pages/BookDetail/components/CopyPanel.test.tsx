@@ -165,6 +165,7 @@ describe("CopyPanel", () => {
       purchase_currency: null,
       purchased_at: null,
       purchase_source: "Oxfam",
+      call_number: null,
       acquisition: null,
     });
   });
@@ -270,6 +271,34 @@ describe("CopyPanel", () => {
     renderPanel({ accession: null });
 
     expect(screen.queryByText("Accession number")).not.toBeInTheDocument();
+  });
+});
+
+describe("CopyPanel own call number", () => {
+  it("sends a call number typed for this copy, trimmed", async () => {
+    const onSave = renderPanel();
+
+    fireEvent.change(screen.getByLabelText("This copy's own call number"), {
+      target: { value: "  REF 030 BRI  " },
+    });
+    await save();
+
+    expect(onSave).toHaveBeenCalledWith(
+      expect.objectContaining({ call_number: "REF 030 BRI" }),
+    );
+  });
+
+  it("clears a stored call number left blank", async () => {
+    const onSave = renderPanel({ call_number: "030 BRI" });
+
+    fireEvent.change(screen.getByLabelText("This copy's own call number"), {
+      target: { value: " " },
+    });
+    await save();
+
+    expect(onSave).toHaveBeenCalledWith(
+      expect.objectContaining({ call_number: null }),
+    );
   });
 });
 

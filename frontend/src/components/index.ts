@@ -18,6 +18,7 @@ export { default as MeterBar } from "./MeterBar";
 export { default as Icon } from "./Icon";
 export type { IconName } from "./Icon";
 export { default as Modal } from "./Modal";
+export { default as QrCode } from "./QrCode";
 export { default as SectionIcon } from "./SectionIcon";
 export { default as Skeleton } from "./Skeleton";
 export { default as Spinner } from "./Spinner";

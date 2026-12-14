@@ -34,6 +34,8 @@ import type {
   PatronHoldsOut,
   PatronJoin,
   PatronJoinedOut,
+  PatronListOut,
+  PatronListedOut,
   PatronMeOut,
   PatronOwnFeesOut,
   PatronPasswordChange,
@@ -43,6 +45,7 @@ import type {
   PatronResetRequest,
   PatronSignIn,
   PatronSignedInOut,
+  RecordReportIn,
   Refusal,
 } from "../../model";
 
@@ -1394,6 +1397,385 @@ export const useJoin = <
 > => {
   return useMutation(getJoinMutationOptions(options), queryClient);
 };
+export const getPatronListUrl = () => {
+  return `/api/patron/list`;
+};
+
+/**
+ * The titles on the signed in patron's own private list, the latest kept first.
+ *
+ * **Their own and nobody else's**: the rows are read for the session's
+ * patron alone. **Only the titles the public catalogue shows now**: an
+ * entry whose title it no longer shows is left out and kept, and is listed
+ * again once a copy is public again.
+ * @summary Patron List
+ */
+export const patronList = async (
+  options?: Parameters<typeof customFetch>[1],
+): Promise<PatronListOut> => {
+  return customFetch<PatronListOut>(getPatronListUrl(), {
+    ...options,
+    method: "GET",
+  });
+};
+
+export const getPatronListQueryKey = () => {
+  return [`/api/patron/list`] as const;
+};
+
+export const getPatronListQueryOptions = <
+  TData = Awaited<ReturnType<typeof patronList>>,
+  TError = Refusal,
+>(options?: {
+  query?: Partial<
+    UseQueryOptions<Awaited<ReturnType<typeof patronList>>, TError, TData>
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}) => {
+  const { query: queryOptions, request: requestOptions } = options ?? {};
+
+  const queryKey = queryOptions?.queryKey ?? getPatronListQueryKey();
+
+  const queryFn: QueryFunction<Awaited<ReturnType<typeof patronList>>> = ({
+    signal,
+  }) => patronList({ signal, ...requestOptions });
+
+  return { queryKey, queryFn, ...queryOptions } as UseQueryOptions<
+    Awaited<ReturnType<typeof patronList>>,
+    TError,
+    TData
+  > & { queryKey: DataTag<QueryKey, TData, TError> };
+};
+
+export type PatronListQueryResult = NonNullable<
+  Awaited<ReturnType<typeof patronList>>
+>;
+export type PatronListQueryError = Refusal;
+
+/**
+ * The titles on the signed in patron's own private list, the latest kept first.
+ *
+ * **Their own and nobody else's**: the rows are read for the session's
+ * patron alone. **Only the titles the public catalogue shows now**: an
+ * entry whose title it no longer shows is left out and kept, and is listed
+ * again once a copy is public again.
+ * @summary Patron List
+ */
+export function usePatronList<
+  TData = Awaited<ReturnType<typeof patronList>>,
+  TError = Refusal,
+>(
+  options: {
+    query: Partial<
+      UseQueryOptions<Awaited<ReturnType<typeof patronList>>, TError, TData>
+    > &
+      Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof patronList>>,
+          TError,
+          Awaited<ReturnType<typeof patronList>>
+        >,
+        "initialData"
+      >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): DefinedUseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * The titles on the signed in patron's own private list, the latest kept first.
+ *
+ * **Their own and nobody else's**: the rows are read for the session's
+ * patron alone. **Only the titles the public catalogue shows now**: an
+ * entry whose title it no longer shows is left out and kept, and is listed
+ * again once a copy is public again.
+ * @summary Patron List
+ */
+export function usePatronList<
+  TData = Awaited<ReturnType<typeof patronList>>,
+  TError = Refusal,
+>(
+  options?: {
+    query?: Partial<
+      UseQueryOptions<Awaited<ReturnType<typeof patronList>>, TError, TData>
+    > &
+      Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof patronList>>,
+          TError,
+          Awaited<ReturnType<typeof patronList>>
+        >,
+        "initialData"
+      >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * The titles on the signed in patron's own private list, the latest kept first.
+ *
+ * **Their own and nobody else's**: the rows are read for the session's
+ * patron alone. **Only the titles the public catalogue shows now**: an
+ * entry whose title it no longer shows is left out and kept, and is listed
+ * again once a copy is public again.
+ * @summary Patron List
+ */
+export function usePatronList<
+  TData = Awaited<ReturnType<typeof patronList>>,
+  TError = Refusal,
+>(
+  options?: {
+    query?: Partial<
+      UseQueryOptions<Awaited<ReturnType<typeof patronList>>, TError, TData>
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * The titles on the signed in patron's own private list, the latest kept first.
+ *
+ * **Their own and nobody else's**: the rows are read for the session's
+ * patron alone. **Only the titles the public catalogue shows now**: an
+ * entry whose title it no longer shows is left out and kept, and is listed
+ * again once a copy is public again.
+ * @summary Patron List
+ */
+export function usePatronList<
+  TData = Awaited<ReturnType<typeof patronList>>,
+  TError = Refusal,
+>(
+  options?: {
+    query?: Partial<
+      UseQueryOptions<Awaited<ReturnType<typeof patronList>>, TError, TData>
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+} {
+  const queryOptions = getPatronListQueryOptions(options);
+
+  const query = useQuery(queryOptions, queryClient) as UseQueryResult<
+    TData,
+    TError
+  > & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+export const getPatronListAddUrl = () => {
+  return `/api/patron/list`;
+};
+
+/**
+ * Keep the title of this copy on the patron's own list; a title already there answers its entry.
+ *
+ * By the title, so any copy of it names the one entry. 404 for a copy the
+ * public catalogue does not show, for every reason, as the request answers
+ * (`_public_copy`). 409 `list_full` at `models.PATRON_LIST_MAX` titles: the
+ * patron chooses which to let go. 429 past the patron's hourly adds
+ * (`ratelimit.PATRON_LIST_LIMIT`), counted first.
+ * @summary Patron List Add
+ */
+export const patronListAdd = async (
+  patronRequestIn: PatronRequestIn,
+  options?: Parameters<typeof customFetch>[1],
+): Promise<PatronListedOut> => {
+  return customFetch<PatronListedOut>(getPatronListAddUrl(), {
+    ...options,
+    method: "POST",
+    headers: getHeaders(
+      { "Content-Type": "application/json" },
+      options?.headers,
+    ),
+    body: JSON.stringify(patronRequestIn),
+  });
+};
+
+export const getPatronListAddMutationKey = () => ["patronListAdd"] as const;
+
+export const getPatronListAddMutationOptions = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof patronListAdd>>,
+    TError,
+    PatronListAddMutationVariables,
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof patronListAdd>>,
+  TError,
+  PatronListAddMutationVariables,
+  TContext
+> => {
+  const mutationKey = getPatronListAddMutationKey();
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof patronListAdd>>,
+    PatronListAddMutationVariables
+  > = (props) => {
+    const { data } = props ?? {};
+
+    return patronListAdd(data, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type PatronListAddMutationResult = NonNullable<
+  Awaited<ReturnType<typeof patronListAdd>>
+>;
+export type PatronListAddMutationBody = PatronRequestIn;
+export type PatronListAddMutationError = Refusal | HTTPValidationError;
+export type PatronListAddMutationVariables = { data: PatronRequestIn };
+
+/**
+ * Keep the title of this copy on the patron's own list; a title already there answers its entry.
+ *
+ * By the title, so any copy of it names the one entry. 404 for a copy the
+ * public catalogue does not show, for every reason, as the request answers
+ * (`_public_copy`). 409 `list_full` at `models.PATRON_LIST_MAX` titles: the
+ * patron chooses which to let go. 429 past the patron's hourly adds
+ * (`ratelimit.PATRON_LIST_LIMIT`), counted first.
+ * @summary Patron List Add
+ */
+export const usePatronListAdd = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(
+  options?: {
+    mutation?: UseMutationOptions<
+      Awaited<ReturnType<typeof patronListAdd>>,
+      TError,
+      PatronListAddMutationVariables,
+      TContext
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseMutationResult<
+  Awaited<ReturnType<typeof patronListAdd>>,
+  TError,
+  PatronListAddMutationVariables,
+  TContext
+> => {
+  return useMutation(getPatronListAddMutationOptions(options), queryClient);
+};
+export const getPatronListRemoveUrl = (entryId: number) => {
+  return `/api/patron/list/${entryId}`;
+};
+
+/**
+ * Take one title off the patron's own list.
+ *
+ * 404 for an entry that is not this patron's and for one already gone, one
+ * answer for both, so no patron learns another's entry ids.
+ * @summary Patron List Remove
+ */
+export const patronListRemove = async (
+  entryId: number,
+  options?: Parameters<typeof customFetch>[1],
+): Promise<void> => {
+  return customFetch<void>(getPatronListRemoveUrl(entryId), {
+    ...options,
+    method: "DELETE",
+  });
+};
+
+export const getPatronListRemoveMutationKey = () =>
+  ["patronListRemove"] as const;
+
+export const getPatronListRemoveMutationOptions = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof patronListRemove>>,
+    TError,
+    PatronListRemoveMutationVariables,
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof patronListRemove>>,
+  TError,
+  PatronListRemoveMutationVariables,
+  TContext
+> => {
+  const mutationKey = getPatronListRemoveMutationKey();
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof patronListRemove>>,
+    PatronListRemoveMutationVariables
+  > = (props) => {
+    const { entryId } = props ?? {};
+
+    return patronListRemove(entryId, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type PatronListRemoveMutationResult = NonNullable<
+  Awaited<ReturnType<typeof patronListRemove>>
+>;
+
+export type PatronListRemoveMutationError = Refusal | HTTPValidationError;
+export type PatronListRemoveMutationVariables = { entryId: number };
+
+/**
+ * Take one title off the patron's own list.
+ *
+ * 404 for an entry that is not this patron's and for one already gone, one
+ * answer for both, so no patron learns another's entry ids.
+ * @summary Patron List Remove
+ */
+export const usePatronListRemove = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(
+  options?: {
+    mutation?: UseMutationOptions<
+      Awaited<ReturnType<typeof patronListRemove>>,
+      TError,
+      PatronListRemoveMutationVariables,
+      TContext
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseMutationResult<
+  Awaited<ReturnType<typeof patronListRemove>>,
+  TError,
+  PatronListRemoveMutationVariables,
+  TContext
+> => {
+  return useMutation(getPatronListRemoveMutationOptions(options), queryClient);
+};
 export const getPatronLoansUrl = () => {
   return `/api/patron/loans`;
 };
@@ -1963,6 +2345,118 @@ export const usePatronChangePassword = <
 > => {
   return useMutation(
     getPatronChangePasswordMutationOptions(options),
+    queryClient,
+  );
+};
+export const getPatronReportAProblemUrl = () => {
+  return `/api/patron/reports`;
+};
+
+/**
+ * Tell the library what is wrong with the record of a copy, from home or at a Lectern (ticket 887).
+ *
+ * Stored for staff, who read it under the Maintain page and clear it there
+ * (`routers/record_reports.py`, Q357). The patron is told nothing more
+ * than that it arrived (Q359). 429 past `ratelimit.RECORD_REPORT_LIMIT`,
+ * counted first; 404 for a copy the public catalogue does not show, as the
+ * request answers.
+ * @summary Patron Report A Problem
+ */
+export const patronReportAProblem = async (
+  recordReportIn: RecordReportIn,
+  options?: Parameters<typeof customFetch>[1],
+): Promise<void> => {
+  return customFetch<void>(getPatronReportAProblemUrl(), {
+    ...options,
+    method: "POST",
+    headers: getHeaders(
+      { "Content-Type": "application/json" },
+      options?.headers,
+    ),
+    body: JSON.stringify(recordReportIn),
+  });
+};
+
+export const getPatronReportAProblemMutationKey = () =>
+  ["patronReportAProblem"] as const;
+
+export const getPatronReportAProblemMutationOptions = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof patronReportAProblem>>,
+    TError,
+    PatronReportAProblemMutationVariables,
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof patronReportAProblem>>,
+  TError,
+  PatronReportAProblemMutationVariables,
+  TContext
+> => {
+  const mutationKey = getPatronReportAProblemMutationKey();
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof patronReportAProblem>>,
+    PatronReportAProblemMutationVariables
+  > = (props) => {
+    const { data } = props ?? {};
+
+    return patronReportAProblem(data, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type PatronReportAProblemMutationResult = NonNullable<
+  Awaited<ReturnType<typeof patronReportAProblem>>
+>;
+export type PatronReportAProblemMutationBody = RecordReportIn;
+export type PatronReportAProblemMutationError = Refusal | HTTPValidationError;
+export type PatronReportAProblemMutationVariables = { data: RecordReportIn };
+
+/**
+ * Tell the library what is wrong with the record of a copy, from home or at a Lectern (ticket 887).
+ *
+ * Stored for staff, who read it under the Maintain page and clear it there
+ * (`routers/record_reports.py`, Q357). The patron is told nothing more
+ * than that it arrived (Q359). 429 past `ratelimit.RECORD_REPORT_LIMIT`,
+ * counted first; 404 for a copy the public catalogue does not show, as the
+ * request answers.
+ * @summary Patron Report A Problem
+ */
+export const usePatronReportAProblem = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(
+  options?: {
+    mutation?: UseMutationOptions<
+      Awaited<ReturnType<typeof patronReportAProblem>>,
+      TError,
+      PatronReportAProblemMutationVariables,
+      TContext
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseMutationResult<
+  Awaited<ReturnType<typeof patronReportAProblem>>,
+  TError,
+  PatronReportAProblemMutationVariables,
+  TContext
+> => {
+  return useMutation(
+    getPatronReportAProblemMutationOptions(options),
     queryClient,
   );
 };

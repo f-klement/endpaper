@@ -6,7 +6,7 @@
  * never asked about the stations or the print roles their printers share.
  */
 
-import { act, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it } from "vitest";
 
 import { getGetSettingsQueryKey } from "../../../../src/api/generated/endpoints/settings/settings";
@@ -80,9 +80,15 @@ describe("DevicesSettingsPage", () => {
             role: "pickup_slip",
             paper: "a4",
             stock: null,
+            slip_format: "a4_four_strips",
+            slip_layout: "tail",
+            slip_layouts: ["tail", "flag", "both_ends"],
+            automatic: false,
             holders: [],
             waiting: 2,
             online: 0,
+            per_sheet: 1,
+            timing: {},
           },
         ],
       },
@@ -92,6 +98,24 @@ describe("DevicesSettingsPage", () => {
     expect(
       await screen.findByText("2 waiting, no printer online."),
     ).toBeInTheDocument();
+  });
+
+  it("saves an automatic print switch to the settings record", async () => {
+    api.on(
+      "/api/settings",
+      { body: { ...SETTINGS, print_card_at_issue: true } },
+      "PUT",
+    );
+    renderWithProviders(<DevicesSettingsPage mode={AuthMode.local} />);
+    fireEvent.click(
+      await screen.findByRole("checkbox", {
+        name: /^Queue a card when a card number is issued/,
+      }),
+    );
+    expect(await screen.findByText("Settings saved.")).toBeInTheDocument();
+    expect(api.lastCall("/api/settings", "PUT")?.body).toEqual({
+      print_card_at_issue: true,
+    });
   });
 
   it("asks nothing about the stations under proxy auth", async () => {

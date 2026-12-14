@@ -622,3 +622,12 @@ def test_the_return_names_the_unmarked_collections_that_hold_stock_and_leaves_th
     body = res.json()
     line = next(line for line in body["lines"] if line["key"] == "24")
     assert (body["unmarked"], line["complete"]) == ([stocked.id], False)
+
+
+def test_the_device_uptime_strip_is_an_admins_alone(client, admin, member, library_mode):
+    """Q302: a station is one member's, so its time online is a system figure."""
+    answered = [
+        client.get("/api/statistics/device-uptime", headers=reader["headers"]).status_code
+        for reader in (admin, member)
+    ]
+    assert answered == [200, 403]

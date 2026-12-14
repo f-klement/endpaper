@@ -1,8 +1,10 @@
-from pydantic import BaseModel, Field, field_validator
+from typing import Annotated, Self
+
+from pydantic import AfterValidator, BaseModel, Field, field_validator, model_validator
 
 from enums import CollectionAccess
-from models import COLLECTION_NAME_MAX
-from schemas.common import RowIdField, one_line_without_invisible_characters
+from models import CALL_NUMBER_PREFIX_MAX, COLLECTION_NAME_MAX, MOVES_AFTER_DAYS_MAX
+from schemas.common import RowIdField, a_line_or_nothing, one_line_without_invisible_characters
 
 
 class CollectionOut(BaseModel):
@@ -26,6 +28,15 @@ class CollectionOut(BaseModel):
     #: How the library handles every copy filed here. Required, so a construction
     #: that forgets it is a `ValidationError` rather than a shelf served as open.
     access: CollectionAccess
+    #: Where a copy filed here moves by itself, and after how many days since
+    #: it was added (`models.Collection.moves_after_days`). Served to an admin
+    #: alone, who sets it; null to a member, since the destination's id names
+    #: a shelf `shelving.Shelving` may not tell them about.
+    moves_after_days: int | None = None
+    moves_to_collection_id: int | None = None
+
+    #: Prepended to the call number of every copy filed here; null for none.
+    call_number_prefix: str | None = None
     model_config = {"from_attributes": True}
 
 
@@ -79,3 +90,33 @@ class CollectionAccessIn(BaseModel):
     """
 
     access: CollectionAccess
+
+
+class CollectionMovesIn(BaseModel):
+    """Where a copy filed in one collection moves by itself, and after how many
+    days since it was added (ticket 869): both, or neither to stop it.
+
+    Its own body and its own route for `CollectionAccessIn`'s reason: an admin's.
+    """
+
+    moves_after_days: int | None = Field(default=None, ge=1, le=MOVES_AFTER_DAYS_MAX)
+    moves_to_collection_id: RowIdField | None = None
+
+    @model_validator(mode="after")
+    def _both_or_neither(self) -> Self:
+        if (self.moves_after_days is None) != (self.moves_to_collection_id is None):
+            raise ValueError("Send the days and the collection to move to together, or neither.")
+        return self
+
+
+class CollectionPrefixIn(BaseModel):
+    """The call number prefix of one collection, or null for none (ticket 870).
+
+    Its own route rather than a field on `CollectionUpdate`, whose name is
+    required: a prefix is set without retyping the name. Any member's, as a
+    rename is.
+    """
+
+    call_number_prefix: Annotated[
+        str | None, Field(max_length=CALL_NUMBER_PREFIX_MAX), AfterValidator(a_line_or_nothing)
+    ] = None

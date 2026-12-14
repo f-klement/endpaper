@@ -80,11 +80,13 @@ beforeEach(() => {
           loan_limit: null,
           request_limit: null,
           refused_requests: [],
+          paid_by_others: [],
         },
       },
       "GET",
     )
     .on("/api/patron/holds", { body: { waiting: [] } }, "GET")
+    .on("/api/patron/list", { body: { titles: [] } }, "GET")
     .on(
       FEES,
       {

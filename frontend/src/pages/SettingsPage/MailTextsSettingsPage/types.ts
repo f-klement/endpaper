@@ -39,7 +39,9 @@ const PLACEMENTS: Readonly<Record<string, Placement>> = {
   ready: { group: "patrons", libraryOnly: true },
   lapsing: { group: "patrons", libraryOnly: true },
   dueSoon: { group: "patrons", libraryOnly: true },
+  expiry: { group: "patrons", libraryOnly: true },
   fileLoan: { group: "patrons", libraryOnly: true },
+  paidForYou: { group: "patrons", libraryOnly: true },
   verify: { group: "security" },
   invite: { group: "security", libraryOnly: true },
   reset: { group: "security", libraryOnly: true },
@@ -48,6 +50,7 @@ const PLACEMENTS: Readonly<Record<string, Placement>> = {
   deskCounts: { group: "staff", libraryOnly: true },
   patronSignIn: { group: "staff", libraryOnly: true },
   patronResets: { group: "staff", libraryOnly: true },
+  printOutage: { group: "staff", libraryOnly: true },
 };
 
 const STAFF: Placement = { group: "staff" };
@@ -156,6 +159,8 @@ export const ROLE_LABELS: Readonly<Record<string, MessageKey>> = {
   fee: "mailTexts.role.fee",
   closing: "mailTexts.role.closing",
   body: "mailTexts.role.body",
+  bodyNamed: "mailTexts.role.bodyNamed",
+  record: "mailTexts.role.record",
   text: "mailTexts.role.text",
   whereLink: "mailTexts.role.whereLink",
   whereNoLink: "mailTexts.role.whereNoLink",
@@ -177,7 +182,9 @@ export const MESSAGE_TITLES: Readonly<Record<string, MessageKey>> = {
   ready: "mailTexts.message.ready",
   lapsing: "mailTexts.message.lapsing",
   dueSoon: "mailTexts.message.dueSoon",
+  expiry: "mailTexts.message.expiry",
   fileLoan: "mailTexts.message.fileLoan",
+  paidForYou: "mailTexts.message.paidForYou",
   verify: "mailTexts.message.verify",
   invite: "mailTexts.message.invite",
   reset: "mailTexts.message.reset",
@@ -186,6 +193,7 @@ export const MESSAGE_TITLES: Readonly<Record<string, MessageKey>> = {
   deskCounts: "mailTexts.message.deskCounts",
   patronSignIn: "mailTexts.message.patronSignIn",
   patronResets: "mailTexts.message.patronResets",
+  printOutage: "mailTexts.message.printOutage",
 };
 
 /** The sentence each refusal code the server sends is worded as. */

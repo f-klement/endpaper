@@ -160,6 +160,10 @@ class Copy:
     ownership: OwnershipStatus
     location: str | None = None
     classifications: tuple[Notation, ...] = ()
+    #: The copy's own call number, printed in place of its class numbers.
+    call_number: str | None = None
+    #: Its collection's call number prefix, printed before the call number.
+    prefix: str | None = None
 
 
 class CardHolder(Protocol):
@@ -366,7 +370,7 @@ def barcode(symbology: str, value: str, module: float, height: float) -> Barcode
     )
 
 
-def _module_for(symbology: str, value: str, width: float) -> float | None:
+def module_for(symbology: str, value: str, width: float) -> float | None:
     """The widest module up to `MAX_MODULE` at which the code fits `width`, or None.
 
     The width is linear in the module once the quiet zones scale with it, so
@@ -399,7 +403,7 @@ def _width(text: str, size: float) -> float:
     return float(pdfmetrics.stringWidth(text, FONT_NAME, size))
 
 
-def _shortened(text: str, size: float, width: float) -> str:
+def shortened(text: str, size: float, width: float) -> str:
     """`text`, cut at a character and ended with an ellipsis, so it fits `width`.
 
     One pass over the glyph widths rather than a measure per dropped character,
@@ -477,7 +481,15 @@ def author_mark(author: str | None) -> str:
 
 
 def _call_number(copy: Copy, scheme: SheetScheme) -> Notation | None:
-    """The number `BookSort` files this copy by under `scheme`: its lowest key there."""
+    """The number this copy's labels print under `scheme`, and the key it is placed by.
+
+    Its own call number where it has one (ticket 870), on any sheet, filed by
+    the sheet's rule; otherwise the number `BookSort` files it by under
+    `scheme`, its lowest key there.
+    """
+    if copy.call_number:
+        own = copy.call_number
+        return Notation(scheme=scheme.code, number=own, sort_key=filing.sort_key_under(scheme.filing, own))
     numbers = [notation for notation in copy.classifications if notation.scheme == scheme.code]
     return min(numbers, key=lambda notation: (notation.sort_key, notation.number), default=None)
 
@@ -500,6 +512,9 @@ def _spine_content(copy: Copy, scheme: SheetScheme, options: Options) -> _Conten
     if notation is None:
         return LabelRefusal.NO_CALL_NUMBER
     lines = filing.rule_named(scheme.filing).spine_lines(_drawn(notation.number))
+    if copy.prefix:
+        # Its own top line, as Evergreen prints a prefix: `REF` above `155.9`.
+        lines = (_drawn(copy.prefix), *lines)
     mark = author_mark(copy.author) if options.author_mark else ""
     return _Content(order=(notation.sort_key, copy.book_id), whole=(*lines, mark) if mark else lines)
 
@@ -508,7 +523,7 @@ def _item_content(copy: Copy, scheme: SheetScheme, options: Options) -> _Content
     if copy.accession is None:
         return LabelRefusal.NO_ACCESSION
     notation = _call_number(copy, scheme) if options.call_number else None
-    whole = (_drawn(notation.number),) if notation else ()
+    whole = (_drawn(" ".join(filter(None, (copy.prefix, notation.number)))),) if notation else ()
     shortened: tuple[str, ...] = (_drawn(copy.title),)
     if options.location and copy.location:
         shortened = (*shortened, _drawn(copy.location))
@@ -571,7 +586,7 @@ def _fit_coded(
     stays `padding` inside the label's edge.
     """
     width = stock.label_width - 2 * padding
-    module = _module_for(stock.symbology, content.code, width)
+    module = module_for(stock.symbology, content.code, width)
     if module is None:
         return None
     for size in sizes:
@@ -581,7 +596,7 @@ def _fit_coded(
         bar_height = min(tallest, stock.label_height - 2 * padding - rows * step)
         if bar_height < MIN_BAR_HEIGHT:
             continue
-        texts = [_shortened(text, size, width) for text in content.shortened] + list(content.whole)
+        texts = [shortened(text, size, width) for text in content.shortened] + list(content.whole)
         top = stock.label_height - padding
         lines = [Line(text, size, padding, top - step * index - size) for index, text in enumerate(texts)]
         centred = (stock.label_width - _width(content.code, size)) / 2

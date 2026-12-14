@@ -567,6 +567,75 @@ describe("PublicBookPage for a signed in patron", () => {
   });
 });
 
+const REPORTS = /\/api\/patron\/reports/;
+
+async function writeAReport(words: string) {
+  await userEvent.click(
+    await screen.findByRole("button", {
+      name: "Report a problem with this record",
+    }),
+  );
+  await userEvent.type(
+    screen.getByLabelText("What is wrong with this record?"),
+    words,
+  );
+  await userEvent.click(screen.getByRole("button", { name: "Send" }));
+}
+
+describe("PublicBookPage, a patron reporting a problem with the record", () => {
+  beforeEach(() => {
+    setPatronToken("patron-jwt");
+  });
+
+  afterEach(() => {
+    clearPatronToken();
+  });
+
+  it("sends the trimmed words on this record and says only that the library has been told", async () => {
+    api.on(REPORTS, { status: 204 }, "POST");
+    render();
+    await writeAReport("  The year is 1966.  ");
+
+    expect(
+      await screen.findByText("Thank you, the library has been told."),
+    ).toBeInTheDocument();
+    expect(api.lastCall(REPORTS, "POST")?.body).toEqual({
+      book_id: 12,
+      body: "The year is 1966.",
+    });
+    expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
+  });
+
+  it("keeps the words and asks to try again when the report is refused", async () => {
+    api.on(
+      REPORTS,
+      { status: 429, body: { detail: "Too many reports" } },
+      "POST",
+    );
+    render();
+    await writeAReport("Wrong cover");
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "The report did not go through. Please try again.",
+    );
+    expect(
+      screen.getByLabelText("What is wrong with this record?"),
+    ).toHaveValue("Wrong cover");
+  });
+
+  it("offers no report to a reader who is not a signed in patron", async () => {
+    clearPatronToken();
+    render();
+    await screen.findByRole("heading", { name: "Dune" });
+
+    expect(
+      screen.queryByRole("button", {
+        name: "Report a problem with this record",
+      }),
+    ).not.toBeInTheDocument();
+  });
+});
+
 /** The English catalogue, as the page's own translator reads it. */
 const english: Translate = (key, params) =>
   interpolate(en[key], params ?? {}, Locale.en);
@@ -604,6 +673,18 @@ describe("publicFacts", () => {
 
   it("draws no location line for a record without the key", () => {
     expect(factsOf().map(([label]) => label)).not.toContain("Location");
+  });
+
+  it("draws each held copy's call number on one line", () => {
+    expect(
+      factsOf({ call_numbers: [{ prefix: "REF", number: "920 SMI" }] }),
+    ).toContainEqual(["Call number", "REF 920 SMI"]);
+  });
+
+  it("draws a copy with no own number under the title's class number, as the station does", () => {
+    expect(
+      factsOf({ call_numbers: [{ prefix: "REF", number: null }] }),
+    ).toContainEqual(["Call number", "REF Dewey 813.54"]);
   });
 
   it("leaves out a fact the record does not carry", () => {
@@ -692,5 +773,161 @@ describe("PublicBookPage over any answer the schema permits", () => {
         },
       ),
     ).toBe(PROFILE.runs);
+  });
+});
+
+const LIST = "/api/patron/list";
+
+/** The patron's list answering the title kept as entry 31. */
+function keeps() {
+  api.on(
+    LIST,
+    {
+      body: {
+        id: 31,
+        title: "Dune",
+        author: "Frank Herbert",
+        added_at: "2026-12-01T10:00:00Z",
+      },
+    },
+    "POST",
+  );
+}
+
+describe("PublicBookPage, keeping the title on a patron's own list", () => {
+  beforeEach(() => {
+    setPatronToken("patron-jwt");
+  });
+
+  afterEach(() => {
+    clearPatronToken();
+  });
+
+  it("offers a reader who is not a signed in patron no list button", async () => {
+    clearPatronToken();
+    render();
+    await screen.findByRole("heading", { name: "Dune" });
+
+    expect(
+      screen.queryByRole("button", { name: "Add to my list" }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("keeps the record's title on the list and says so", async () => {
+    keeps();
+    render();
+
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Add to my list" }),
+    );
+
+    expect(await screen.findByText("On your list.")).toBeInTheDocument();
+    expect(api.lastCall(LIST, "POST")?.body).toEqual({ book_id: 12 });
+  });
+
+  it("takes the title kept off the list again by its entry", async () => {
+    keeps();
+    api.on(`${LIST}/31`, { status: 204, body: null }, "DELETE");
+    render();
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Add to my list" }),
+    );
+
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Remove from my list" }),
+    );
+
+    expect(
+      await screen.findByText("Removed from your list."),
+    ).toBeInTheDocument();
+    expect(api.lastCall(`${LIST}/31`, "DELETE")).toBeDefined();
+    expect(
+      screen.getByRole("button", { name: "Add to my list" }),
+    ).toBeInTheDocument();
+  });
+
+  it("reads a removal of an entry already gone as removed", async () => {
+    keeps();
+    api.on(
+      `${LIST}/31`,
+      { status: 404, body: { detail: "Not on your list." } },
+      "DELETE",
+    );
+    render();
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Add to my list" }),
+    );
+
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Remove from my list" }),
+    );
+
+    expect(
+      await screen.findByText("Removed from your list."),
+    ).toBeInTheDocument();
+  });
+
+  it("says a full list, and keeps offering to add", async () => {
+    api.on(
+      LIST,
+      {
+        status: 409,
+        body: {
+          detail: {
+            message: "Your list is full. Remove a title to keep another.",
+            code: "list_full",
+          },
+        },
+      },
+      "POST",
+    );
+    render();
+
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Add to my list" }),
+    );
+
+    expect(
+      await screen.findByText(
+        "Your list is full. Remove a title to keep another.",
+      ),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Add to my list" }),
+    ).toBeInTheDocument();
+  });
+
+  it("asks for the patron's own list again once the title is kept", async () => {
+    keeps();
+    // Kept with no observer, which the test client's `gcTime: 0` would drop.
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: Infinity } },
+    });
+    queryClient.setQueryData([LIST], { titles: [] });
+    renderWithProviders(
+      <Routes>
+        <Route path="/catalogue/:id" element={<PublicBookPage />} />
+      </Routes>,
+      { route: "/catalogue/12", queryClient },
+    );
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Add to my list" }),
+    );
+    await screen.findByText("On your list.");
+
+    expect(queryClient.getQueryState([LIST])?.isInvalidated).toBe(true);
+  });
+
+  it("words the button in German for a German reader", async () => {
+    renderWithProviders(
+      <Routes>
+        <Route path="/catalogue/:id" element={<PublicBookPage />} />
+      </Routes>,
+      { route: "/catalogue/12", locale: Locale.de },
+    );
+
+    expect(
+      await screen.findByRole("button", { name: "Auf die eigene Liste" }),
+    ).toBeInTheDocument();
   });
 });

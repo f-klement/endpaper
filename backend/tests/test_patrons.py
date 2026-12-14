@@ -10,6 +10,7 @@ from sqlalchemy import event, select, text
 from sqlalchemy.exc import IntegrityError
 
 import accession
+import desk_holds
 import fees
 import patrons
 from database import engine
@@ -17,6 +18,7 @@ from enums import FeeKind, FeePer, HoldState, PaymentMethod, PickupState, Settle
 from models import (
     Book,
     BorrowerYear,
+    DeskHoldCode,
     Fee,
     FeeSettlement,
     Hold,
@@ -24,9 +26,11 @@ from models import (
     LoanRequest,
     Patron,
     PatronCategory,
+    PatronListEntry,
     PatronNote,
     Pickup,
     Receipt,
+    RecordReport,
     TallyMonth,
     User,
     WithdrawnCardNumber,
@@ -158,6 +162,21 @@ class TestErase:
 
         assert db.query(LoanRequest).count() == 0
 
+    def test_a_report_of_a_problem_with_a_record_goes_with_its_patron_alone(self, db, lender):
+        patron = _patron(db, "C1", "Pat Lee")
+        staying = _patron(db, "C2", "Sam Roe")
+        book = Book(title="Reported")
+        db.add(book)
+        db.flush()
+        for who in (patron, staying):
+            db.add(RecordReport(book_id=book.id, patron_id=who.id, body="Wrong year.", reported_at=LENT))
+        db.commit()
+
+        patrons.erase(db, [patron.id], ERASED_AT)
+        db.commit()
+
+        assert db.scalars(select(RecordReport.patron_id)).all() == [staying.id]
+
     def test_a_pickup_put_aside_for_the_patron_goes_with_them(self, db, lender):
         """A pickup names its borrower as a loan does, so a held copy would
         otherwise keep an erased patron's id and say what they asked for."""
@@ -191,6 +210,18 @@ class TestErase:
 
         assert db.scalars(select(PatronNote.patron_id)).all() == [kept.id]
 
+    def test_their_desk_hold_codes_go_with_them(self, db, lender):
+        patron = _patron(db, "C1", "Pat Lee")
+        kept = _patron(db, "C2", "Kim Ode")
+        for about in (patron, kept):
+            desk_holds.mint(db, about.id, ERASED_AT)
+        db.commit()
+
+        patrons.erase(db, [patron.id], ERASED_AT)
+        db.commit()
+
+        assert db.scalars(select(DeskHoldCode.patron_id)).all() == [kept.id]
+
     def test_every_hold_of_the_patron_goes_with_them_waiting_and_closed(self, db, lender):
         """A hold is a reading interest with a name on it (ticket 843); one left
         behind would also refuse the patron's delete at its foreign key."""
@@ -219,6 +250,22 @@ class TestErase:
         db.commit()
 
         assert [row.patron_id for row in db.query(Hold)] == [staying.id]
+
+    def test_the_patrons_private_list_goes_with_them_and_anothers_stays(self, db, lender):
+        """A kept title is a reading interest with a name on it (ticket 886)."""
+        patron = _patron(db, "C1", "Pat Lee")
+        staying = _patron(db, "C2", "Sam Roe")
+        book = Book(title="Kept")
+        db.add(book)
+        db.commit()
+        for who in (patron, staying):
+            db.add(PatronListEntry(patron_id=who.id, instance_id=book.instance_id, added_at=ERASED_AT))
+        db.commit()
+
+        patrons.erase(db, [patron.id], ERASED_AT)
+        db.commit()
+
+        assert [row.patron_id for row in db.query(PatronListEntry)] == [staying.id]
 
     def test_nothing_named_is_nothing_done(self, db):
         _patron(db, "C1", "Pat Lee")

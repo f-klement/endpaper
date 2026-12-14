@@ -8,16 +8,28 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 import pytest
+from sqlalchemy import func, select
 
 import accession
 import circulation
+import fees
 import labels
 import mailer
 import patron_access
+import routers.patrons as patrons_router
 import settings_store
 from database import Base
 from dependencies import NUL_REFUSED
-from enums import FeeKind, HoldSource, HoldState, PickupSource, PickupState, SettingKey
+from enums import (
+    FeeKind,
+    HoldSource,
+    HoldState,
+    PatronMessageKind,
+    PickupSource,
+    PickupState,
+    PrintRole,
+    SettingKey,
+)
 from models import (
     Book,
     BorrowerYear,
@@ -28,16 +40,25 @@ from models import (
     Patron,
     PatronAccount,
     PatronCode,
+    PatronListEntry,
+    PatronMessage,
     PatronSession,
     Pickup,
+    PrintJob,
+    PrintJobItem,
+    RecordReport,
     RefusedRequest,
+    TallyMonth,
     User,
     WithdrawnCardNumber,
 )
 from ratelimit import LABEL_LIMIT, LABEL_PLAN_LIMIT, label_limiter, label_plan_limiter
 from schemas.patron import PatronUpdate
 from schemas.patron_record import LEFT_OUT, PatronExportOut
-from tests.helpers import proxy_headers
+from tests.helpers import a_pickup, proxy_headers
+
+#: The guards here a builder runs before each commit, the structural run (`corpus.py`).
+STRUCTURAL_GUARDS = ("TestEveryPatronTableIsAccountedFor",)
 
 URL = "/api/patrons"
 SEARCH = f"{URL}/search"
@@ -58,6 +79,7 @@ ROUTES = [
     ("post", f"{CARDS}/plan", CARD_JOB),
     ("post", f"{CARDS}/pdf", CARD_JOB),
     ("post", URL, PAT),
+    ("post", f"{URL}/batch", {"patron_ids": [1], "expires_on": None}),
     ("get", f"{URL}/1", None),
     ("patch", f"{URL}/1", {"surname": "Roe"}),
     ("post", f"{URL}/1/card", None),
@@ -112,6 +134,7 @@ class TestOnlyAnAdminReachesIt:
             ("post", f"{CARDS}/plan"),
             ("post", f"{CARDS}/pdf"),
             ("post", URL),
+            ("post", f"{URL}/batch"),
             ("get", f"{URL}/{{patron_id}}"),
             ("patch", f"{URL}/{{patron_id}}"),
             ("post", f"{URL}/{{patron_id}}/card"),
@@ -337,6 +360,63 @@ def lines(monkeypatch) -> list[str | None]:
 
     monkeypatch.setattr(labels, "layout_cards", recording)
     return seen
+
+
+def _cards_queued(db) -> list[int]:
+    """The patron each queued card job names, oldest job first."""
+    rows = db.execute(
+        select(PrintJobItem.patron_id)
+        .join(PrintJob, PrintJob.id == PrintJobItem.job_id)
+        .where(PrintJob.role == PrintRole.LIBRARY_CARD.value)
+        .order_by(PrintJob.id)
+    )
+    return list(rows.scalars())
+
+
+class TestACardIssuedIsQueued:
+    """Owner, Q128: a card number issued queues its card while the admin's switch is on."""
+
+    @pytest.fixture
+    def switched_on(self, db):
+        settings_store.set_value(db, SettingKey.PRINT_CARD_AT_ISSUE, "true")
+
+    def test_with_the_switch_off_an_issued_card_queues_nothing(self, client, db, admin):
+        """The switch on queues the issued card; turned off, a replacement adds none."""
+        settings_store.set_value(db, SettingKey.PRINT_CARD_AT_ISSUE, "true")
+        created = _register(client, admin, card_number=None)
+        assert _cards_queued(db) == [created["id"]]
+
+        settings_store.set_value(db, SettingKey.PRINT_CARD_AT_ISSUE, "false")
+        client.post(f"{URL}/{created['id']}/card", headers=admin["headers"])
+
+        assert _cards_queued(db) == [created["id"]]
+
+    def test_a_patron_issued_a_number_at_registration_has_their_card_queued_once(
+        self, client, db, admin, switched_on
+    ):
+        created = _register(client, admin, card_number=None)
+
+        assert _cards_queued(db) == [created["id"]]
+
+    def test_a_patron_a_member_registers_at_the_desk_has_their_card_queued(
+        self, client, db, member, library, switched_on
+    ):
+        res = _member_registers(client, member, card_number=None)
+
+        assert res.status_code == 201, res.text
+        assert _cards_queued(db) == [res.json()["id"]]
+
+    def test_a_typed_number_queues_no_card(self, client, db, admin, switched_on):
+        _register(client, admin)
+
+        assert _cards_queued(db) == []
+
+    def test_each_replacement_queues_the_new_card_once(self, client, db, admin, switched_on):
+        created = _register(client, admin)
+        for _ in range(2):
+            client.post(f"{URL}/{created['id']}/card", headers=admin["headers"])
+
+        assert _cards_queued(db) == [created["id"], created["id"]]
 
 
 class TestTheCardDoors:
@@ -598,6 +678,13 @@ class TestTheDeskSearch:
         _seat(db, "C1", "Müller", given_names="Anna")
 
         assert _find(client, member, "\u0301").status_code == 422
+
+    def test_a_live_pickups_slip_finds_its_patron_alone(self, client, db, admin, member, make_book, library):
+        patron_id = _seat(db, "C1", "Pat Lee")
+        _seat(db, "C2", "Kim Ode")
+        pickup = a_pickup(db, make_book(admin["headers"])["id"], patron_id=patron_id)
+
+        assert _found(client, member, pickup.code) == ["Pat Lee"]
 
     @pytest.mark.parametrize(
         "term",
@@ -1109,6 +1196,101 @@ class TestTheFeeTerms:
         assert (stored.category_id, stored.fee_exempt) == (None, False)
 
 
+BATCH = f"{URL}/batch"
+
+
+class TestTheBatchEdit:
+    """One category and one expiry set on many patrons at once (ticket 882)."""
+
+    @staticmethod
+    def _two(client, admin) -> tuple[dict, dict]:
+        return (
+            _register(client, admin, expires_on="2026-12-31"),
+            _register(client, admin, card_number="C2", surname="Kim", expires_on="2026-12-31"),
+        )
+
+    def test_every_patron_selected_takes_the_category_and_the_expiry(self, client, admin, library, db):
+        child = TestTheFeeTerms._category(client, admin)
+        first, second = self._two(client, admin)
+        body = {"patron_ids": [first["id"], second["id"]], "category_id": child, "expires_on": "2027-12-31"}
+        res = client.post(BATCH, json=body, headers=admin["headers"])
+        assert res.json() == {"updated": 2, "unchanged": 0, "skipped": 0}
+        stored = [db.get(Patron, patron["id"]) for patron in (first, second)]
+        assert {(row.category_id, row.expires_on.isoformat()) for row in stored} == {(child, "2027-12-31")}
+
+    def test_a_field_left_out_is_left_alone(self, client, admin, library, db):
+        child = TestTheFeeTerms._category(client, admin)
+        first = _register(client, admin, category_id=child)
+        body = {"patron_ids": [first["id"]], "expires_on": "2027-12-31"}
+        client.post(BATCH, json=body, headers=admin["headers"])
+        stored = db.get(Patron, first["id"])
+        assert (stored.category_id, stored.expires_on.isoformat()) == (child, "2027-12-31")
+
+    def test_a_patron_already_holding_it_is_unchanged_and_a_missing_id_skipped(self, client, admin):
+        first, second = self._two(client, admin)
+        client.patch(f"{URL}/{second['id']}", json={"expires_on": "2027-12-31"}, headers=admin["headers"])
+        body = {"patron_ids": [first["id"], second["id"], 999], "expires_on": "2027-12-31"}
+        res = client.post(BATCH, json=body, headers=admin["headers"])
+        assert res.json() == {"updated": 1, "unchanged": 1, "skipped": 1}
+
+    def test_a_retired_category_refuses_the_whole_batch(self, client, admin, library, db):
+        child = TestTheFeeTerms._category(client, admin)
+        client.post(f"/api/fees/categories/{child}/retire", headers=admin["headers"])
+        first, _ = self._two(client, admin)
+        body = {"patron_ids": [first["id"]], "category_id": child, "expires_on": "2027-12-31"}
+        res = client.post(BATCH, json=body, headers=admin["headers"])
+        assert res.json()["detail"]["code"] == "category_unavailable"
+        db.expire_all()
+        assert db.get(Patron, first["id"]).expires_on.isoformat() == "2026-12-31"
+
+    def test_an_expiry_moved_later_counts_a_renewal_per_patron(self, client, admin, db):
+        first, second = self._two(client, admin)
+        body = {"patron_ids": [first["id"], second["id"]], "expires_on": "2027-12-31"}
+        client.post(BATCH, json=body, headers=admin["headers"])
+        counted = sum(row.value for row in db.query(TallyMonth).filter(TallyMonth.measure == "renewed_card"))
+        assert counted == 2
+
+    def test_a_batch_changing_nothing_is_a_422(self, client, admin):
+        first, _ = self._two(client, admin)
+        res = client.post(BATCH, json={"patron_ids": [first["id"]]}, headers=admin["headers"])
+        assert res.status_code == 422
+
+    def test_five_hundred_ids_are_taken_and_five_hundred_and_one_refused(self, client, admin):
+        def sent(count: int) -> int:
+            body = {"patron_ids": list(range(1, count + 1)), "expires_on": "2027-12-31"}
+            return client.post(BATCH, json=body, headers=admin["headers"]).status_code
+
+        assert (sent(500), sent(501)) == (200, 422)
+
+    def test_null_clears_the_expiry_and_the_category(self, client, admin, library, db):
+        child = TestTheFeeTerms._category(client, admin)
+        first = _register(client, admin, category_id=child, expires_on="2026-12-31")
+        body = {"patron_ids": [first["id"]], "category_id": None, "expires_on": None}
+        res = client.post(BATCH, json=body, headers=admin["headers"])
+        assert res.json()["updated"] == 1
+        stored = db.get(Patron, first["id"])
+        assert (stored.category_id, stored.expires_on) == (None, None)
+
+    def test_a_household_sets_the_expiry_and_drops_the_category_as_one_edit_does(self, client, admin, db):
+        first, _ = self._two(client, admin)
+        body = {"patron_ids": [first["id"]], "category_id": 999, "expires_on": "2027-12-31"}
+        res = client.post(BATCH, json=body, headers=admin["headers"])
+        assert res.json() == {"updated": 1, "unchanged": 0, "skipped": 0}
+        stored = db.get(Patron, first["id"])
+        assert (stored.category_id, stored.expires_on.isoformat()) == (None, "2027-12-31")
+
+    def test_each_renewal_counts_under_its_patrons_own_category(self, client, admin, library, db):
+        child = TestTheFeeTerms._category(client, admin)
+        adult = TestTheFeeTerms._category(client, admin, name="Adult")
+        ids = [
+            _register(client, admin, card_number=f"R{n}", category_id=category, expires_on="2026-12-31")["id"]
+            for n, category in enumerate([child, child, adult])
+        ]
+        client.post(BATCH, json={"patron_ids": ids, "expires_on": "2027-12-31"}, headers=admin["headers"])
+        rows = db.query(TallyMonth).filter(TallyMonth.measure == "renewed_card")
+        assert {row.patron_category_id: row.value for row in rows} == {child: 2, adult: 1}
+
+
 def _joined(client, admin, **overrides) -> dict:
     """A patron registered and joined as `pat` with `GOOD`; their record."""
     created = _register(client, admin, **overrides)
@@ -1201,6 +1383,9 @@ class TestTheCardFeeDue:
 
 
 RECORDS = "/api/patron-records"
+#: A registration end ten days off, inside the renewal's 30 days in any zone; and a year on from it.
+_ENDS_ON = datetime.now(UTC).date() + timedelta(days=10)
+ENDS, RENEWED = _ENDS_ON.isoformat(), fees.a_year_after(_ENDS_ON).isoformat()
 CONTACT = {
     "card_number": "C7654321",
     "email": "pat@example.org",
@@ -1312,6 +1497,98 @@ class TestTheStaffRecordsViewers:
 
     def test_a_patron_that_does_not_exist_is_a_404(self, client, member, library):
         assert _staff_record(client, member, 999).status_code == 404
+
+
+def _renew(client, headers: dict, patron: dict):
+    body = {"expires_on": patron["expires_on"]}
+    return client.post(f"{RECORDS}/{patron['id']}/renewal", json=body, headers=headers)
+
+
+class TestTheFreeRenewal:
+    """`POST /api/patron-records/{id}/renewal` (ticket 877): staff renew a patron
+    no card fee is charged to for a year in one action."""
+
+    def test_it_moves_the_end_a_year_on_and_answers_the_record(self, client, admin):
+        created = _register(client, admin, expires_on=ENDS)
+
+        res = _renew(client, admin["headers"], created)
+
+        assert (res.status_code, res.json()["expires_on"]) == (200, RENEWED)
+
+    def test_a_second_click_with_the_old_end_moves_nothing(self, client, admin):
+        created = _register(client, admin, expires_on=ENDS)
+        _renew(client, admin["headers"], created)
+
+        res = _renew(client, admin["headers"], created)
+
+        assert (res.status_code, res.json()["detail"]["code"]) == (409, "registration_moved")
+        assert _record(client, admin, created["id"])["expires_on"] == RENEWED
+
+    def test_a_patron_a_card_fee_is_charged_to_is_refused_and_not_offered(self, client, admin, library):
+        _fees_in_force(client, admin)
+        body = {"amount_minor": 2000}
+        rule = client.put("/api/fees/card-rules/default", json=body, headers=admin["headers"])
+        assert rule.status_code == 200, rule.text
+        created = _register(client, admin, expires_on=ENDS)
+
+        res = _renew(client, admin["headers"], created)
+
+        assert (res.status_code, res.json()["detail"]["code"]) == (409, "card_fee_charges")
+        assert _staff_record(client, admin, created["id"]).json()["renews_free"] is False
+
+    def test_a_free_patron_is_offered_the_renewal(self, client, admin):
+        created = _register(client, admin, expires_on=ENDS)
+
+        assert _staff_record(client, admin, created["id"]).json()["renews_free"] is True
+
+    def test_an_end_more_than_30_days_off_is_refused_and_not_offered(self, client, admin):
+        """So a misclick, or a run of them, moves no end years ahead."""
+        far = (datetime.now(UTC).date() + timedelta(days=60)).isoformat()
+        created = _register(client, admin, expires_on=far)
+
+        res = _renew(client, admin["headers"], created)
+
+        assert (res.status_code, res.json()["detail"]["code"]) == (409, "not_due")
+        assert _staff_record(client, admin, created["id"]).json()["renews_free"] is False
+
+
+class TestWhoMayRenew:
+    """An admin in either mode, and any member in library mode, as a member
+    registers a patron (Q231) and charges the card fee (Q267). Nobody else."""
+
+    def test_a_member_in_library_mode_renews(self, client, admin, member, library):
+        created = _register(client, admin, expires_on=ENDS)
+
+        res = _renew(client, member["headers"], created)
+
+        assert (res.status_code, res.json()["expires_on"]) == (200, RENEWED)
+
+    def test_an_admin_renews_in_a_household(self, client, admin):
+        created = _register(client, admin, expires_on=ENDS)
+
+        assert _renew(client, admin["headers"], created).status_code == 200
+
+    def test_a_member_in_a_household_is_a_404_and_moves_nothing(self, client, admin, member):
+        created = _register(client, admin, expires_on=ENDS)
+
+        assert _renew(client, member["headers"], created).status_code == 404
+        assert _record(client, admin, created["id"])["expires_on"] == ENDS
+
+    def test_no_session_is_a_401(self, client, admin, library):
+        created = _register(client, admin, expires_on=ENDS)
+
+        assert _renew(client, {}, created).status_code == 401
+
+    def test_a_station_is_a_401_and_moves_nothing(self, client, admin, library):
+        """The renewal carries no `station_route` mark, as registration carries none."""
+        created = _register(client, admin, expires_on=ENDS)
+        enrol = {"user_id": admin["user"]["id"], "label": "Counter"}
+        shown = client.post("/api/stations", json=enrol, headers=admin["headers"] | HTTPS)
+        token = client.post("/api/stations/redeem", json={"secret": shown.json()["secret"]}, headers=HTTPS)
+        station = {"Authorization": f"Bearer {token.json()['access_token']}"}
+
+        assert _renew(client, station, created).status_code == 401
+        assert _record(client, admin, created["id"])["expires_on"] == ENDS
 
 
 class TestTheStaffRecordsLoans:
@@ -1612,6 +1889,72 @@ class TestTheExport:
         assert res.json()["holds"] == []
         assert "Their diary" not in res.text
 
+    def _listed(self, client, db, admin, member, make_book, entries) -> tuple[int, dict[str, Any]]:
+        """Export a patron after `entries(patron, other, keep)` kept titles; the patron's id and the file.
+
+        `keep` makes a book titled `title` and keeps its title, or keeps the title `instance_id`
+        when given; it returns the title's instance id.
+        """
+        db.get(User, member["user"]["id"]).is_admin = True
+        settings_store.set_value(db, SettingKey.PUBLIC_CATALOGUE_ENABLED, "true")
+        db.commit()
+        patron = _register(client, admin)
+        other = _register(client, admin, card_number="C2", surname="Roe")
+
+        def keep(who: dict[str, Any], title: str = "", instance_id: int | None = None, **book: Any) -> int:
+            if instance_id is None:
+                made = make_book(admin["headers"], title=title, **book)
+                instance_id = db.get(Book, made["id"]).instance_id
+            at = datetime(2026, 1, 1)
+            db.add(PatronListEntry(patron_id=who["id"], instance_id=instance_id, added_at=at))
+            db.commit()
+            return instance_id
+
+        entries(patron, other, keep)
+        return patron["id"], _export(client, member, patron["id"]).json()
+
+    def test_the_export_lists_the_patrons_own_private_list_and_no_other_patrons(
+        self, client, db, admin, member, make_book, library
+    ):
+        """The other patron keeps the patron's title too, so a read of every patron's rows lists it twice."""
+
+        def entries(patron, other, keep):
+            novel = keep(patron, "A novel")
+            keep(other, "Their novel")
+            keep(other, instance_id=novel)
+
+        _, exported = self._listed(client, db, admin, member, make_book, entries)
+
+        assert [row["title"] for row in exported["listed"]] == ["A novel"]
+        assert "Their novel" not in str(exported)
+
+    def test_the_export_names_no_listed_title_the_public_catalogue_hides(
+        self, client, db, admin, member, make_book, library
+    ):
+        """Titled through the public shelf, as the patron's own list is (ticket 886, CLAUDE.md rule 2)."""
+
+        def entries(patron, other, keep):
+            keep(patron, "A novel")
+            keep(patron, "A diary", is_private=True)
+
+        patron_id, exported = self._listed(client, db, admin, member, make_book, entries)
+
+        assert [row["title"] for row in exported["listed"]] == ["A novel"]
+        assert "A diary" not in str(exported)
+        assert db.scalar(select(func.count()).where(PatronListEntry.patron_id == patron_id)) == 2
+
+    def test_the_export_names_no_listed_title_while_the_catalogue_is_unpublished(
+        self, client, db, admin, member, make_book, library
+    ):
+        def entries(patron, other, keep):
+            keep(patron, "A novel")
+            settings_store.set_value(db, SettingKey.PUBLIC_CATALOGUE_ENABLED, "false")
+            db.commit()
+
+        _, exported = self._listed(client, db, admin, member, make_book, entries)
+
+        assert exported["listed"] == []
+
     def test_the_export_names_who_closed_or_overrode_a_pickup_and_a_hold(
         self, client, db, admin, member, make_book, library
     ):
@@ -1737,6 +2080,21 @@ class TestTheExport:
 
         assert _export(client, admin, patron["id"]).json()["borrower_years"] == [2024, 2026]
 
+    def test_the_export_carries_the_patrons_own_reports_of_a_problem_with_a_record(
+        self, client, db, admin, make_book, library
+    ):
+        patron = _register(client, admin)
+        other = _register(client, admin, card_number="C2", surname="Roe")
+        book = make_book(admin["headers"], title="Atlas")
+        for who, body in ((patron, "Wrong year."), (other, "Not mine.")):
+            at = datetime(2026, 12, 1)
+            db.add(RecordReport(book_id=book["id"], patron_id=who["id"], body=body, reported_at=at))
+        db.commit()
+
+        reports = _export(client, admin, patron["id"]).json()["record_reports"]
+
+        assert [(row["book_id"], row["body"]) for row in reports] == [(book["id"], "Wrong year.")]
+
     def test_the_export_says_in_the_file_what_it_leaves_out(self, client, admin, library):
         patron = _register(client, admin)
 
@@ -1760,9 +2118,13 @@ PATRON_TABLES_EXPORTED_AS = {
     "loan_requests": "requests",
     "pickups": "pickups",
     "holds": "holds",
+    "patron_list_entries": "listed",
     "refused_requests": "refused_requests",
     "borrower_years": "borrower_years",
+    "patron_messages": "messages",
+    "record_reports": "record_reports",
     "print_job_items": "left_out",
+    "desk_hold_codes": "left_out",
 }
 
 
@@ -1985,3 +2347,101 @@ class TestARefusedTypedCardRequest:
 
         db.expire_all()
         assert db.query(RefusedRequest).count() == 0
+
+
+def _a_notice(db, patron_id: int, kind: PatronMessageKind, days_ago: int = 0) -> None:
+    sent = datetime.now(UTC).replace(tzinfo=None) - timedelta(days=days_ago)
+    db.add(PatronMessage(patron_id=patron_id, kind=kind, sent_at=sent))
+    db.commit()
+
+
+class TestTheMessageLog:
+    """Which mail reached the patron and when (ticket 891): on the record, in the export, gone with them."""
+
+    def test_the_staff_record_lists_the_notices_newest_first(self, client, db, admin, member, library):
+        patron = _register(client, admin)
+        _a_notice(db, patron["id"], PatronMessageKind.PICKUP_READY, days_ago=2)
+        _a_notice(db, patron["id"], PatronMessageKind.PATRON_MAIL)
+
+        record = _staff_record(client, member, patron["id"]).json()
+
+        assert ([row["kind"] for row in record["messages"]], record["messages_more"]) == (
+            ["patron_mail", "pickup_ready"],
+            False,
+        )
+
+    def test_another_patrons_notices_are_not_on_the_record(self, client, db, admin, member, library):
+        patron, other = _register(client, admin), _register(client, admin, card_number="C1112223")
+        _a_notice(db, other["id"], PatronMessageKind.DUE_SOON)
+
+        assert _staff_record(client, member, patron["id"]).json()["messages"] == []
+
+    def test_the_export_carries_them(self, client, db, admin, library):
+        patron = _register(client, admin)
+        _a_notice(db, patron["id"], PatronMessageKind.EXPIRY)
+
+        export = _export(client, admin, patron["id"]).json()
+
+        assert [row["kind"] for row in export["messages"]] == ["expiry"]
+
+    def test_deleting_the_patron_deletes_them(self, client, db, admin):
+        patron = _register(client, admin)
+        _a_notice(db, patron["id"], PatronMessageKind.DUE_SOON)
+
+        assert client.delete(f"{URL}/{patron['id']}", headers=admin["headers"]).status_code == 204
+
+        db.expire_all()
+        assert db.query(PatronMessage).count() == 0
+
+    def test_the_record_lists_the_latest_and_says_that_more_are_kept(
+        self, client, db, admin, member, library, monkeypatch
+    ):
+        monkeypatch.setattr(patrons_router, "HISTORY_SHOWN", 2)
+        patron = _register(client, admin)
+        for days_ago in (3, 2, 1):
+            _a_notice(db, patron["id"], PatronMessageKind.DUE_SOON, days_ago=days_ago)
+
+        record = _staff_record(client, member, patron["id"]).json()
+
+        assert (len(record["messages"]), record["messages_more"]) == (2, True)
+
+    def test_a_mailed_invite_is_logged_as_an_invite_code(self, client, db, admin, library, mail):
+        patron = _register(client, admin)
+
+        _invite(client, admin, patron["id"], "mail")
+
+        assert _logged(db) == [(patron["id"], "invite_code")]
+
+    def test_a_mailed_reset_from_the_desk_is_logged_as_a_reset_code(self, client, db, admin, library, mail):
+        patron = _joined(client, admin)
+
+        _send_reset(client, admin, patron["id"], "mail")
+
+        assert _logged(db) == [(patron["id"], "reset_code")]
+
+    def test_a_contact_notice_is_logged_once_for_each_address_it_reached(self, client, db, admin, mail):
+        patron = _register(client, admin)
+
+        res = client.patch(
+            f"{URL}/{patron['id']}", json={"email": "lee@example.net"}, headers=admin["headers"]
+        )
+
+        assert (res.status_code, _logged(db)) == (
+            200,
+            [(patron["id"], "contact_changed"), (patron["id"], "contact_changed")],
+        )
+
+    def test_a_mail_the_server_refused_is_not_logged(self, client, db, admin, library, mail, monkeypatch):
+        def refused(*_args: object) -> None:
+            raise OSError("unreachable")
+
+        monkeypatch.setattr(mailer, "send", refused)
+        patron = _register(client, admin)
+
+        assert _invite(client, admin, patron["id"], "mail").status_code == 201
+        assert _logged(db) == []
+
+
+def _logged(db) -> list[tuple[int, str]]:
+    db.expire_all()
+    return [(row.patron_id, row.kind) for row in db.query(PatronMessage).order_by(PatronMessage.id)]

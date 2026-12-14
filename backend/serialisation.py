@@ -18,14 +18,15 @@ import re
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from typing import Final
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session, aliased, defaultload, selectinload
 
 import ddc
 import patrons
-from enums import ClassificationScheme
-from lending import Loans, is_open, is_overdue, unavailable_on
+from enums import ClassificationScheme, OwnershipStatus
+from lending import Loans, is_open, is_overdue, reshelving_on, unavailable_on
 from models import (
     Book,
     Collection,
@@ -34,16 +35,19 @@ from models import (
     LoanRequest,
     Patron,
     ReadingProgress,
+    Receipt,
     RefusedRequest,
     Tag,
     User,
 )
+from money import EXPONENTS
 from reading import Reading, Records, discussers
 from schemas import (
     BookColumns,
     BookOut,
     ClassificationIn,
     ClassificationOut,
+    CopyCallNumberOut,
     DeskCopyOut,
     LibraryBookOut,
     LoanOut,
@@ -56,6 +60,7 @@ from schemas import (
     VisitBookOut,
 )
 from schemas.fees import FeeLoanOut
+from schemas.patron_card import PaidByAnotherOut
 from schemas.patron_record import RecordLoanOut
 from shelf import HeldCopy, Outbound, Shelf, held_copies_of, rereading_filtered_rows
 
@@ -315,6 +320,25 @@ def refused_requests_out(
     ]
 
 
+def paid_by_others_out(rows: Iterable[Receipt]) -> list[PaidByAnotherOut]:
+    """The payments other people brought for the patron, as My card and the staff record list them (Q161).
+
+    One builder for both, as `refused_requests_out` is, so neither grows a
+    field the other lacks: the amount, the day, and the payer only where they
+    agreed to be named. The export carries the receipts themselves.
+    """
+    return [
+        PaidByAnotherOut(
+            currency=row.currency,
+            currency_exponent=EXPONENTS[row.currency],
+            amount_minor=row.total_minor,
+            paid_at=row.taken_at,
+            payer_name=row.payer_name,
+        )
+        for row in rows
+    ]
+
+
 def desk_copies(books: list[Book], db: Session, now: datetime) -> list[DeskCopyOut]:
     """The copies as a scanning counter shows them: whether each is out, never to whom.
 
@@ -322,13 +346,18 @@ def desk_copies(books: list[Book], db: Session, now: datetime) -> list[DeskCopyO
     with the copies it named. One statement for the open loans, `Loans.open_on`,
     which has no viewer and needs none: every Book handed here came through the
     Shelf. `DeskCopyOut` has no field a borrower could be written into, so
-    nothing here reads one.
+    nothing here reads one. Which are being reshelved is `lending.reshelving_on`,
+    asked only of the copies the library still owns: one lost or withdrawn since
+    its return is on no cart.
     """
-    out = Loans.open_on(db, [book.id for book in books])
-    return [_desk_copy(book, out.get(book.id), now) for book in books]
+    ids = [book.id for book in books]
+    out = Loans.open_on(db, ids)
+    owned = [book.id for book in books if book.ownership == OwnershipStatus.OWNED]
+    reshelving = reshelving_on(db, owned, now)
+    return [_desk_copy(book, out.get(book.id), now, reshelving=book.id in reshelving) for book in books]
 
 
-def _desk_copy(book: Book, loan: Loan | None, now: datetime) -> DeskCopyOut:
+def _desk_copy(book: Book, loan: Loan | None, now: datetime, *, reshelving: bool) -> DeskCopyOut:
     return DeskCopyOut(
         book_id=book.id,
         title=book.title,
@@ -336,6 +365,7 @@ def _desk_copy(book: Book, loan: Loan | None, now: datetime) -> DeskCopyOut:
         accession=book.accession,
         location=book.location,
         is_out=loan is not None,
+        is_reshelving=reshelving,
         due_at=loan.due_at if loan else None,
         is_overdue=loan is not None and is_overdue(loan, now),
         renewals=loan.renewals if loan else 0,
@@ -445,8 +475,12 @@ def _copy_counts(books: list[Book], current_user: User, db: Session) -> dict[int
     return dict(rows)
 
 
-def _collection_names(books: list[Book], db: Session) -> dict[int, str]:
-    """The name of each collection this page's books are filed in.
+#: What `_collection_labels` answers for a copy filed nowhere: no name, no prefix.
+_UNFILED: Final[tuple[str | None, str | None]] = (None, None)
+
+
+def _collection_labels(books: list[Book], db: Session) -> dict[int, tuple[str | None, str | None]]:
+    """The name and the call number prefix of each collection this page's books are filed in.
 
     One statement for the page, and none at all when nothing on it is filed,
     which is every page in a library that has not made a collection.
@@ -476,8 +510,12 @@ def _collection_names(books: list[Book], db: Session) -> dict[int, str]:
     ids = {book.collection_id for book in books if book.collection_id is not None}
     if not ids:
         return {}
-    rows = db.query(Collection.id, Collection.name).filter(Collection.id.in_(ids)).all()
-    return {row.id: row.name for row in rows}
+    rows = (
+        db.query(Collection.id, Collection.name, Collection.call_number_prefix)
+        .filter(Collection.id.in_(ids))
+        .all()
+    )
+    return {row.id: (row.name, row.call_number_prefix) for row in rows}
 
 
 def books_to_out(books: list[Book], current_user: User, db: Session) -> list[BookOut]:
@@ -561,7 +599,7 @@ def books_to_out(books: list[Book], current_user: User, db: Session) -> list[Boo
     copy_counts = _copy_counts(books, current_user, db)
     # Same conditional shape, same reason: a library with no collections pays
     # nothing for the feature.
-    collection_names = _collection_names(books, db)
+    collections_of = _collection_labels(books, db)
 
     results: list[BookOut] = []
     for book in books:
@@ -570,6 +608,10 @@ def books_to_out(books: list[Book], current_user: User, db: Session) -> list[Boo
         progress_page, progress_percent, progress_recorded_at = _my_progress(
             latest_progress.get(book.id), book.page_count
         )
+        # `.get`, not indexing: the row can vanish between the two statements,
+        # and a name nobody can look up is a null rather than a 500 in the
+        # middle of a listing. Unfiled reads key 0, which no collection holds.
+        shelf_name, shelf_prefix = collections_of.get(book.collection_id or 0, _UNFILED)
 
         # **Every field named once, in one expression.** This was twelve
         # assignments onto a model built with a default for each of them, so a
@@ -578,12 +620,8 @@ def books_to_out(books: list[Book], current_user: User, db: Session) -> list[Boo
         # defaults, so the same omission is a `TypeError` here.
         viewer = ViewerFields(
             active_loan=loan_summary(loan, named) if loan else None,
-            # `.get`, not indexing: the row can vanish between the two
-            # statements, and a name nobody can look up is a null rather than a
-            # 500 in the middle of a listing.
-            collection_name=(
-                collection_names.get(book.collection_id) if book.collection_id is not None else None
-            ),
+            collection_name=shelf_name,
+            call_number_prefix=shelf_prefix,
             copy_count=copy_counts.get(book.instance_id, 1),
             discuss_with=discuss_with.get(book.id, []),
             # No row means unread, and `status_of` is the one place that says
@@ -673,9 +711,17 @@ def books_to_catalogue_out(books: Outbound, db: Session, *, shows_location: bool
     records = [public.model_dump() for public in books_to_public_out(books)]
     if not shows_location:
         return [LibraryBookOut.model_validate(record) for record in records]
-    places = _places_by_title(held_copies_of(db, {book.instance_id for book in books}))
+    copies = held_copies_of(db, {book.instance_id for book in books})
+    places = _places_by_title(copies)
+    marks = _call_numbers_by_title(copies)
     return [
-        LibraryBookOut.model_validate({**record, "locations": places.get(book.instance_id, [])})
+        LibraryBookOut.model_validate(
+            {
+                **record,
+                "locations": places.get(book.instance_id, []),
+                "call_numbers": marks.get(book.instance_id, []),
+            }
+        )
         for book, record in zip(books, records, strict=True)
     ]
 
@@ -708,9 +754,15 @@ class _Held:
     copies: int = 0
     copies_in: int = 0
     locations: list[str] = field(default_factory=list)
+    call_numbers: list[CopyCallNumberOut] = field(default_factory=list)
 
     def fields(self) -> dict[str, object]:
-        return {"copies": self.copies, "copies_in": self.copies_in, "locations": self.locations}
+        return {
+            "copies": self.copies,
+            "copies_in": self.copies_in,
+            "locations": self.locations,
+            "call_numbers": self.call_numbers,
+        }
 
 
 def _held_copies(db: Session, instance_ids: set[int]) -> dict[int, _Held]:
@@ -725,9 +777,12 @@ def _held_copies(db: Session, instance_ids: set[int]) -> dict[int, _Held]:
     rows = held_copies_of(db, instance_ids)
     out = unavailable_on(db, [row.id for row in rows], datetime.now(UTC).replace(tzinfo=None))
     places = _places_by_title(rows)
+    marks = _call_numbers_by_title(rows)
     held: dict[int, _Held] = {}
     for row in rows:
-        title = held.setdefault(row.instance_id, _Held(locations=places[row.instance_id]))
+        title = held.setdefault(
+            row.instance_id, _Held(locations=places[row.instance_id], call_numbers=marks[row.instance_id])
+        )
         title.copies += 1
         title.copies_in += row.id not in out
     return held
@@ -744,3 +799,24 @@ def _places_by_title(copies: list[HeldCopy]) -> dict[int, list[str]]:
         if copy.location:
             title.add(copy.location)
     return {instance_id: sorted(found) for instance_id, found in places.items()}
+
+
+def _call_numbers_by_title(copies: list[HeldCopy]) -> dict[int, list[CopyCallNumberOut]]:
+    """The call numbers of each title's held copies, each once, sorted, by
+    instance id: the one reading both `VisitBookOut.call_numbers` and
+    `LibraryBookOut.call_numbers` take, as `_places_by_title` is for places
+    (owner, Q356). A copy with neither a prefix nor an own number is left out,
+    since it files under the title's class numbers, which the record carries.
+    A title whose copies carry none maps to `[]`."""
+    marks: dict[int, set[tuple[str, str]]] = {}
+    for copy in copies:
+        title = marks.setdefault(copy.instance_id, set())
+        if copy.prefix or copy.call_number:
+            title.add((copy.prefix or "", copy.call_number or ""))
+    return {
+        instance_id: [
+            CopyCallNumberOut(prefix=prefix or None, number=number or None)
+            for prefix, number in sorted(found)
+        ]
+        for instance_id, found in marks.items()
+    }

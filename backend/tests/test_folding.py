@@ -393,7 +393,8 @@ _CLAUSE_CALLS = frozenset({"in_"})
 #: each bounded to the ids handed in, which `_carry_pickups` gives as the
 #: keeper's and the losers'. `repoint_holds` is `lending.py`'s too: it reads,
 #: deletes and repoints `holds` rows on the keeper's and the losers' instance
-#: ids, which `_repoint_holds` hands in, and touches no other row.
+#: ids, which `_repoint_holds` hands in, and touches no other row. `repoint_lists`
+#: is `patrons.py`'s and does the same to `patron_list_entries`, from `_repoint_listed`.
 _DELEGATED_CALLS = frozenset(
     {
         "carry_merge",
@@ -402,6 +403,7 @@ _DELEGATED_CALLS = frozenset(
         "live_pickups_on",
         "open_on",
         "repoint_holds",
+        "repoint_lists",
         "resolve_merge",
         "standings_of",
         "store_lapses",
@@ -1089,6 +1091,19 @@ class TestAMergeCarriesTheLabelStamps:
 
         assert db.scalar(select(Book.spine_label_printed_at).where(Book.id == keeper.id)) is None
 
+    def test_a_survivor_filled_with_a_losers_call_number_loses_its_spine_stamp(self, admin, make_book, db):
+        """Its spine now prints that number in place of its title's (ticket 870)."""
+        keeper, loser = self._copies(db, make_book, admin, numbered=[False, False])
+        keeper.spine_label_printed_at = self.EARLY
+        loser.call_number = "REF 823.92"
+
+        self._fold(db, keeper, [loser])
+        db.commit()
+
+        assert db.execute(
+            select(Book.call_number, Book.spine_label_printed_at).where(Book.id == keeper.id)
+        ).one() == ("REF 823.92", None)
+
 
 class TestAMergeCarriesTheTypedCatalogueWithItsOrigin:
     """`record_typed_catalogue` is the origin's detail, so it travels in
@@ -1248,6 +1263,27 @@ class TestAMergeLeavesOneLabelPerJob:
         assert named == [keeper.id]
 
 
+class TestAMergeKeepsAReportOfAProblem:
+    def test_a_report_on_the_loser_names_the_keeper_after_the_merge(self, admin, make_book, db):
+        keeper = db.get(Book, make_book(admin["headers"], title="Dune")["id"])
+        loser = db.get(Book, make_book(admin["headers"], title="Dune (copy)")["id"])
+        patron = models.Patron(card_number="C1", surname="Lee")
+        db.add(patron)
+        db.commit()
+        report = models.RecordReport(
+            book_id=loser.id, patron_id=patron.id, body="Wrong year.", reported_at=datetime(2026, 12, 1)
+        )
+        db.add(report)
+        db.commit()
+        report_id = report.id
+        folding.fold(db, keeper, [loser])
+        db.delete(loser)
+        db.commit()
+        db.expire_all()
+        carried = db.scalars(select(models.RecordReport.book_id).where(models.RecordReport.id == report_id))
+        assert carried.all() == [keeper.id]
+
+
 class TestAMergeCarriesTheQueue:
     """`holds` sits on the instance: whoever waited for either title waits for
     the survivor, and one patron waiting on both keeps the earlier place
@@ -1301,6 +1337,62 @@ class TestAMergeCarriesTheQueue:
 
         keeper, rows = self._merged(db, make_book, admin, waits)
         assert rows == [(made[1].id, keeper.instance_id, patron)]
+
+
+class TestAMergeCarriesThePrivateLists:
+    """`patron_list_entries` sits on the instance: a patron who kept either
+    title keeps the survivor, once (`folding._repoint_listed`, ticket 886)."""
+
+    def test_each_patron_keeps_the_survivor_once_by_their_earlier_entry(self, admin, make_book, db):
+        early, late = datetime(2026, 1, 1), datetime(2026, 1, 2)
+        keeper = db.get(Book, make_book(admin["headers"], title="Dune")["id"])
+        loser = db.get(Book, make_book(admin["headers"], title="Dune (copy)")["id"])
+        anna = models.Patron(card_number="C1", surname="Kern")
+        ben = models.Patron(card_number="C2", surname="Ode")
+        db.add_all([anna, ben])
+        db.commit()
+        kept = [
+            models.PatronListEntry(patron_id=who.id, instance_id=book.instance_id, added_at=on)
+            for who, book, on in ((anna, loser, early), (ben, keeper, late), (ben, loser, early))
+        ]
+        db.add_all(kept)
+        db.commit()
+        ids = [entry.id for entry in kept]
+
+        folding.fold(db, keeper, [loser])
+        db.delete(loser)
+        db.commit()
+
+        rows = db.query(models.PatronListEntry).order_by(models.PatronListEntry.id)
+        assert [(row.id, row.instance_id) for row in rows] == [
+            (ids[0], keeper.instance_id),
+            (ids[2], keeper.instance_id),
+        ]
+
+    def test_a_fold_among_one_adders_private_copies_leaves_the_entry_on_the_title_that_stays(
+        self, admin, member, make_book, db
+    ):
+        """Only the keeper's adder's copies follow (`adder_only`), so another
+        member's copy keeps the losing title, and the entry stays on it."""
+        keeper = db.get(Book, make_book(admin["headers"], title="Dune", is_private=True)["id"])
+        loser = db.get(Book, make_book(admin["headers"], title="Dune (copy)", is_private=True)["id"])
+        theirs = db.get(Book, make_book(member["headers"], title="Dune (theirs)", is_private=True)["id"])
+        theirs.instance_id = loser.instance_id
+        patron = models.Patron(card_number="C1", surname="Kern")
+        db.add(patron)
+        db.commit()
+        entry = models.PatronListEntry(
+            patron_id=patron.id, instance_id=loser.instance_id, added_at=datetime(2026, 1, 1)
+        )
+        db.add(entry)
+        db.commit()
+        losing_title = loser.instance_id
+
+        folding.fold(db, keeper, [loser])
+        db.delete(loser)
+        db.commit()
+
+        assert db.scalars(select(models.PatronListEntry.instance_id)).all() == [losing_title]
 
 
 class TestASweptInstanceTakesItsHolds:

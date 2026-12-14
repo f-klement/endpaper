@@ -18,6 +18,7 @@ from fastapi.routing import APIRoute
 from pydantic import BaseModel
 from sqlalchemy.exc import OperationalError
 
+import lending
 import settings_store
 import tallies
 from dependencies import MAX_IDS_IN_A_FILTER
@@ -423,6 +424,17 @@ class TestAvailabilityIsShownOnlyWhenSwitchedOn:
         loan = db.query(Loan).filter(Loan.book_id == shelf["public"]).one()
         loan.returned_at = datetime.now(UTC).replace(tzinfo=None)
         db.commit()
+        assert _availability(client, shelf["public"]).json() == {"status": "on_shelf"}
+
+    def test_a_copy_being_reshelved_reads_as_on_the_shelf_and_nothing_more(self, client, db, admin, shelf):
+        """The desk's reshelving label (ticket 859) would tell a stranger when a loan ended."""
+        self._show(db)
+        settings_store.set_value(db, SettingKey.RESHELVING_HOURS, "2")
+        _lend(db, admin, shelf["public"])
+        loan = db.query(Loan).filter(Loan.book_id == shelf["public"]).one()
+        loan.returned_at = datetime.now(UTC).replace(tzinfo=None)
+        db.commit()
+        assert lending.reshelving_on(db, [shelf["public"]], datetime.now(UTC).replace(tzinfo=None))
         assert _availability(client, shelf["public"]).json() == {"status": "on_shelf"}
 
     def test_one_copy_in_puts_the_title_on_the_shelf(self, client, db, admin, shelf):
@@ -1025,3 +1037,101 @@ class TestTheCatalogueIsCounted:
         assert (answer.status_code, total(answer)) == (200, 1)
         assert (nothing.status_code, total(nothing)) == (200, 0)
         assert "zanzibarquest" not in caplog.text
+
+
+def _prefixed_shelf(db, book_id: int, prefix: str, access: str = "open") -> None:
+    """File `book_id` on a fresh collection marked `access` and carrying `prefix`."""
+    from models import Collection
+
+    shelf = Collection(
+        name=f"Shelf {prefix}",
+        name_folded=f"shelf {prefix.lower()}",
+        access=access,
+        call_number_prefix=prefix,
+    )
+    db.add(shelf)
+    db.flush()
+    db.get(Book, book_id).collection_id = shelf.id
+    db.commit()
+
+
+class TestTheCallNumberIsAReadersInLibraryMode:
+    """Owner, Q356: in library mode a reader is shown each held copy's call
+    number, its shelf's prefix and its own number, so they can find the shelf;
+    nothing of a copy they could not already see."""
+
+    def _records(self, client, book_id: int) -> list[dict]:
+        return [
+            client.get(f"{PUBLIC_PREFIX}/books/{book_id}").json(),
+            *items(client.get(f"{PUBLIC_PREFIX}/books")),
+        ]
+
+    def test_a_held_copys_prefix_and_own_number_are_on_every_record_of_its_title(
+        self, client, db, admin, shelf
+    ):
+        _publish(db)
+        db.get(Book, shelf["public"]).call_number = "920 SMI"
+        db.commit()
+        _prefixed_shelf(db, shelf["public"], "REF")
+        _copy(db, admin, shelf["public"], call_number="920 SMI 2")
+
+        for record in self._records(client, shelf["public"]):
+            assert record["call_numbers"] == [
+                {"prefix": None, "number": "920 SMI 2"},
+                {"prefix": "REF", "number": "920 SMI"},
+            ]
+
+    def test_a_copy_with_neither_names_no_call_number(self, client, db, shelf):
+        _publish(db)
+
+        assert client.get(f"{PUBLIC_PREFIX}/books/{shelf['public']}").json()["call_numbers"] == []
+
+    @pytest.mark.parametrize("hidden", sorted(HIDDEN_COPIES))
+    def test_a_copy_the_public_cannot_see_names_nothing(self, client, db, admin, shelf, hidden):
+        _publish(db)
+        _copy(db, admin, shelf["public"], call_number="SECRET 1", **HIDDEN_COPIES[hidden])
+
+        assert "SECRET 1" not in client.get(f"{PUBLIC_PREFIX}/books/{shelf['public']}").text
+
+    def test_a_restricted_shelfs_prefix_reaches_no_reader(self, client, db, admin, shelf):
+        _publish(db)
+        copy = _copy(db, admin, shelf["public"], call_number="ARC 7")
+        _prefixed_shelf(db, copy, "ARCHIVE", access="restricted")
+
+        body = client.get(f"{PUBLIC_PREFIX}/books/{shelf['public']}").text
+
+        assert ("ARCHIVE" in body, "ARC 7" in body) == (False, False)
+
+    def test_a_household_leaves_the_call_numbers_out(self, client, db, shelf, monkeypatch):
+        monkeypatch.setitem(app.dependency_overrides, public_reader, lambda: None)
+        _publish(db, mode=False)
+        db.get(Book, shelf["public"]).call_number = "SHELF BY THE BED"
+        db.commit()
+
+        record = client.get(f"{PUBLIC_PREFIX}/books/{shelf['public']}").json()
+
+        assert ("call_numbers" in record, "SHELF BY THE BED" in str(record)) == (False, False)
+
+
+class TestTheSearchCannotFindAWithheldCallNumber:
+    """Owner, Q355: a member searches their catalogue by a copy's own call
+    number; the public catalogue's search, which shares `BookFilters.q`, never
+    reaches the field: it would read unheld public copies too, whose number no
+    page shows, and a stranger could probe it one query at a time."""
+
+    def test_the_public_catalogue_does_not_find_a_book_by_its_call_number(self, client, db, shelf):
+        _publish(db)
+        db.get(Book, shelf["public"]).call_number = "QX 42"
+        db.commit()
+
+        assert total(client.get(f"{PUBLIC_PREFIX}/books", params={"q": "QX 42"})) == 0
+
+    def test_the_same_search_finds_it_on_a_members_shelf(self, client, db, admin, shelf):
+        """The control: the term is one the member's search does match."""
+        _publish(db)
+        db.get(Book, shelf["public"]).call_number = "QX 42"
+        db.commit()
+
+        res = client.get("/api/books", params={"q": "QX 42"}, headers=admin["headers"])
+
+        assert [row["id"] for row in res.json()["items"]] == [shelf["public"]]

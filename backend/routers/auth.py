@@ -1,6 +1,7 @@
 """Signing in and out, registration, password resets, address verification and switching accounts."""
 
 import logging
+from collections.abc import Callable
 from typing import Annotated
 
 from fastapi import (
@@ -178,8 +179,9 @@ def _admission(db: Session, payload: UserCreate) -> tuple[bool, bool]:
 def post_mail(
     background: BackgroundTasks,
     parts: tuple[mailer.MailConfig, mail_text.Said, mail_text.Said] | None,
+    on_sent: Callable[[], None] | None = None,
 ) -> None:
-    """Hand a confirmation mail to the background, if there is one to send.
+    """Hand a mail to the background, if there is one to send; `on_sent` runs once the server took it.
 
     **After the response, never inside it.** `mailer.send` is blocking and talks
     to somebody else's server, so sending it inline would make registering wait
@@ -189,16 +191,23 @@ def post_mail(
 
     None means there was nothing to send: no address on the account, or no mail
     server configured. Both are ordinary on an install whose recovery path is
-    the admin override, and neither is an error.
+    the admin override, and neither is an error. `on_sent` is how a patron's
+    mail reaches their message log (`patrons.log_sent`), and only a send that
+    did not raise runs it.
     """
     if parts is None:
         return
     config, subject, body = parts
-    background.add_task(_send_quietly, config, subject, body)
+    background.add_task(_send_quietly, config, subject, body, on_sent)
 
 
-def _send_quietly(config: mailer.MailConfig, subject: mail_text.Said, body: mail_text.Said) -> None:
-    """Send, and let a failure be a log line rather than an unhandled task."""
+def _send_quietly(
+    config: mailer.MailConfig,
+    subject: mail_text.Said,
+    body: mail_text.Said,
+    on_sent: Callable[[], None] | None = None,
+) -> None:
+    """Send, and let a failure be a log line rather than an unhandled task; `on_sent` after a send alone."""
     try:
         mailer.send(config, subject, body)
     except Exception as error:  # noqa: BLE001  after the response, so it reaches nobody
@@ -212,6 +221,9 @@ def _send_quietly(config: mailer.MailConfig, subject: mail_text.Said, body: mail
             type(error).__name__,
             extra=logs.event("verification_mail.failed", error=type(error).__name__),
         )
+        return
+    if on_sent is not None:
+        on_sent()
 
 
 def _signup_refusal() -> str:

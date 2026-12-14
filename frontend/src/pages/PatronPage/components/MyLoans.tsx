@@ -18,7 +18,7 @@ import {
   type UsePatronCardResult,
   type UsePatronWaitingResult,
 } from "../hooks";
-import { RefusedRequests } from "../../components";
+import { PaidByOthers, RefusedRequests } from "../../components";
 import HoldDates from "./HoldDates";
 
 const REFUSAL_TEXT: Record<RenewRefusal, MessageKey> = {
@@ -65,6 +65,7 @@ export default function MyLoans({ signedIn }: { signedIn: boolean }) {
       <OnLoan card={card} loans={card.card.open} />
       <Waiting signedIn={signedIn} />
       <Refused card={card.card} />
+      <PaidForYou card={card.card} />
       <Returned card={card.card} />
       <Forgetting card={card} loans={card.card} />
     </div>
@@ -403,6 +404,22 @@ function Refused({ card }: { card: PatronCardOut }) {
       <h3 className={HEADING}>{t("patron.refused.title")}</h3>
       <p className={QUIET}>{t("patron.refused.hint")}</p>
       <RefusedRequests refused={card.refused_requests} />
+    </section>
+  );
+}
+
+/**
+ * What other people paid toward the patron's fees at the desk (Q161), each
+ * with its day and amount and the payer where they agreed to be named.
+ * Nothing while there are none.
+ */
+function PaidForYou({ card }: { card: PatronCardOut }) {
+  const { t } = useTranslation();
+  if (card.paid_by_others.length === 0) return null;
+  return (
+    <section className="space-y-2">
+      <h3 className={HEADING}>{t("paidByOthers.title")}</h3>
+      <PaidByOthers payments={card.paid_by_others} />
     </section>
   );
 }

@@ -184,10 +184,20 @@ const COLUMNS: Record<ColumnKey, Column> = {
     // Every notation names its scheme, for the reason `ClassificationPanel`
     // gives: `004` is computing in Dewey and is not a Library of Congress call
     // number at all, so a notation shown without its scheme cannot be read.
+    // A copy's own call number replaces them, and its collection's prefix
+    // leads either, as its spine label prints them (`backend/labels.py`).
+    // The own number names no scheme because it has none: it is free text a
+    // member typed for this one copy, often in no scheme at all (`REF 3`).
     render: (book, t) =>
-      callNumbers(book)
-        .map((entry) => `${schemeLabel(entry.scheme, t)} ${entry.number}`)
-        .join(" · "),
+      [
+        book.call_number_prefix,
+        book.call_number ||
+          callNumbers(book)
+            .map((entry) => `${schemeLabel(entry.scheme, t)} ${entry.number}`)
+            .join(" · "),
+      ]
+        .filter(Boolean)
+        .join(" "),
   },
   classification: {
     sort: [],

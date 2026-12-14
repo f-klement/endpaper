@@ -92,6 +92,31 @@ class TestWhichCopiesAJobMayName:
         assert [label["book_id"] for label in res["labels"]] == [classified["id"]]
         assert [(row["book_id"], row["reason"]) for row in res["refused"]] == [(bare["id"], "no_call_number")]
 
+    @staticmethod
+    def _own_numbered(client, headers, prefix: str) -> int:
+        """A copy with no class number and its own call number, on a shelf with `prefix`."""
+        shelf = client.post("/api/collections", json={"name": "Reference"}, headers=headers).json()
+        prefixed = {"call_number_prefix": prefix}
+        client.put(f"/api/collections/{shelf['id']}/prefix", json=prefixed, headers=headers)
+        book = client.post("/api/books", json={"title": "Own", "collection_id": shelf["id"]}, headers=headers)
+        client.patch(f"/api/books/{book.json()['id']}", json={"call_number": "823.92"}, headers=headers)
+        return book.json()["id"]
+
+    def test_a_copy_s_own_call_number_places_a_spine_its_title_has_no_number_for(self, client, admin):
+        book_id = self._own_numbered(client, admin["headers"], "REF")
+
+        res = plan(client, admin["headers"], [book_id], kind="spine").json()
+
+        assert [label["book_id"] for label in res["labels"]] == [book_id]
+
+    def test_a_shelf_prefix_the_font_cannot_draw_refuses_the_spine_it_prints_on(self, client, admin):
+        """Read right to left, so `labels.can_draw` refuses it: the prefix reached the spine."""
+        book_id = self._own_numbered(client, admin["headers"], "\u05e2\u05d1")
+
+        res = plan(client, admin["headers"], [book_id], kind="spine").json()
+
+        assert [(row["book_id"], row["reason"]) for row in res["refused"]] == [(book_id, "cannot_draw")]
+
 
 class TestThePlanIsThePdf:
     def test_both_doors_place_the_same_sheets(self, client, admin, make_book):

@@ -18,7 +18,15 @@ import folding
 import lending
 import settings_store
 from database import SessionLocal
-from enums import FeeKind, FeePer, OwnershipStatus, PaymentMethod, RefusedRequestReason, SettingKey
+from enums import (
+    FeeKind,
+    FeePer,
+    OverdueSender,
+    OwnershipStatus,
+    PaymentMethod,
+    RefusedRequestReason,
+    SettingKey,
+)
 from models import (
     Book,
     CirculationMonth,
@@ -29,11 +37,12 @@ from models import (
     LoanRule,
     Patron,
     PatronCategory,
+    PatronMessage,
     Receipt,
     User,
 )
 from schemas.fees import FeeTermsIn
-from schemas.library import OpeningHours, WeeklyHours
+from schemas.library import EXCEPTIONS_MAX, OpeningHours, WeeklyHours
 from shelf import Shelf, join_station
 from tests.strategies import witness
 
@@ -830,14 +839,21 @@ FORTNIGHT = circulation.Rule(
 
 
 def _hours(
-    db, *, closed: tuple[date, ...] = (), every_day_closed: bool = False, zone: str = "Europe/Vienna"
+    db,
+    *,
+    closed: tuple[date, ...] = (),
+    closures: tuple[dict, ...] = (),
+    every_day_closed: bool = False,
+    zone: str = "Europe/Vienna",
 ) -> None:
     """Library mode in `zone`, open every weekday but Sunday unless
-    `every_day_closed`, and closed on each of `closed`."""
+    `every_day_closed`, closed on each of `closed` and by each of `closures`."""
     _library(db)
     week = {} if every_day_closed else dict.fromkeys(("mon", "tue", "wed", "thu", "fri", "sat"), OPEN)
     exceptions = [{"on": day.isoformat(), "spans": []} for day in closed]
-    settings_store.set_json(db, SettingKey.OPENING_HOURS, {"week": week, "exceptions": exceptions})
+    settings_store.set_json(
+        db, SettingKey.OPENING_HOURS, {"week": week, "exceptions": exceptions, "closures": list(closures)}
+    )
     settings_store.set_value(db, SettingKey.LIBRARY_TIME_ZONE, zone)
     db.commit()
 
@@ -855,6 +871,10 @@ class TestADueDateSkipsClosedDays:
     def test_a_due_date_inside_a_closure_moves_past_it(self, db):
         _hours(db, closed=(date(2026, 12, 8), date(2026, 12, 9)))
         assert circulation.due_at(db, _issued_for(date(2026, 12, 8)), FORTNIGHT) == datetime(2026, 12, 10, 12)
+
+    def test_a_due_date_inside_a_closure_over_a_run_of_days_moves_past_its_last(self, db):
+        _hours(db, closures=({"first": "2026-12-08", "last": "2026-12-11"},))
+        assert circulation.due_at(db, _issued_for(date(2026, 12, 9)), FORTNIGHT) == datetime(2026, 12, 12, 12)
 
     def test_a_due_date_on_an_open_day_stays(self, db):
         _hours(db)
@@ -923,6 +943,13 @@ class TestMovingLoansOffANewClosure:
             datetime(2026, 12, 6, 10),
             datetime(2026, 12, 10, 10),
         ]
+
+    def test_a_loan_due_inside_a_closure_over_a_run_of_days_moves_past_its_last(self, db, lender):
+        _hours(db, closures=({"first": "2026-12-08", "last": "2026-12-11"},))
+        loan = _out(db, lender, datetime(2026, 12, 10, 10))
+        assert circulation.move_off_closed_days(db, lender, (date(2026, 12, 10),), NOW) == 1
+        db.commit()
+        assert db.get(Loan, loan.id).due_at == datetime(2026, 12, 12, 10)
 
     def test_a_second_call_moves_nothing(self, db, lender):
         _hours(db, closed=self.CLOSURE)
@@ -1025,6 +1052,22 @@ class TestTheClosedDaysAheadALoanIsDueOn:
         _hours(db, closed=self.CLOSURE)
         _out(db, lender, datetime(2026, 12, 9, 10))
         assert circulation.closed_days_due(db, lender, NOW) == [date(2026, 12, 9)]
+
+    def test_a_day_a_yearly_closure_closes_is_offered(self, db, lender):
+        _hours(db, closures=({"first": "2020-12-24", "last": "2021-01-06", "yearly": True},))
+        _out(db, lender, datetime(2027, 1, 4, 10))
+        assert circulation.closed_days_due(db, lender, NOW) == [date(2027, 1, 4)]
+
+    def test_past_the_answers_ceiling_only_the_earliest_days_are_offered(self, db, lender):
+        """A closure longer than `EXCEPTIONS_MAX` days with a loan due on each:
+        the editor's answer holds at most that many, so more would fail its
+        validation on every read and lock the admin out of the hours form."""
+        first = date(2026, 12, 1)
+        days = [first + timedelta(days=n) for n in range(EXCEPTIONS_MAX + 1)]
+        _hours(db, closures=({"first": first.isoformat(), "last": days[-1].isoformat()},))
+        for day in days:
+            _out(db, lender, datetime(day.year, day.month, day.day, 10))
+        assert circulation.closed_days_due(db, lender, NOW) == days[:-1]
 
     def test_a_closed_day_is_no_longer_offered_once_its_loans_moved(self, db, lender):
         _hours(db, closed=self.CLOSURE)
@@ -1342,3 +1385,14 @@ class TestARefusedTypedCardRequest:
         db.commit()
 
         assert [row.title for row in circulation.refused_requests(db, patron.id)] == ["Kept"]
+
+    def test_a_prune_deletes_the_notices_logged_before_the_loan_retention(self, db, patron):
+        """A notice tells of a loan, so the loans' period governs the message log (ticket 891)."""
+        for days in (31, 29):
+            sent = NOW - timedelta(days=days)
+            db.add(PatronMessage(patron_id=patron.id, kind=OverdueSender.DUE_SOON, sent_at=sent))
+        circulation.set_retention(db, 30, 0, NOW)
+        circulation.prune(db, NOW)
+        db.commit()
+
+        assert [row.sent_at for row in db.query(PatronMessage)] == [NOW - timedelta(days=29)]

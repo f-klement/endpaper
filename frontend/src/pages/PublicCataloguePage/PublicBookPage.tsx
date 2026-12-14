@@ -1,3 +1,4 @@
+import { useId, useState, type FormEvent } from "react";
 import { Link, useParams } from "react-router-dom";
 
 import {
@@ -7,7 +8,12 @@ import {
   type PublicClassificationOut,
 } from "../../api/generated/model";
 import { Button, EmptyState, ErrorState, Spinner } from "../../components";
-import { KIND_LABEL, headingKind } from "../../lib/classificationLabels";
+import {
+  KIND_LABEL,
+  classLine,
+  copyCallNumbers,
+  headingKind,
+} from "../../lib/classificationLabels";
 import {
   tagName,
   useTranslation,
@@ -21,10 +27,14 @@ import PublicShell from "./components/PublicShell";
 import {
   useAskForIt,
   useCountTheVisit,
+  useKeepOnList,
   usePublicAvailability,
   usePublicBook,
+  useReportAProblem,
+  type ListRefusal,
   type RequestRefusal,
   type UseAskForItResult,
+  type UseKeepOnListResult,
   type UsePublicBookResult,
   type Withdrew,
 } from "./hooks";
@@ -53,6 +63,16 @@ export function publicFacts(
     // Library mode only: a household response has no such key. Every place
     // a held copy of the title stands, so one line however many copies.
     ["public.fact.location", book.locations?.join(", ")],
+    // Library mode only, as the location is: each held copy's shelf prefix and
+    // own number, else the class numbers, as the station draws it, so a reader
+    // can find a copy shelved apart (owner, Q356).
+    [
+      "public.fact.callNumber",
+      copyCallNumbers(
+        book.call_numbers,
+        classLine(book.classifications, t),
+      ).join(", "),
+    ],
     // Always present: a row older than the column reads as unknown, which is
     // a fact about the record rather than an absent one.
     ["origin.label", t(originLabel(book.record_origin))],
@@ -130,6 +150,8 @@ export default function PublicBookPage() {
         <RecordHeading book={book} />
         <Availability bookId={bookId} />
         <AskForIt key={bookId} bookId={bookId} />
+        <KeepOnList key={`list-${bookId}`} bookId={bookId} />
+        <ReportAProblem key={`report-${bookId}`} bookId={bookId} />
         <FactList facts={publicFacts(book, t)} />
         <ClassificationList classifications={book.classifications} />
         <TagList tags={book.tags} />
@@ -333,6 +355,135 @@ function askedText(request: UseAskForItResult, t: Translate): string {
     request.readInTheRoom
       ? "public.request.askedReadingRoom"
       : "public.request.asked",
+  );
+}
+
+/**
+ * The signed in patron's button keeping this record's title on their private
+ * list (ticket 886), or taking it off once kept, and what came of it. Nothing
+ * for anybody else, as with asking for it. Keyed by the record, so an answer
+ * never carries over to the next one.
+ */
+function KeepOnList({ bookId }: { bookId: number }) {
+  const { t } = useTranslation();
+  const list = useKeepOnList(bookId);
+  if (!list.signedIn) return null;
+  const said = keptOutcome(list);
+  return (
+    <div className="mb-6 space-y-2">
+      {list.kept ? (
+        <Button
+          variant="secondary"
+          size="sm"
+          onClick={list.remove}
+          isLoading={list.isRemoving}
+        >
+          {t("public.list.remove")}
+        </Button>
+      ) : (
+        <Button
+          variant="secondary"
+          size="sm"
+          onClick={list.keep}
+          isLoading={list.isKeeping}
+        >
+          {t("public.list.add")}
+        </Button>
+      )}
+      {said && (
+        <p role="status" className="text-sm text-paper-700 dark:text-paper-300">
+          {t(said)}
+        </p>
+      )}
+    </div>
+  );
+}
+
+const LIST_REFUSAL_LABEL: Record<ListRefusal, MessageKey> = {
+  list_full: "public.list.refused.list_full",
+  other: "public.list.refused.other",
+};
+
+/** The words for what came of keeping or removing, or `null` before anything did. */
+function keptOutcome(list: UseKeepOnListResult): MessageKey | null {
+  if (list.refusal) return LIST_REFUSAL_LABEL[list.refusal];
+  if (list.removed) return "public.list.removed";
+  return list.kept ? "public.list.added" : null;
+}
+
+/** The most a report may say, as the server's `RecordReportIn` allows. */
+const REPORT_MAX = 1000;
+
+/**
+ * The signed in patron's way to tell the library that something on this record
+ * is wrong (ticket 887): a button opening a field, then Send. Once sent the
+ * patron is told only that the library has been told (Q359), and the field
+ * goes, since a second report on the same breath is a second row staff clear.
+ * Nothing for anybody else, as `AskForIt` says. Keyed by the record, so a
+ * thank you never carries over to the next one.
+ */
+function ReportAProblem({ bookId }: { bookId: number }) {
+  const { t } = useTranslation();
+  const report = useReportAProblem(bookId);
+  const fieldId = useId();
+  const [open, setOpen] = useState(false);
+  const [body, setBody] = useState("");
+  if (!report.signedIn) return null;
+  if (report.sent)
+    return (
+      <p
+        role="status"
+        className="mb-6 text-sm text-paper-700 dark:text-paper-300"
+      >
+        {t("public.report.thanks")}
+      </p>
+    );
+  if (!open)
+    return (
+      <div className="mb-6">
+        <Button variant="ghost" size="sm" onClick={() => setOpen(true)}>
+          {t("public.report.open")}
+        </Button>
+      </div>
+    );
+
+  function send(event: FormEvent) {
+    event.preventDefault();
+    if (body.trim() !== "") report.report(body);
+  }
+
+  return (
+    <form onSubmit={send} className="mb-6 space-y-2">
+      <label htmlFor={fieldId} className="block text-sm font-medium">
+        {t("public.report.label")}
+      </label>
+      <textarea
+        id={fieldId}
+        value={body}
+        maxLength={REPORT_MAX}
+        rows={3}
+        onChange={(event) => setBody(event.target.value)}
+        className="w-full rounded-lg border border-paper-300 bg-paper-0 px-2 py-1 text-sm dark:border-paper-600 dark:bg-paper-900"
+      />
+      <div className="flex gap-2">
+        <Button
+          size="sm"
+          type="submit"
+          disabled={body.trim() === ""}
+          isLoading={report.isSending}
+        >
+          {t("public.report.send")}
+        </Button>
+        <Button size="sm" variant="secondary" onClick={() => setOpen(false)}>
+          {t("common.cancel")}
+        </Button>
+      </div>
+      {report.failed && (
+        <p role="alert" className="text-sm text-red-700 dark:text-red-300">
+          {t("public.report.failed")}
+        </p>
+      )}
+    </form>
   );
 }
 

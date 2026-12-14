@@ -3,7 +3,8 @@
  *
  * Every mutation invalidates the collections list and, where it can change
  * what a book payload says, the book caches too: a rename changes the
- * `collection_name` on every book filed there, and a delete unfiles them.
+ * `collection_name` on every book filed there, a prefix its
+ * `call_number_prefix`, and a delete unfiles them.
  */
 
 import { useQueryClient } from "@tanstack/react-query";
@@ -17,6 +18,8 @@ import {
   useListCollections,
   useRenameCollection,
   useSetCollectionAccess,
+  useSetCollectionMoves,
+  useSetCollectionPrefix,
 } from "../../api/generated/endpoints/collections/collections";
 import { getGetStatsQueryKey } from "../../api/generated/endpoints/stats/stats";
 import type {
@@ -46,6 +49,18 @@ export interface UseCollectionsResult {
   setAccess: (collection: CollectionOut, access: CollectionAccess) => void;
   isSettingAccess: boolean;
   setAccessError: unknown;
+
+  /** Name where its copies move after `days`, or stop with `null`. */
+  setMoves: (
+    collection: CollectionOut,
+    move: { days: number; destinationId: number } | null,
+  ) => void;
+  isSettingMoves: boolean;
+  setMovesError: unknown;
+
+  setPrefix: (collection: CollectionOut, prefix: string | null) => void;
+  isSettingPrefix: boolean;
+  setPrefixError: unknown;
 }
 
 export function useCollections(): UseCollectionsResult {
@@ -81,6 +96,15 @@ export function useCollections(): UseCollectionsResult {
   const setAccess = useSetCollectionAccess({
     mutation: { onSuccess: refreshList },
   });
+  // A move rule changes no book payload until the ticker moves a copy.
+  const setMoves = useSetCollectionMoves({
+    mutation: { onSuccess: refreshList },
+  });
+  // A prefix shows inside every book payload filed there, as
+  // `call_number_prefix`, so it drops the book caches as a rename does.
+  const setPrefix = useSetCollectionPrefix({
+    mutation: { onSuccess: refreshEverything },
+  });
   const remove = useDeleteCollection({
     mutation: { onSuccess: refreshEverything },
   });
@@ -108,5 +132,24 @@ export function useCollections(): UseCollectionsResult {
       setAccess.mutate({ collectionId: collection.id, data: { access } }),
     isSettingAccess: setAccess.isPending,
     setAccessError: setAccess.error,
+
+    setMoves: (collection, move) =>
+      setMoves.mutate({
+        collectionId: collection.id,
+        data: {
+          moves_after_days: move?.days ?? null,
+          moves_to_collection_id: move?.destinationId ?? null,
+        },
+      }),
+    isSettingMoves: setMoves.isPending,
+    setMovesError: setMoves.error,
+
+    setPrefix: (collection, prefix) =>
+      setPrefix.mutate({
+        collectionId: collection.id,
+        data: { call_number_prefix: prefix },
+      }),
+    isSettingPrefix: setPrefix.isPending,
+    setPrefixError: setPrefix.error,
   };
 }

@@ -7,12 +7,12 @@ conformance cases; a merge is `tests/test_folding.py`.
 """
 
 import pytest
-from sqlalchemy import text
+from sqlalchemy import select, text
 
 import accession
 import settings_store
-from enums import SettingKey
-from models import Book
+from enums import PrintRole, SettingKey
+from models import Book, PrintJob, PrintJobItem
 
 
 def assign(client, headers, book_ids):
@@ -225,3 +225,98 @@ class TestTrash:
 
         restored = client.post(f"/api/books/{book['id']}/restore", headers=admin["headers"]).json()
         assert restored["accession"] == code
+
+
+def labels_queued(db) -> list[tuple[str, list[int]]]:
+    """Each queued job's role and the copies it names, oldest job first."""
+    jobs: dict[int, tuple[str, list[int]]] = {}
+    rows = db.execute(
+        select(PrintJob.id, PrintJob.role, PrintJobItem.book_id)
+        .join(PrintJobItem, PrintJobItem.job_id == PrintJob.id)
+        .order_by(PrintJob.id, PrintJobItem.book_id)
+    )
+    for job_id, role, book_id in rows:
+        jobs.setdefault(job_id, (role, []))[1].append(book_id)
+    return list(jobs.values())
+
+
+def both_labels(*book_ids: int) -> list[tuple[str, list[int]]]:
+    return [(PrintRole.SPINE_LABEL.value, list(book_ids)), (PrintRole.ITEM_LABEL.value, list(book_ids))]
+
+
+@pytest.fixture
+def labels_at_accession(db):
+    settings_store.set_value(db, SettingKey.PRINT_LABELS_AT_ACCESSION, "true")
+
+
+class TestLabelsQueuedAtAccession:
+    """Owner, Q128: a copy given its number queues a spine and an item label while the switch is on."""
+
+    def test_with_the_switch_off_a_copy_numbered_queues_nothing(self, client, db, admin, make_book):
+        """The switch on queues the first copy's labels; turned off, the second copy adds none."""
+        settings_store.set_value(db, SettingKey.PRINT_LABELS_AT_ACCESSION, "true")
+        book = make_book(admin["headers"])
+        assert labels_queued(db) == both_labels(book["id"])
+
+        settings_store.set_value(db, SettingKey.PRINT_LABELS_AT_ACCESSION, "false")
+        client.post(f"/api/books/{book['id']}/copies", json={}, headers=admin["headers"])
+
+        assert labels_queued(db) == both_labels(book["id"])
+
+    def test_a_copy_added_queues_both_its_labels(self, db, admin, make_book, labels_at_accession):
+        book = make_book(admin["headers"])
+
+        assert labels_queued(db) == both_labels(book["id"])
+
+    def test_a_second_copy_queues_its_own_labels(self, client, db, admin, make_book, labels_at_accession):
+        book = make_book(admin["headers"])
+        copy = client.post(f"/api/books/{book['id']}/copies", json={}, headers=admin["headers"]).json()
+
+        assert labels_queued(db) == both_labels(book["id"]) + both_labels(copy["id"])
+
+    def test_a_wanted_book_queues_nothing(self, db, admin, make_book, labels_at_accession):
+        make_book(admin["headers"], ownership="not_owned")
+
+        assert labels_queued(db) == []
+
+    def test_a_copy_coming_to_be_owned_queues_its_labels_once(
+        self, client, db, admin, make_book, labels_at_accession
+    ):
+        """Owned, withdrawn and owned again: the number is given once, so the labels are queued once."""
+        wanted = make_book(admin["headers"], ownership="not_owned")
+        for ownership in ("owned", "withdrawn", "owned"):
+            res = client.patch(
+                f"/api/books/{wanted['id']}/ownership",
+                json={"ownership": ownership},
+                headers=admin["headers"],
+            )
+            assert res.status_code == 200, res.text
+
+        assert labels_queued(db) == both_labels(wanted["id"])
+
+    def test_numbering_in_bulk_queues_one_job_per_label_for_the_copies_it_numbered(
+        self, client, db, admin, make_book
+    ):
+        first, second, numbered = (make_book(admin["headers"], title=title)["id"] for title in "ABC")
+        unnumbered(db, first)
+        unnumbered(db, second)
+        settings_store.set_value(db, SettingKey.PRINT_LABELS_AT_ACCESSION, "true")
+
+        assign(client, admin["headers"], [first, second, numbered])
+
+        assert labels_queued(db) == both_labels(first, second)
+
+    def test_owning_in_bulk_queues_one_job_per_label_for_the_copies_it_numbered(
+        self, client, db, admin, make_book, labels_at_accession
+    ):
+        """One sheet for the selection, not one per copy: each copy is numbered by its own edit."""
+        wanted = [make_book(admin["headers"], title=title, ownership="not_owned")["id"] for title in "ABC"]
+
+        res = client.post(
+            "/api/books/bulk",
+            json={"book_ids": wanted, "action": "set_ownership", "value": "owned"},
+            headers=admin["headers"],
+        )
+
+        assert res.status_code == 200, res.text
+        assert labels_queued(db) == both_labels(*sorted(wanted))

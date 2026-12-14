@@ -20,6 +20,8 @@ export type Destination =
   | { to: "lookup"; isbn: string }
   /** Circulation: the desk resolves and words every code itself. */
   | { to: "desk"; scanned: string }
+  /** Circulation: a desk hold code off a patron's record, which holds that patron here. */
+  | { to: "hold"; code: string }
   /** Circulation: an issued library card, which the desk holds for a check out. */
   | { to: "card"; card: string }
   /** Maintenance: resolve to the copies the code names, and open the record. */
@@ -58,11 +60,29 @@ export function routeScan(mode: ScanMode, raw: string): Destination {
   return { to: "sighting", code: raw };
 }
 
-/** The desk's destination: a card held apart, anything else as read. */
+/** The desk's destination: a card or a hold code held apart, anything else as read. */
 function atTheDesk(raw: string, isCard: boolean): Destination {
-  return isCard
-    ? { to: "card", card: raw.trim() }
-    : { to: "desk", scanned: raw };
+  if (isCard) return { to: "card", card: raw.trim() };
+  const hold = holdCode(raw);
+  return hold === null
+    ? { to: "desk", scanned: raw }
+    : { to: "hold", code: hold };
+}
+
+/**
+ * The shape of a desk hold code (ticket 825 phase 9): `HOLD` and twenty
+ * symbols of the server's base 32 (`backend/desk_holds.py`). Every copy, ISBN
+ * and card is digits, so no code the desk reads otherwise has this shape.
+ */
+const HOLD_CODE = /^HOLD[0-9A-HJKMNP-TV-Z]{20}$/;
+
+/**
+ * The desk hold code `raw` is, upper cased and trimmed, or null. A wedge with
+ * caps lock off types the letters in lower case, and the server folds the same way.
+ */
+export function holdCode(raw: string): string | null {
+  const code = raw.trim().toUpperCase();
+  return HOLD_CODE.test(code) ? code : null;
 }
 
 /**

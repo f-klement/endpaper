@@ -326,6 +326,47 @@ describe("MailTextsSettingsPage", () => {
     ).toBeInTheDocument();
   });
 
+  it("draws the notice of a payment by another person under Patrons, each sentence labelled by its role", async () => {
+    api.on(
+      "/api/mail-texts",
+      {
+        body: {
+          ...LISTING,
+          messages: [
+            {
+              name: "paidForYou",
+              channels: ["mail"],
+              security: false,
+              shared: [],
+              keys: ["body", "bodyNamed", "record"].map((role) => ({
+                key: `paidForYou.${role}`,
+                placeholders: [],
+                required: [],
+                texts: shipped(role),
+              })),
+            },
+          ],
+        },
+      },
+      "GET",
+    );
+    renderWithProviders(<MailTextsSettingsPage />);
+    const patrons = (
+      await screen.findByRole("heading", { name: "Patrons" })
+    ).closest("section") as HTMLElement;
+    fireEvent.click(
+      within(patrons).getByRole("button", {
+        name: "Edit Paid by another person",
+      }),
+    );
+
+    expect(screen.getByLabelText("Body")).toHaveValue("body");
+    expect(screen.getByLabelText("Body naming the payer")).toHaveValue(
+      "bodyNamed",
+    );
+    expect(screen.getByLabelText("Where it is recorded")).toHaveValue("record");
+  });
+
   it("leaves the patron messages off outside library mode and keeps the address check", async () => {
     features(false);
     renderWithProviders(<MailTextsSettingsPage />);

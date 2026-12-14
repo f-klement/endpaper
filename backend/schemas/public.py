@@ -324,6 +324,20 @@ class PublicBookOut(BaseModel):
         return self
 
 
+class CopyCallNumberOut(BaseModel):
+    """One held copy's call number as a reader in library mode is shown it
+    (owner, Q356): its shelf's prefix and its own number, each null for none.
+
+    **Never both null**: a copy with neither files under its title's class
+    numbers, which the record already carries, so it is left out. A prefix
+    with no own number leads the title's class number, as the copy's spine
+    label prints it; the client joins the two.
+    """
+
+    prefix: str | None = None
+    number: str | None = None
+
+
 class LibraryBookOut(PublicBookOut):
     """The published record in library mode: `PublicBookOut` and where its title stands.
 
@@ -343,15 +357,19 @@ class LibraryBookOut(PublicBookOut):
     #: each place once, sorted: the places `VisitBookOut.locations` names, read
     #: by the same rule, so the internet and the building agree.
     locations: list[str] = []
+    #: The call numbers of those copies that carry a prefix or an own number,
+    #: each once, sorted (owner, Q356): what a reader needs to find the shelf
+    #: the place names. Library mode only, as `locations` is.
+    call_numbers: list[CopyCallNumberOut] = []
 
 
 class VisitBookOut(PublicBookOut):
     """One catalogue record as a reader standing in the library sees it.
 
-    **The public record and three facts about the copies on the shelves**, and
+    **The public record and four facts about the copies on the shelves**, and
     nothing else (owner, Q19 of ticket 825). It extends `PublicBookOut` rather
     than `BookOut`, so the floor is what the internet is already shown and a
-    field added to `BookOut` reaches neither. What the three add, and why each
+    field added to `BookOut` reaches neither. What the four add, and why each
     is safe, is `tests/schemas/test_public.py::VISIT_ADDS`.
 
     **For the title, as `PublicAvailabilityOut` is**: every public copy of this
@@ -372,3 +390,6 @@ class VisitBookOut(PublicBookOut):
     #: a household; `routers/visit.py` answers 404 outside library mode, so a
     #: room name never reaches this field.
     locations: list[str] = []
+    #: The call numbers of those copies, each once, sorted: what
+    #: `LibraryBookOut.call_numbers` carries, read by the same rule.
+    call_numbers: list[CopyCallNumberOut] = []

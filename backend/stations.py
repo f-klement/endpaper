@@ -26,8 +26,9 @@ from sqlalchemy.orm import Session
 
 import logs
 import settings_store
+import tallies
 from accounts import now
-from auth import LECTERN_PASS_DAYS, SEEN_EVERY, STATION_TOKEN_DAYS
+from auth import LECTERN_PASS_DAYS, STATION_TOKEN_DAYS
 from enums import PaperSize, StationKind
 from models import DEVICE_ASK_ADDRESS_MAX, DeviceAsk, Printer, Station, User
 from schemas.station import StationReport, StationState, UsbPrinter
@@ -134,6 +135,8 @@ def redeem(db: Session, secret: str, kind: StationKind) -> Station | None:
             .execution_options(synchronize_session=False)
         ),
     )
+    if spent.rowcount == 1:
+        tallies.count(db, tallies.Measure.DEVICE_JOINED, joined, tallies.Dims(detail=kind.value))
     db.commit()
     if spent.rowcount != 1:
         return None
@@ -163,9 +166,13 @@ def revoke(db: Session, station: Station, admin: User | None) -> None:
 
     Marked rather than deleted, so the row a live token names still exists and
     says it was revoked; `auth._is_live` reads the mark on every request.
-    `admin` is None when the station leaves of its own accord.
+    `admin` is None when the station leaves of its own accord. Counted as a
+    device revoked only where it had joined and was not revoked already.
     """
-    station.revoked_at = now()
+    revoked = now()
+    if station.enrolled_at is not None and station.revoked_at is None:
+        tallies.count(db, tallies.Measure.DEVICE_REVOKED, revoked, tallies.Dims(detail=str(station.kind)))
+    station.revoked_at = revoked
     station.secret_hash = None
     station.secret_expires_at = None
     db.commit()
@@ -360,11 +367,6 @@ def answer(db: Session, secret: str) -> Answer | None:
 
 # ── The register: last seen, renaming, what a device reports, its printers ──
 
-#: How recently a device must have been seen to count as online. Twice
-#: `auth.SEEN_EVERY`, so a device that is working never reads as offline in
-#: the minute between two stamps.
-ONLINE_WITHIN: Final = 2 * SEEN_EVERY
-
 #: The most printers one station may carry. Route (b) reaches one printer per
 #: browser profile, so a station rarely has more than two; this bounds the
 #: rows an admin's typing can make, not a real library.
@@ -372,9 +374,9 @@ PRINTERS_PER_STATION: Final = 8
 
 
 def online(station: Station, at: datetime) -> bool:
-    """Whether `station` was seen within `ONLINE_WITHIN` of `at`, a reading of the server's clock."""
+    """Whether `station` was seen within `tallies.ONLINE_WITHIN` of `at`, a reading of the server's clock."""
     seen = station.last_seen_at
-    return seen is not None and at - seen <= ONLINE_WITHIN
+    return seen is not None and at - seen <= tallies.ONLINE_WITHIN
 
 
 def rename(db: Session, station: Station, label: str, admin: User) -> None:

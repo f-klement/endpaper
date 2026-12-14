@@ -311,6 +311,12 @@ function PatronMailBlock({
         onSave={onSave}
         health={health[OverdueSender.due_soon]}
       />
+      <ExpiryMailToggle
+        settings={settings}
+        isSaving={isSaving}
+        onSave={onSave}
+        health={health[OverdueSender.expiry]}
+      />
     </div>
   );
 }
@@ -398,6 +404,32 @@ function DueSoonMailToggle({
         isSaving={isSaving}
         onSave={(days) => onSave({ due_soon_days: days })}
       />
+    </>
+  );
+}
+
+/**
+ * The expiry mail (ticket 877): its own switch, off by default. It goes 30
+ * days before a registration ends, and passes over a patron with no address.
+ */
+function ExpiryMailToggle({
+  settings,
+  isSaving,
+  onSave,
+  health,
+}: MailBlockProps) {
+  const { t } = useTranslation();
+
+  return (
+    <>
+      <ToggleField
+        label={t("settings.expiryMailEnable")}
+        hint={t("settings.expiryMailHint")}
+        checked={settings.expiry_patron_mail_enabled ?? false}
+        disabled={isSaving}
+        onChange={(checked) => onSave({ expiry_patron_mail_enabled: checked })}
+      />
+      <SenderHealthLine health={health} />
     </>
   );
 }

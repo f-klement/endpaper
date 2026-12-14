@@ -18,6 +18,7 @@ export {
   catalogueParams,
   type CatalogueFilterValues,
 } from "./CatalogueFilters";
+export { default as ChargedFee } from "./ChargedFee";
 export { default as CoverImage } from "./CoverImage";
 export { default as DeskCopyList } from "./DeskCopyList";
 export { default as FolderSweepNotice } from "./FolderSweepNotice";
@@ -40,6 +41,11 @@ export { default as LoanRowSkeleton } from "./LoanRowSkeleton";
 export { default as LocationField } from "./LocationField";
 export { Page, PageHeader, PageCount } from "./Page";
 export { default as PatronForm } from "./PatronForm";
+export { default as PaidByOthers } from "./PaidByOthers";
+export {
+  default as RecordScanFeedback,
+  type PatronDesk,
+} from "./RecordScanFeedback";
 export { default as RefusedRequests } from "./RefusedRequests";
 export {
   default as ScanModes,

@@ -9,7 +9,8 @@ import type { PrintJobState } from "./printJobState.ts";
 import type { PrintRole } from "./printRole.ts";
 
 /**
- * A job a member may print by hand: its role, when it was queued, and how many items are left.
+ * A job a member may print by hand: its role, when it was queued, how many items are left, and
+ * whether it is stranded with no printer online.
  *
  * Names nobody: what the job prints is the PDF's, rendered at delivery.
  */
@@ -19,4 +20,5 @@ export interface PrintJobOut {
   queued_at: string;
   role: PrintRole;
   state: PrintJobState;
+  stranded: boolean;
 }

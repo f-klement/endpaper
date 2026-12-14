@@ -225,6 +225,128 @@ class TestRenaming:
         )
 
 
+def set_prefix(client, headers, collection_id, prefix):
+    return client.put(
+        f"/api/collections/{collection_id}/prefix", json={"call_number_prefix": prefix}, headers=headers
+    )
+
+
+class TestACallNumberPrefix:
+    def test_any_member_sets_one_and_the_listing_says_so(self, client, admin, member):
+        shelf = make_collection(client, admin["headers"], "Reference").json()
+
+        res = set_prefix(client, member["headers"], shelf["id"], "  REF ")
+
+        assert (res.status_code, res.json()["call_number_prefix"]) == (200, "REF")
+        assert collections(client, admin["headers"]).json()[0]["call_number_prefix"] == "REF"
+
+    def test_a_blank_prefix_clears_it(self, client, admin):
+        shelf = make_collection(client, admin["headers"], "Reference").json()
+        set_prefix(client, admin["headers"], shelf["id"], "REF")
+
+        assert set_prefix(client, admin["headers"], shelf["id"], "  ").json()["call_number_prefix"] is None
+
+    def test_a_restricted_collection_s_prefix_is_404_to_a_member(self, client, admin, member):
+        shelf = make_collection(client, admin["headers"], "Archive").json()
+        set_access(client, admin["headers"], shelf["id"], "restricted")
+
+        assert set_prefix(client, member["headers"], shelf["id"], "ARC").status_code == 404
+
+    def test_a_copy_filed_there_carries_the_prefix(self, client, admin, make_book):
+        shelf = make_collection(client, admin["headers"], "Reference").json()
+        set_prefix(client, admin["headers"], shelf["id"], "REF")
+        filed = make_book(admin["headers"], collection_id=shelf["id"])
+        unfiled = make_book(admin["headers"], title="Elsewhere")
+
+        books = client.get("/api/books", headers=admin["headers"]).json()["items"]
+
+        assert {book["id"]: book["call_number_prefix"] for book in books} == {
+            filed["id"]: "REF",
+            unfiled["id"]: None,
+        }
+
+
+class TestAPrefixPutsTheShelfsSpinesDue:
+    """Every spine filed on the shelf prints the prefix as its top line, so a
+    change lists each again under "no spine label yet" (`models._a_prefix_changed`)."""
+
+    @staticmethod
+    def _stamped(db, *book_ids: int) -> list[Book]:
+        copies = [db.get(Book, book_id) for book_id in book_ids]
+        for copy in copies:
+            copy.spine_label_printed_at = copy.item_label_printed_at = NOW
+        db.commit()
+        return copies
+
+    @staticmethod
+    def _stamps(db, copies: list[Book]) -> list[tuple[datetime | None, datetime | None]]:
+        db.expire_all()
+        return [(copy.spine_label_printed_at, copy.item_label_printed_at) for copy in copies]
+
+    def test_a_changed_prefix_clears_the_spine_stamps_filed_there_and_no_others(
+        self, client, admin, make_book, db
+    ):
+        shelf = make_collection(client, admin["headers"], "Reference").json()
+        other = make_collection(client, admin["headers"], "Fiction").json()
+        copies = self._stamped(
+            db,
+            make_book(admin["headers"], collection_id=shelf["id"])["id"],
+            make_book(admin["headers"], title="Elsewhere", collection_id=other["id"])["id"],
+        )
+
+        set_prefix(client, admin["headers"], shelf["id"], "REF")
+
+        assert self._stamps(db, copies) == [(None, NOW), (NOW, NOW)]
+
+    def test_saving_the_same_prefix_leaves_the_spine_stamps(self, client, admin, make_book, db):
+        shelf = make_collection(client, admin["headers"], "Reference").json()
+        set_prefix(client, admin["headers"], shelf["id"], "REF")
+        copies = self._stamped(db, make_book(admin["headers"], collection_id=shelf["id"])["id"])
+
+        set_prefix(client, admin["headers"], shelf["id"], "REF")
+
+        assert self._stamps(db, copies) == [(NOW, NOW)]
+
+    def test_refiling_under_another_prefix_clears_the_spine_stamp(self, client, admin, make_book, db):
+        shelf = make_collection(client, admin["headers"], "Reference").json()
+        set_prefix(client, admin["headers"], shelf["id"], "REF")
+        copies = self._stamped(db, make_book(admin["headers"])["id"])
+
+        file_book(client, admin["headers"], copies[0].id, shelf["id"])
+
+        assert self._stamps(db, copies) == [(None, NOW)]
+
+    def test_moving_off_a_prefixed_shelf_onto_one_without_clears_the_spine_stamp(
+        self, client, admin, make_book, db
+    ):
+        """The label still prints the old shelf's prefix as its top line."""
+        shelf = make_collection(client, admin["headers"], "Reference").json()
+        plain = make_collection(client, admin["headers"], "Fiction").json()
+        set_prefix(client, admin["headers"], shelf["id"], "REF")
+        copies = self._stamped(db, make_book(admin["headers"], collection_id=shelf["id"])["id"])
+
+        file_book(client, admin["headers"], copies[0].id, plain["id"])
+
+        assert self._stamps(db, copies) == [(None, NOW)]
+
+    def test_filing_on_a_shelf_without_a_prefix_leaves_the_spine_stamp(self, client, admin, make_book, db):
+        shelf = make_collection(client, admin["headers"], "Fiction").json()
+        copies = self._stamped(db, make_book(admin["headers"])["id"])
+
+        file_book(client, admin["headers"], copies[0].id, shelf["id"])
+
+        assert self._stamps(db, copies) == [(NOW, NOW)]
+
+    def test_deleting_a_prefixed_shelf_clears_the_spine_stamps_it_held(self, client, admin, make_book, db):
+        shelf = make_collection(client, admin["headers"], "Reference").json()
+        set_prefix(client, admin["headers"], shelf["id"], "REF")
+        copies = self._stamped(db, make_book(admin["headers"], collection_id=shelf["id"])["id"])
+
+        client.delete(f"/api/collections/{shelf['id']}", headers=admin["headers"])
+
+        assert self._stamps(db, copies) == [(None, NOW)]
+
+
 class TestDeleting:
     def test_only_an_admin_may_delete_one(self, client, admin, member):
         """Same asymmetry as tags: creating is undone by deleting, and deleting
@@ -744,3 +866,134 @@ class TestNothingOutOnLoanIsHiddenByTheMark:
 
         assert res.status_code == 200, res.text
         assert res.json()["collection_id"] is None
+
+
+def set_moves(client, headers, collection_id, days, destination_id):
+    return client.put(
+        f"/api/collections/{collection_id}/moves",
+        json={"moves_after_days": days, "moves_to_collection_id": destination_id},
+        headers=headers,
+    )
+
+
+class TestAMoveRule:
+    """A New shelf names where its copies move by themselves (ticket 869, Q350)."""
+
+    def test_an_admin_sets_one_and_reads_it_back(self, client, admin):
+        new = make_collection(client, admin["headers"], "New").json()
+        fiction = make_collection(client, admin["headers"], "Fiction").json()
+
+        set_moves(client, admin["headers"], new["id"], 30, fiction["id"])
+
+        listed = {row["id"]: row for row in collections(client, admin["headers"]).json()}
+        assert (listed[new["id"]]["moves_after_days"], listed[new["id"]]["moves_to_collection_id"]) == (
+            30,
+            fiction["id"],
+        )
+
+    def test_a_member_may_not_set_one(self, client, member):
+        new = make_collection(client, member["headers"], "New").json()
+        fiction = make_collection(client, member["headers"], "Fiction").json()
+
+        assert set_moves(client, member["headers"], new["id"], 30, fiction["id"]).status_code == 403
+
+    def test_a_member_is_not_told_where_the_copies_move(self, client, admin, member):
+        """The destination's id names a shelf the member may not be told about."""
+        new = make_collection(client, admin["headers"], "New").json()
+        fiction = make_collection(client, admin["headers"], "Fiction").json()
+        set_moves(client, admin["headers"], new["id"], 30, fiction["id"])
+
+        listed = {row["id"]: row for row in collections(client, member["headers"]).json()}
+        row = listed[new["id"]]
+        assert (row["moves_after_days"], row["moves_to_collection_id"]) == (None, None)
+
+    def test_days_without_a_destination_are_refused(self, client, admin):
+        new = make_collection(client, admin["headers"], "New").json()
+
+        assert set_moves(client, admin["headers"], new["id"], 30, None).status_code == 422
+
+    def test_both_null_stops_the_move(self, client, admin):
+        new = make_collection(client, admin["headers"], "New").json()
+        fiction = make_collection(client, admin["headers"], "Fiction").json()
+        set_moves(client, admin["headers"], new["id"], 30, fiction["id"])
+
+        res = set_moves(client, admin["headers"], new["id"], None, None)
+
+        assert (res.json()["moves_after_days"], res.json()["moves_to_collection_id"]) == (None, None)
+
+    def test_a_collection_may_not_move_its_copies_to_itself(self, client, admin):
+        new = make_collection(client, admin["headers"], "New").json()
+
+        res = set_moves(client, admin["headers"], new["id"], 30, new["id"])
+
+        assert (res.status_code, res.json()["detail"]["code"]) == (409, "moves_to_itself")
+
+    def test_a_restricted_destination_is_refused(self, client, admin):
+        new = make_collection(client, admin["headers"], "New").json()
+        archive = restrict(client, admin)
+
+        res = set_moves(client, admin["headers"], new["id"], 30, archive["id"])
+
+        assert (res.status_code, res.json()["detail"]["code"]) == (409, "moves_to_restricted")
+
+    def test_a_destination_whose_rule_leads_back_is_refused(self, client, admin):
+        new = make_collection(client, admin["headers"], "New").json()
+        recent = make_collection(client, admin["headers"], "Recent").json()
+        set_moves(client, admin["headers"], recent["id"], 90, new["id"])
+
+        res = set_moves(client, admin["headers"], new["id"], 30, recent["id"])
+
+        assert (res.status_code, res.json()["detail"]["code"]) == (409, "moves_in_a_loop")
+
+    def test_a_destination_may_not_be_marked_restricted(self, client, admin):
+        new = make_collection(client, admin["headers"], "New").json()
+        fiction = make_collection(client, admin["headers"], "Fiction").json()
+        set_moves(client, admin["headers"], new["id"], 30, fiction["id"])
+
+        res = set_access(client, admin["headers"], fiction["id"], "restricted")
+
+        assert (res.status_code, res.json()["detail"]["code"]) == (409, "moved_to")
+
+    def test_deleting_the_destination_clears_the_rule(self, client, admin, db):
+        new = make_collection(client, admin["headers"], "New").json()
+        fiction = make_collection(client, admin["headers"], "Fiction").json()
+        set_moves(client, admin["headers"], new["id"], 30, fiction["id"])
+
+        assert client.delete(f"/api/collections/{fiction['id']}", headers=admin["headers"]).status_code == 204
+
+        db.expire_all()
+        row = db.get(Collection, new["id"])
+        assert (row.moves_after_days, row.moves_to_collection_id) == (None, None)
+
+    def test_a_destination_that_does_not_exist_is_not_found(self, client, admin):
+        new = make_collection(client, admin["headers"], "New").json()
+
+        assert set_moves(client, admin["headers"], new["id"], 30, 999_999).status_code == 404
+
+    def test_a_restricted_source_is_refused(self, client, admin):
+        """The ticker would show every member copies an admin kept from them, the
+        reasoning of the owner's Q350 for the destination."""
+        archive = restrict(client, admin)
+        fiction = make_collection(client, admin["headers"], "Fiction").json()
+
+        res = set_moves(client, admin["headers"], archive["id"], 30, fiction["id"])
+
+        assert (res.status_code, res.json()["detail"]["code"]) == (409, "moves_from_restricted")
+
+    def test_a_shelf_that_moves_its_copies_on_may_not_be_marked_restricted(self, client, admin):
+        new = make_collection(client, admin["headers"], "New").json()
+        fiction = make_collection(client, admin["headers"], "Fiction").json()
+        set_moves(client, admin["headers"], new["id"], 30, fiction["id"])
+
+        res = set_access(client, admin["headers"], new["id"], "restricted")
+
+        assert (res.status_code, res.json()["detail"]["code"]) == (409, "moves_on")
+
+    def test_a_shelf_that_moves_its_copies_on_may_still_be_marked_reserved(self, client, admin):
+        new = make_collection(client, admin["headers"], "New").json()
+        fiction = make_collection(client, admin["headers"], "Fiction").json()
+        set_moves(client, admin["headers"], new["id"], 30, fiction["id"])
+
+        res = set_access(client, admin["headers"], new["id"], "reserved")
+
+        assert res.status_code == 200

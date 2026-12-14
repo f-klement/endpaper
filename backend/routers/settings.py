@@ -129,19 +129,25 @@ _STORED_BOOL: Final[dict[str, SettingKey]] = {
     "headings_from_vocabulary": SettingKey.HEADINGS_FROM_VOCABULARY,
     # Whether a library card prints the registration end date (`routers.patrons`).
     "card_shows_valid_until": SettingKey.CARD_SHOWS_VALID_UNTIL,
+    # The automatic print jobs (owner, Q128).
+    "print_labels_at_accession": SettingKey.PRINT_LABELS_AT_ACCESSION,
+    "print_card_at_issue": SettingKey.PRINT_CARD_AT_ISSUE,
+    "print_overdue_notices": SettingKey.PRINT_OVERDUE_NOTICES,
     # The overdue digest's inbox line (owner, Q247). Here rather than among the
     # senders: it changes what the digest says, not how a channel is reached,
     # so no sender's health record is dropped by it.
     "digest_inbox_line_enabled": SettingKey.DIGEST_INBOX_LINE_ENABLED,
 }
 
-#: Counts of days: how many days ahead the patron notices warn, and how long a
-#: hold may be paused. Bounded by `SettingsUpdate`; none says how a channel is
-#: reached, so `senders_for` answers none for any.
+#: Counts of days, and of hours: how many days ahead the patron notices warn, how long a
+#: hold may be paused, and how long a return reads as being reshelved. Bounded by
+#: `SettingsUpdate`; none says how a channel is reached, so `senders_for`
+#: answers none for any.
 _STORED_DAYS: Final[dict[str, SettingKey]] = {
     "pickup_lapsing_lead_days": SettingKey.PICKUP_LAPSING_LEAD_DAYS,
     "due_soon_days": SettingKey.DUE_SOON_DAYS,
     "hold_pause_max_days": SettingKey.HOLD_PAUSE_MAX_DAYS,
+    "reshelving_hours": SettingKey.RESHELVING_HOURS,
 }
 
 #: Addresses stored as `SettingsUpdate` checked them, an address or "" to
@@ -165,9 +171,10 @@ _SENDER_BOOL: Final[dict[str, SettingKey]] = {
     "overdue_patron_mail_enabled": SettingKey.OVERDUE_PATRON_MAIL_ENABLED,
     # The patron notices of ticket 845, senders with a health record (Q253):
     # the ready and the lapsing notice share the first, the due soon notice
-    # has the second.
+    # has the second, and the expiry notice of ticket 877 the third.
     "pickup_patron_mail_enabled": SettingKey.PICKUP_PATRON_MAIL_ENABLED,
     "due_soon_patron_mail_enabled": SettingKey.DUE_SOON_PATRON_MAIL_ENABLED,
+    "expiry_patron_mail_enabled": SettingKey.EXPIRY_PATRON_MAIL_ENABLED,
 }
 
 #: The two notices the first switch of library mode on turns on (#24): the
@@ -362,7 +369,9 @@ def _read_settings(db: DbSession) -> SettingsOut:
         pickup_lapsing_lead_days=notifications.lapsing_lead_days(db),
         due_soon_patron_mail_enabled=settings_store.get_bool(db, SettingKey.DUE_SOON_PATRON_MAIL_ENABLED),
         due_soon_days=notifications.due_soon_days(db),
+        expiry_patron_mail_enabled=settings_store.get_bool(db, SettingKey.EXPIRY_PATRON_MAIL_ENABLED),
         hold_pause_max_days=lending.hold_pause_max_days(db),
+        reshelving_hours=lending.reshelving_hours(db),
         digest_inbox_line_enabled=settings_store.get_bool(db, SettingKey.DIGEST_INBOX_LINE_ENABLED),
         unreadable_secrets=settings_store.unreadable_secrets(db, encryption_key),
         # The two switches as stored, so the form shows what an admin typed,
@@ -385,6 +394,9 @@ def _read_settings(db: DbSession) -> SettingsOut:
         link_resolver_url=settings_store.get_raw(db, SettingKey.LINK_RESOLVER_URL),
         public_availability_enabled=settings_store.get_bool(db, SettingKey.PUBLIC_AVAILABILITY_ENABLED),
         card_shows_valid_until=settings_store.get_bool(db, SettingKey.CARD_SHOWS_VALID_UNTIL),
+        print_labels_at_accession=settings_store.get_bool(db, SettingKey.PRINT_LABELS_AT_ACCESSION),
+        print_card_at_issue=settings_store.get_bool(db, SettingKey.PRINT_CARD_AT_ISSUE),
+        print_overdue_notices=settings_store.get_bool(db, SettingKey.PRINT_OVERDUE_NOTICES),
         accounts_open_to_outsiders=settings_store.accounts_are_open_to_outsiders(db),
         vocabulary_offer_dismissed=settings_store.get_bool(db, SettingKey.VOCABULARY_OFFER_DISMISSED),
         headings_from_vocabulary=settings_store.get_bool(db, SettingKey.HEADINGS_FROM_VOCABULARY),

@@ -71,6 +71,25 @@ class RefusedRequestOut(BaseModel):
     refused_at: UtcDateTime
 
 
+class PaidByAnotherOut(BaseModel):
+    """A payment another person brought to the desk for this patron (Q161).
+
+    **The amount and the day, and the payer only where they agreed to be
+    named**: never the member who took it, nor which fees it settled, so the
+    line tells the patron the hatch was used and no more.
+
+    `currency_exponent` is the currency's decimals by ISO 4217: the browser's
+    own table differs for some codes, and would tell the patron a multiple
+    of the amount.
+    """
+
+    currency: str
+    currency_exponent: int
+    amount_minor: int
+    paid_at: UtcDateTime
+    payer_name: str | None
+
+
 class PatronCardOut(BaseModel):
     """A patron's loans: those out, and those back that the library still keeps.
 
@@ -85,6 +104,9 @@ class PatronCardOut(BaseModel):
 
     `refused_requests` is every request made with this card at a Lectern that
     filed nothing, newest first, as the loan retention keeps them (Q291).
+
+    `paid_by_others` is every payment another person brought to the desk for
+    this patron, newest first, a voided one left out (Q161).
     """
 
     open: list[PatronCardLoanOut]
@@ -95,6 +117,7 @@ class PatronCardOut(BaseModel):
     loan_limit: int | None
     request_limit: int | None
     refused_requests: list[RefusedRequestOut]
+    paid_by_others: list[PaidByAnotherOut]
 
 
 class PatronHoldOut(BaseModel):
@@ -133,6 +156,25 @@ class PatronHoldsOut(BaseModel):
     """The titles the patron waits for, first placed first. A filled hold is its pickup, not listed."""
 
     waiting: list[PatronHoldOut]
+
+
+class PatronListedOut(BaseModel):
+    """One title on the patron's own private list (ticket 886): what it is and when they kept it.
+
+    **The title and author alone**, never which copy named it or where one
+    stands. Named whatever became of its copies since, as a hold is.
+    """
+
+    id: int
+    title: str
+    author: str | None
+    added_at: UtcDateTime
+
+
+class PatronListOut(BaseModel):
+    """The titles on the patron's own private list, the latest kept first."""
+
+    titles: list[PatronListedOut]
 
 
 class PatronForgetting(BaseModel):

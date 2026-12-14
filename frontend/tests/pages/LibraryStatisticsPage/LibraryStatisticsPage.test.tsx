@@ -1493,3 +1493,176 @@ describe("LibraryStatisticsPage digital lending figures", () => {
     expect(screen.getByText("Lendable files")).toBeInTheDocument();
   });
 });
+
+describe("LibraryStatisticsPage device and print figures", () => {
+  it("names the print jobs by role, written as counts beside the mean wait in minutes", async () => {
+    api.on(OVERVIEW, {
+      body: overview([
+        withParts(StatisticsMetric.print_volume, 4, [
+          part("pickup_slip", 3),
+          part("spine_label", 1),
+          part("by_hand", 2),
+          part("lapsed", 1),
+          part("wait_minutes", 12),
+        ]),
+      ]),
+    });
+    renderWithProviders(<LibraryStatisticsPage />);
+    expect(await screen.findByText("Print jobs sent")).toBeInTheDocument();
+    expect(screen.getByText("Pickup slips").closest("li")).toHaveTextContent(
+      "3",
+    );
+    const byHand = screen.getByText("Sent by hand").closest("li");
+    expect(byHand).toHaveTextContent("2");
+    expect(byHand?.querySelector("svg")).toBeNull();
+    expect(
+      screen.getByText("Mean wait in the queue").closest("li"),
+    ).toHaveTextContent("12 minutes");
+  });
+
+  it("writes each device's time online as a percent, by its label even where a shared part is spelled so", async () => {
+    api.on(OVERVIEW, {
+      body: overview([
+        withParts(StatisticsMetric.device_uptime, 70, [
+          part("Front hall", 90),
+          part("revoked", 50),
+        ]),
+      ]),
+    });
+    renderWithProviders(<LibraryStatisticsPage />);
+    expect(await screen.findByText("Devices online")).toBeInTheDocument();
+    expect(screen.getByText("Front hall").closest("li")).toHaveTextContent(
+      "90%",
+    );
+    expect(screen.getByText("revoked")).toBeInTheDocument();
+    expect(screen.queryByText("Revoked")).toBeNull();
+  });
+
+  it("draws a device's time online as a bar against the whole day, not against the widest device", async () => {
+    api.on(OVERVIEW, {
+      body: overview([
+        withParts(StatisticsMetric.device_uptime, 40, [
+          part("Front hall", 50),
+          part("Back room", 30),
+        ]),
+      ]),
+    });
+    renderWithProviders(<LibraryStatisticsPage />);
+    const front = (await screen.findByText("Front hall")).closest("li");
+    const filled = front?.querySelectorAll("rect")[1];
+    expect(filled?.getAttribute("width")).toBe("50");
+  });
+
+  it("says why printer downtime reads no value until the opening hours are set", async () => {
+    api.on(OVERVIEW, {
+      body: overview([
+        tile(StatisticsMetric.printer_offline, 0, {
+          reading: { value: 0, complete: false, hidden: true, parts: [] },
+        }),
+      ]),
+    });
+    renderWithProviders(<LibraryStatisticsPage />);
+    expect(
+      await screen.findByText(
+        "May be short: printer downtime counts only while the library's opening hours and time zone are set.",
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it("blames the loans' retention, not the opening hours, for a short printer downtime that has a value", async () => {
+    api.on(OVERVIEW, {
+      body: overview([
+        tile(StatisticsMetric.printer_offline, 30, {
+          reading: { value: 30, complete: false, hidden: false, parts: [] },
+        }),
+      ]),
+    });
+    renderWithProviders(<LibraryStatisticsPage />);
+    expect(
+      await screen.findByText(
+        "May be short: loans older than the retention period are no longer kept.",
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it("writes each printer's time offline in minutes, by its station and name", async () => {
+    api.on(OVERVIEW, {
+      body: overview([
+        withParts(StatisticsMetric.printer_offline, 45, [
+          part("Front hall / Labels", 45),
+        ]),
+      ]),
+    });
+    renderWithProviders(<LibraryStatisticsPage />);
+    expect(
+      await screen.findByText("Printers offline while open"),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText("Front hall / Labels").closest("li"),
+    ).toHaveTextContent("45 minutes");
+  });
+
+  it("names the Lectern figures' parts in German", async () => {
+    api.on(OVERVIEW, {
+      body: overview([
+        withParts(StatisticsMetric.lectern_use, 5, [
+          part("searches", 9),
+          part("requests", 2),
+        ]),
+        withParts(StatisticsMetric.visitor_devices, 3, [
+          part("revoked", 1),
+          part("passes_ended", 2),
+        ]),
+      ]),
+    });
+    renderWithProviders(<LibraryStatisticsPage />, { locale: "de" });
+    expect(
+      await screen.findByText("Anmeldungen an einem Lesepult"),
+    ).toBeInTheDocument();
+    expect(screen.getByText("Suchen").closest("li")).toHaveTextContent("9");
+    expect(screen.getByText("Verbundene Lesepulte")).toBeInTheDocument();
+    expect(
+      screen.getByText("Abgelaufene Zugänge").closest("li"),
+    ).toHaveTextContent("2");
+  });
+
+  describe("the devices tab", () => {
+    beforeEach(() => {
+      api.on(OVERVIEW, {
+        body: overview(
+          [tile(StatisticsMetric.copies_held, 1)],
+          [StatisticsTab.devices],
+        ),
+      });
+      api.on("/api/statistics/tabs/devices", {
+        body: overview([tile(StatisticsMetric.visitor_devices, 2)]),
+      });
+      api.on("/api/statistics/device-uptime", {
+        body: {
+          period: { start: "2026-11-01", last: "2026-11-30" },
+          complete: true,
+          first: "2026-11-01",
+          devices: [{ station_id: 1, label: "Front hall", shares: [100, 50] }],
+        },
+      });
+    });
+
+    it("draws an admin the devices online by day", async () => {
+      const user = userEvent.setup();
+      renderWithProviders(<LibraryStatisticsPage isAdmin />);
+      await user.click(await screen.findByRole("tab", { name: "Devices" }));
+      expect(
+        await screen.findByText("Lecterns online by day", { selector: "h2" }),
+      ).toBeInTheDocument();
+    });
+
+    it("draws a member no uptime strip and asks for none", async () => {
+      const user = userEvent.setup();
+      renderWithProviders(<LibraryStatisticsPage />);
+      await user.click(await screen.findByRole("tab", { name: "Devices" }));
+      await screen.findByText("Lecterns joined");
+      expect(screen.queryByText("Lecterns online by day")).toBeNull();
+      expect(api.lastCall("/api/statistics/device-uptime")).toBeUndefined();
+    });
+  });
+});

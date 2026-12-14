@@ -36,7 +36,10 @@ import type {
   PatronCategoryIn,
   PatronCategoryOut,
   PatronFeesOut,
+  PayForAnotherOut,
+  PaymentForAnotherIn,
   PaymentIn,
+  ReceiptForAnotherOut,
   ReceiptOut,
   RefundIn,
   RefundOut,
@@ -2224,6 +2227,332 @@ export function useGetPatronFees<
   return withQueryKey(query, queryOptions.queryKey);
 }
 
+export const getPayForAnotherViewUrl = (patronId: number) => {
+  return `/api/patrons/${patronId}/pay-for-another`;
+};
+
+/**
+ * What a member tells the person paying for this patron (Q160): the open
+ * total, its currency and how many late items it holds, and nothing else.
+ *
+ * **A view of its own, not the ledger turned to face the payer**, so no
+ * title, date, card or fee line is in the answer to glimpse.
+ * @summary Pay For Another View
+ */
+export const payForAnotherView = async (
+  patronId: number,
+  options?: Parameters<typeof customFetch>[1],
+): Promise<PayForAnotherOut> => {
+  return customFetch<PayForAnotherOut>(getPayForAnotherViewUrl(patronId), {
+    ...options,
+    method: "GET",
+  });
+};
+
+export const getPayForAnotherViewQueryKey = (patronId: number) => {
+  return [`/api/patrons/${patronId}/pay-for-another`] as const;
+};
+
+export const getPayForAnotherViewQueryOptions = <
+  TData = Awaited<ReturnType<typeof payForAnotherView>>,
+  TError = Refusal | HTTPValidationError,
+>(
+  patronId: number,
+  options?: {
+    query?: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof payForAnotherView>>,
+        TError,
+        TData
+      >
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+) => {
+  const { query: queryOptions, request: requestOptions } = options ?? {};
+
+  const queryKey =
+    queryOptions?.queryKey ?? getPayForAnotherViewQueryKey(patronId);
+
+  const queryFn: QueryFunction<
+    Awaited<ReturnType<typeof payForAnotherView>>
+  > = ({ signal }) =>
+    payForAnotherView(patronId, { signal, ...requestOptions });
+
+  return {
+    queryKey,
+    queryFn,
+    enabled: patronId !== null && patronId !== undefined,
+    ...queryOptions,
+  } as UseQueryOptions<
+    Awaited<ReturnType<typeof payForAnotherView>>,
+    TError,
+    TData
+  > & { queryKey: DataTag<QueryKey, TData, TError> };
+};
+
+export type PayForAnotherViewQueryResult = NonNullable<
+  Awaited<ReturnType<typeof payForAnotherView>>
+>;
+export type PayForAnotherViewQueryError = Refusal | HTTPValidationError;
+
+/**
+ * What a member tells the person paying for this patron (Q160): the open
+ * total, its currency and how many late items it holds, and nothing else.
+ *
+ * **A view of its own, not the ledger turned to face the payer**, so no
+ * title, date, card or fee line is in the answer to glimpse.
+ * @summary Pay For Another View
+ */
+export function usePayForAnotherView<
+  TData = Awaited<ReturnType<typeof payForAnotherView>>,
+  TError = Refusal | HTTPValidationError,
+>(
+  patronId: number,
+  options: {
+    query: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof payForAnotherView>>,
+        TError,
+        TData
+      >
+    > &
+      Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof payForAnotherView>>,
+          TError,
+          Awaited<ReturnType<typeof payForAnotherView>>
+        >,
+        "initialData"
+      >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): DefinedUseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * What a member tells the person paying for this patron (Q160): the open
+ * total, its currency and how many late items it holds, and nothing else.
+ *
+ * **A view of its own, not the ledger turned to face the payer**, so no
+ * title, date, card or fee line is in the answer to glimpse.
+ * @summary Pay For Another View
+ */
+export function usePayForAnotherView<
+  TData = Awaited<ReturnType<typeof payForAnotherView>>,
+  TError = Refusal | HTTPValidationError,
+>(
+  patronId: number,
+  options?: {
+    query?: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof payForAnotherView>>,
+        TError,
+        TData
+      >
+    > &
+      Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof payForAnotherView>>,
+          TError,
+          Awaited<ReturnType<typeof payForAnotherView>>
+        >,
+        "initialData"
+      >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * What a member tells the person paying for this patron (Q160): the open
+ * total, its currency and how many late items it holds, and nothing else.
+ *
+ * **A view of its own, not the ledger turned to face the payer**, so no
+ * title, date, card or fee line is in the answer to glimpse.
+ * @summary Pay For Another View
+ */
+export function usePayForAnotherView<
+  TData = Awaited<ReturnType<typeof payForAnotherView>>,
+  TError = Refusal | HTTPValidationError,
+>(
+  patronId: number,
+  options?: {
+    query?: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof payForAnotherView>>,
+        TError,
+        TData
+      >
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * What a member tells the person paying for this patron (Q160): the open
+ * total, its currency and how many late items it holds, and nothing else.
+ *
+ * **A view of its own, not the ledger turned to face the payer**, so no
+ * title, date, card or fee line is in the answer to glimpse.
+ * @summary Pay For Another View
+ */
+export function usePayForAnotherView<
+  TData = Awaited<ReturnType<typeof payForAnotherView>>,
+  TError = Refusal | HTTPValidationError,
+>(
+  patronId: number,
+  options?: {
+    query?: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof payForAnotherView>>,
+        TError,
+        TData
+      >
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+} {
+  const queryOptions = getPayForAnotherViewQueryOptions(patronId, options);
+
+  const query = useQuery(queryOptions, queryClient) as UseQueryResult<
+    TData,
+    TError
+  > & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+export const getTakePaymentForAnotherUrl = (patronId: number) => {
+  return `/api/patrons/${patronId}/pay-for-another`;
+};
+
+/**
+ * Take money another person brought for this patron, oldest fees first,
+ * and answer the payer's receipt (Q160, Q161).
+ *
+ * The receipt row is marked `for_another`, with the member who took it;
+ * partial amounts are taken, more than is owed is **400** `overpaid`, and
+ * the other refusals are `take_payment`'s. **201** mails the patron the
+ * amount and the day, and the payer only where `payer_name` was sent;
+ * **200** answers the first receipt where `request_key` was sent before,
+ * writing and mailing nothing.
+ * @summary Take Payment For Another
+ */
+export const takePaymentForAnother = async (
+  patronId: number,
+  paymentForAnotherIn: PaymentForAnotherIn,
+  options?: Parameters<typeof customFetch>[1],
+): Promise<ReceiptForAnotherOut> => {
+  return customFetch<ReceiptForAnotherOut>(
+    getTakePaymentForAnotherUrl(patronId),
+    {
+      ...options,
+      method: "POST",
+      headers: getHeaders(
+        { "Content-Type": "application/json" },
+        options?.headers,
+      ),
+      body: JSON.stringify(paymentForAnotherIn),
+    },
+  );
+};
+
+export const getTakePaymentForAnotherMutationKey = () =>
+  ["takePaymentForAnother"] as const;
+
+export const getTakePaymentForAnotherMutationOptions = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof takePaymentForAnother>>,
+    TError,
+    TakePaymentForAnotherMutationVariables,
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof takePaymentForAnother>>,
+  TError,
+  TakePaymentForAnotherMutationVariables,
+  TContext
+> => {
+  const mutationKey = getTakePaymentForAnotherMutationKey();
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof takePaymentForAnother>>,
+    TakePaymentForAnotherMutationVariables
+  > = (props) => {
+    const { patronId, data } = props ?? {};
+
+    return takePaymentForAnother(patronId, data, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type TakePaymentForAnotherMutationResult = NonNullable<
+  Awaited<ReturnType<typeof takePaymentForAnother>>
+>;
+export type TakePaymentForAnotherMutationBody = PaymentForAnotherIn;
+export type TakePaymentForAnotherMutationError = Refusal | HTTPValidationError;
+export type TakePaymentForAnotherMutationVariables = {
+  patronId: number;
+  data: PaymentForAnotherIn;
+};
+
+/**
+ * Take money another person brought for this patron, oldest fees first,
+ * and answer the payer's receipt (Q160, Q161).
+ *
+ * The receipt row is marked `for_another`, with the member who took it;
+ * partial amounts are taken, more than is owed is **400** `overpaid`, and
+ * the other refusals are `take_payment`'s. **201** mails the patron the
+ * amount and the day, and the payer only where `payer_name` was sent;
+ * **200** answers the first receipt where `request_key` was sent before,
+ * writing and mailing nothing.
+ * @summary Take Payment For Another
+ */
+export const useTakePaymentForAnother = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(
+  options?: {
+    mutation?: UseMutationOptions<
+      Awaited<ReturnType<typeof takePaymentForAnother>>,
+      TError,
+      TakePaymentForAnotherMutationVariables,
+      TContext
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseMutationResult<
+  Awaited<ReturnType<typeof takePaymentForAnother>>,
+  TError,
+  TakePaymentForAnotherMutationVariables,
+  TContext
+> => {
+  return useMutation(
+    getTakePaymentForAnotherMutationOptions(options),
+    queryClient,
+  );
+};
 export const getTakePaymentUrl = (patronId: number) => {
   return `/api/patrons/${patronId}/payments`;
 };

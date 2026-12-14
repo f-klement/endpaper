@@ -27,9 +27,9 @@ import logging
 import secrets
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any, Final, assert_never
+from typing import Any, Final, assert_never, cast
 
-from sqlalchemy import delete, insert, select
+from sqlalchemy import CursorResult, delete, insert, select, update
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 
@@ -113,12 +113,15 @@ DEFAULTS: Final[dict[SettingKey, str]] = {
     SettingKey.PICKUP_PATRON_MAIL_ENABLED: "false",
     # A day's warning before a ready copy lapses (owner, Q251).
     SettingKey.PICKUP_LAPSING_LEAD_DAYS: "1",
-    # The due soon notice, off for the patron notice's reason and left off by
-    # library mode; three days ahead once an admin turns it on (owner, Q252).
+    # The due soon and expiry notices, off for the patron notice's reason and left off by
+    # library mode; due soon three days ahead once an admin turns it on (owner, Q252).
     SettingKey.DUE_SOON_PATRON_MAIL_ENABLED: "false",
     SettingKey.DUE_SOON_DAYS: "3",
+    SettingKey.EXPIRY_PATRON_MAIL_ENABLED: "false",
     # Ninety days, the owner's default (Q270).
     SettingKey.HOLD_PAUSE_MAX_DAYS: "90",
+    # Off, so a return reads as on the shelf at once until an admin sets a time (ticket 859).
+    SettingKey.RESHELVING_HOURS: "0",
     # Off, so a digest says nothing new until an admin asks for the line (owner, Q247).
     SettingKey.DIGEST_INBOX_LINE_ENABLED: "false",
     SettingKey.LIBRARY_MODE_NOTICES_DEFAULTED: "false",
@@ -189,6 +192,10 @@ DEFAULTS: Final[dict[SettingKey, str]] = {
     # stocks print where their manufacturer says.
     SettingKey.LABEL_STOCKS: "{}",
     SettingKey.PRINTER_PROFILES: "{}",
+    # Every role at once, with the default waits (`schemas.printing.PrintTiming`).
+    SettingKey.PRINT_TIMING: "{}",
+    # No print outage seen yet.
+    SettingKey.PRINT_OUTAGE_TOLD: "{}",
     # No name and no hours, so the lines that show either stay hidden.
     SettingKey.LIBRARY_NAME: "",
     SettingKey.OPENING_HOURS: "{}",
@@ -199,6 +206,10 @@ DEFAULTS: Final[dict[SettingKey, str]] = {
     SettingKey.WELCOME_SCREEN: "{}",
     # Off: a card prints no date unless an admin asks for one (owner, Q57).
     SettingKey.CARD_SHOWS_VALID_UNTIL: "false",
+    # Off: nothing is queued unattended until an admin asks (owner, Q128).
+    SettingKey.PRINT_LABELS_AT_ACCESSION: "false",
+    SettingKey.PRINT_CARD_AT_ISSUE: "false",
+    SettingKey.PRINT_OVERDUE_NOTICES: "false",
     # Off, with no currency, no zone and no limit: nothing is charged until an
     # admin chooses all three of the first, and nobody is asked at the desk.
     SettingKey.FEES_ENABLED: "false",
@@ -367,6 +378,33 @@ def set_json(db: Session, key: SettingKey, value: dict[str, Any]) -> None:
     set_value(db, key, json.dumps(value, sort_keys=True))
 
 
+def swap_json(db: Session, key: SettingKey, expected: dict[str, Any], value: dict[str, Any]) -> bool:
+    """Write `value` only where the row still holds `expected`, and answer whether it did.
+
+    **The compare and the write are one conditional update**, so of two callers
+    swapping from the same record exactly one wins, on SQLite and Postgres
+    alike: a read then a write lets both pass the read. Compared against the row
+    as stored, so a row written by hand in another spelling still swaps. For a
+    bookkeeping record, never a secret, whose sealed row differs on every write.
+    """
+    stored = db.scalar(select(Setting.value).where(Setting.key == key.value))
+    if stored is None or _object_in(stored) != expected:
+        return False
+    swapped = cast(
+        CursorResult[Any],
+        db.execute(
+            update(Setting)
+            .where(Setting.key == key.value, Setting.value == stored)
+            .values(value=json.dumps(value, sort_keys=True))
+        ),
+    )
+    db.commit()
+    if swapped.rowcount != 1:
+        return False
+    _log_the_change(key)
+    return True
+
+
 def get_locale(db: Session, key: SettingKey) -> Locale:
     """A locale, falling back to the default rather than raising.
 
@@ -442,6 +480,7 @@ _BOOKKEEPING: Final = frozenset(
         SettingKey.TICKER_HEARTBEAT,
         SettingKey.SENDER_HEALTH,
         SettingKey.DESK_LINE_SENT,
+        SettingKey.PRINT_OUTAGE_TOLD,
         SettingKey.REPORT_MAIL_SENT,
         SettingKey.BACKUP_RECORD,
     }

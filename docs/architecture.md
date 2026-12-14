@@ -158,8 +158,8 @@ which. The layers group them:
 | Request support | `dependencies.py` (who is asking, which book, pagination) and `serialisation.py` (rows to payloads) |
 | Identity | accounts, sessions and the three sign in backends |
 | Protocols and notifications | what speaks a protocol other than this API: the SRU server, KOReader sync, the OPDS and Readwise readers, the OAI-PMH harvester, the overdue digest and mail |
-| Imports and files | applying a parsed export, reading one service's export, backup and restore, the covers directory, and label sheets drawn as a PDF |
-| Domain | the rules about Books, Members and their records: the Shelf, reading status, lending, merging two Books, tags, categories, classifications, custom fields, highlights, and the print queue (`printing.py`, which imports `lending.py` and `shelf.py` to read what a job prints) |
+| Imports and files | applying a parsed export, reading one service's export, backup and restore, the covers directory, and label sheets and pickup slips drawn as a PDF |
+| Domain | the rules about Books, Members and their records: the Shelf, reading status, lending, merging two Books, tags, categories, classifications, custom fields, highlights, and the print queue (`printing.py`, which imports `lending.py` and `shelf.py` to read what a job prints, `slips.py` to lay a slip out, and `settings_store.py` for the switches that queue a job unasked; `lending.py` imports it back to queue the slip of each pickup it files) |
 | Settings | runtime settings and sealed catalogue logins |
 | Catalogue | asking outside catalogues: targets as data, the order, the fetch, the decoders and the record type |
 | Contracts | `schemas/`, the request and response models, one module per domain |
@@ -246,10 +246,11 @@ listed.
 | Routers | [`routers/patron.py`](../backend/routers/patron.py) | A patron's own door: joining with the desk's invite, signing in, and what a session reaches. |
 | Routers | [`routers/patron_validation.py`](../backend/routers/patron_validation.py) | The patron validation door: EZproxy asks whether a patron is valid, and an admin names its callers. |
 | Routers | [`routers/patrons.py`](../backend/routers/patrons.py) | Patrons: the admin's register of borrowers who are not members, and the member's search at the desk. |
-| Routers | [`routers/printing.py`](../backend/routers/printing.py) | The print queue's doors: each role's layout and holders for an admin, and route (a) for a member. |
+| Routers | [`routers/printing.py`](../backend/routers/printing.py) | The print queue's doors: each role's layout and holders for an admin, route (a) for a member, and *Send to the label printer*. |
 | Routers | [`routers/public.py`](../backend/routers/public.py) | The catalogue as a reader with no account sees it. |
 | Routers | [`routers/reader_apps.py`](../backend/routers/reader_apps.py) | The OPDS 2.0 feed for a member's reader apps: their loans, the files they may borrow, a borrow, a download, and an LCP licence. `reader_feed.py` holds what each document says and who is asking. |
 | Routers | [`routers/readwise.py`](../backend/routers/readwise.py) | A member's Readwise token and their pull, behind the ordinary session. |
+| Routers | [`routers/record_reports.py`](../backend/routers/record_reports.py) | Patrons' reports of a problem with a record, as staff read and clear them (ticket 887). |
 | Routers | [`routers/settings.py`](../backend/routers/settings.py) | *No module docstring.* |
 | Routers | [`routers/sru.py`](../backend/routers/sru.py) | The SRU base URL: one route, and everything it has to pass first. |
 | Routers | [`routers/stations.py`](../backend/routers/stations.py) | Joined devices: the admin's list, showing a code, revoking, and each device's side. |
@@ -287,9 +288,12 @@ listed.
 | Imports and files | [`import_readers.py`](../backend/import_readers.py) | What an import reader is, and it is never told how the file arrived. |
 | Imports and files | [`importing.py`](../backend/importing.py) | Applying a parsed export to a Library: the half of importing that writes. |
 | Imports and files | [`labels.py`](../backend/labels.py) | Spine and item labels and library cards: where each one goes on a sheet, and the sheet as a PDF. |
+| Imports and files | [`letters.py`](../backend/letters.py) | Printed letters: the overdue notice on paper, laid out for a window envelope. |
+| Imports and files | [`slips.py`](../backend/slips.py) | Pickup slips: where each one goes on a sheet, what it carries, and the sheets as a PDF. |
 | Imports and files | [`uploads.py`](../backend/uploads.py) | Validation for uploaded images, and the two ways bytes reach a file. |
 | Imports and files | [`welcome.py`](../backend/welcome.py) | The Lectern's welcome screen: its settings row, its images in order, and the sweep of files no entry names. |
 | Domain | [`added.py`](../backend/added.py) | The catalogues an admin typed, and how they reach a request's plan. |
+| Domain | [`ageing.py`](../backend/ageing.py) | A copy leaves a collection by itself after so many days. |
 | Domain | [`analytics.py`](../backend/analytics.py) | What every library statistic means, and the one module that reads them. |
 | Domain | [`authorship.py`](../backend/authorship.py) | Who wrote what: the half of author identity that touches the database. |
 | Domain | [`book_columns.py`](../backend/book_columns.py) | What each column of a Book is about, for every writer that needs a set of them. |
@@ -298,6 +302,7 @@ listed.
 | Domain | [`classification_schemes.py`](../backend/classification_schemes.py) | The classification schemes a library's headings may quote, as rows. |
 | Domain | [`classifications.py`](../backend/classifications.py) | The classifications table: what may be written to it, and how much. |
 | Domain | [`custom_fields.py`](../backend/custom_fields.py) | The facts a Library keeps about its Books that this schema does not know. |
+| Domain | [`desk_holds.py`](../backend/desk_holds.py) | The desk hold code: a patron's record handing that patron to one phone or station (Q137). |
 | Domain | [`digital_copies.py`](../backend/digital_copies.py) | The files library mode may lend: where the server reads each one, its rights basis, and how many may borrow it at once. |
 | Domain | [`digital_loans.py`](../backend/digital_loans.py) | Loans of the files library mode lends: borrowing one, giving it back early, and its end. |
 | Domain | [`disclosure.py`](../backend/disclosure.py) | Who may be told a Library wide vocabulary entry exists, for any vocabulary. |
@@ -385,12 +390,12 @@ one. Generated from the import statements, function local imports included.
 ```mermaid
 flowchart TB
   app["App, 3 modules"]
-  routers["Routers, 35 modules"]
+  routers["Routers, 36 modules"]
   request["Request support, 2 modules"]
   identity["Identity, 5 modules"]
   protocols["Protocols and notifications, 15 modules"]
-  files["Imports and files, 8 modules"]
-  domain["Domain, 40 modules"]
+  files["Imports and files, 10 modules"]
+  domain["Domain, 42 modules"]
   settings["Settings, 2 modules"]
   catalogue["Catalogue, 18 modules"]
   contracts["Contracts, 1 module"]
@@ -408,7 +413,7 @@ flowchart TB
   protocols -.->|"1"| request
   files -.->|"1"| app
   domain -.->|"4"| protocols
-  domain -.->|"1"| files
+  domain -.->|"2"| files
   catalogue -.->|"2"| files
   catalogue -.->|"1"| domain
   contracts -.->|"2"| protocols
@@ -437,6 +442,7 @@ flowchart TB
 | `models.py` | `harvest.py` |
 | `models.py` | `shelf.py` |
 | `oai.py` | `serialisation.py` |
+| `printing.py` | `slips.py` |
 | `refusals.py` | `schemas/` |
 | `schemas/` | `bibliographic.py` |
 | `schemas/` | `covers.py` |

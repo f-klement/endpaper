@@ -28,6 +28,7 @@ import type { LendingWillingness } from "./lendingWillingness.ts";
  */
 export interface CopyCreate {
   acquisition?: Acquisition | null;
+  call_number?: string | null;
   collection_id?: number | null;
   condition?: BookCondition | null;
   format?: BookFormat | null;

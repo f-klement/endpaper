@@ -1,6 +1,6 @@
 /** Tests for src/pages/PatronsPage/components/RecordDesk.tsx: scanning on a patron's record, and the fee popup. */
 
-import { screen, waitFor, within } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it } from "vitest";
 
@@ -9,6 +9,9 @@ import type {
   DeskCopyOut,
   RecordScanOut,
 } from "../../../../src/api/generated/model";
+import { Locale } from "../../../../src/api/generated/model";
+import QrCode from "../../../../src/components/QrCode";
+import { hourMinute } from "../../../../src/lib/date";
 import RecordDesk from "../../../../src/pages/PatronsPage/components/RecordDesk";
 import { mockApi, renderWithProviders, type MockApi } from "../../../utils";
 
@@ -18,6 +21,7 @@ const CODE = "E0001234";
 const FIELD = "Scan a copy or a library card";
 const FEE: AccruedFeeOut = {
   fee_id: 41,
+  patron_id: 7,
   amount_minor: 250,
   owed_minor: 750,
   currency: "EUR",
@@ -206,6 +210,18 @@ describe("RecordDesk", () => {
     expect(within(alert).queryByRole("button")).toBeNull();
   });
 
+  it("sends a closed pickup's slip code as scanned and words the server's unknown", async () => {
+    api.on(SCAN, { status: 404, body: { detail: "Not found" } }, "POST");
+    openDesk();
+
+    await scan("K7M2Q9R4");
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Nothing on the shelf carries that code, or no patron carries that card.",
+    );
+    expect(bodiesTo(SCAN)).toEqual([{ scanned: "K7M2Q9R4" }]);
+  });
+
   it("words a lost copy and offers no way past it", async () => {
     api.on(SCAN, refused("lost"), "POST");
     openDesk({ isAdmin: true });
@@ -280,5 +296,61 @@ describe("The fee popup", () => {
     expect(await screen.findByText("Lent.")).toBeInTheDocument();
     expect(screen.queryByRole("dialog", { name: "Fee charged" })).toBeNull();
     expect(bodiesTo(PAYMENTS)).toEqual([]);
+  });
+});
+
+describe("Scan with a phone", () => {
+  const MINT = "/api/loans/desk/patrons/7/hold";
+  const HOLD_CODE = "HOLD0123456789ABCDEFGHJK";
+  const EXPIRES = "2026-12-11T10:10:00Z";
+
+  it("makes a code for this patron and shows it as a QR code and in text", async () => {
+    api.on(MINT, { body: { code: HOLD_CODE, expires_at: EXPIRES } }, "POST");
+    openDesk();
+
+    await userEvent
+      .setup()
+      .click(screen.getByRole("button", { name: "Scan with a phone" }));
+
+    const dialog = await screen.findByRole("dialog", {
+      name: "Scan with a phone",
+    });
+    expect(
+      await within(dialog).findByLabelText("Hold code for this patron"),
+    ).toBeInTheDocument();
+    expect(within(dialog).getByText(HOLD_CODE)).toBeInTheDocument();
+    expect(dialog).toHaveTextContent(
+      `It works once, until ${hourMinute(EXPIRES, Locale.en)}.`,
+    );
+    expect(bodiesTo(MINT)).toHaveLength(1);
+  });
+
+  it("draws the code it was given into the QR code, so a phone reads that code", async () => {
+    api.on(MINT, { body: { code: HOLD_CODE, expires_at: EXPIRES } }, "POST");
+    openDesk();
+
+    await userEvent
+      .setup()
+      .click(screen.getByRole("button", { name: "Scan with a phone" }));
+    const drawn = await screen.findByLabelText("Hold code for this patron");
+    const { container } = render(<QrCode value={HOLD_CODE} label="" />);
+
+    expect(drawn.innerHTML).toBe(container.querySelector("svg")!.innerHTML);
+  });
+
+  it("makes a new code each time it opens, since a code works once", async () => {
+    api.on(MINT, { body: { code: HOLD_CODE, expires_at: EXPIRES } }, "POST");
+    openDesk();
+    const user = userEvent.setup();
+
+    await user.click(screen.getByRole("button", { name: "Scan with a phone" }));
+    const dialog = await screen.findByRole("dialog", {
+      name: "Scan with a phone",
+    });
+    await within(dialog).findByText(HOLD_CODE);
+    await user.keyboard("{Escape}");
+    await user.click(screen.getByRole("button", { name: "Scan with a phone" }));
+
+    await waitFor(() => expect(bodiesTo(MINT)).toHaveLength(2));
   });
 });

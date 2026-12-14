@@ -28,6 +28,10 @@ import {
 } from "../../api/generated/endpoints/public/public";
 import {
   getPatronHoldsQueryKey,
+  getPatronListQueryKey,
+  usePatronListAdd,
+  usePatronListRemove,
+  usePatronReportAProblem,
   usePatronRequest,
   usePatronWithdrawRequest,
 } from "../../api/generated/endpoints/patron/patron";
@@ -362,4 +366,103 @@ function heldBy(answer: PatronRequestOut | undefined): Withdrew | null {
 /** The patron's place in line where the ask queued, else `null`. */
 function queuedAt(answer: PatronRequestOut | undefined): number | null {
   return answer?.outcome === "hold" ? answer.position : null;
+}
+
+/** Why keeping a title on the patron's list failed, or `other` for any failure without a code. */
+export type ListRefusal = "list_full" | "other";
+
+export interface UseKeepOnListResult {
+  /** Whether a patron is signed in on this tab; nobody else keeps a list. */
+  signedIn: boolean;
+  keep: () => void;
+  isKeeping: boolean;
+  /** Kept by this page, and not taken off since. */
+  kept: boolean;
+  /** Take the title kept by this page off the list again. */
+  remove: () => void;
+  isRemoving: boolean;
+  removed: boolean;
+  refusal: ListRefusal | null;
+}
+
+/**
+ * A signed in patron keeping this record's title on their private list
+ * (ticket 886), or taking it off again. The page does not ask whether the
+ * title is on the list already: keeping is idempotent and answers the entry,
+ * which is what a removal names. A removal answered 404 is an entry gone
+ * meanwhile, so it reads as removed. Either answer rereads the patron's list.
+ */
+export function useKeepOnList(bookId: number): UseKeepOnListResult {
+  const signedIn = useSyncExternalStore(
+    onPatronTokenChanged,
+    () => patronToken() !== null,
+  );
+  const queryClient = useQueryClient();
+  const reread = () =>
+    queryClient.invalidateQueries({ queryKey: getPatronListQueryKey() });
+  const keeping = usePatronListAdd({ mutation: { onSettled: reread } });
+  const removing = usePatronListRemove({
+    mutation: {
+      onSettled: (_data, error) => {
+        if (error == null || isNotFound(error)) keeping.reset();
+        return reread();
+      },
+    },
+  });
+  const removed =
+    removing.isSuccess || (removing.isError && isNotFound(removing.error));
+  return {
+    signedIn,
+    keep: () => {
+      removing.reset();
+      keeping.mutate({ data: { book_id: bookId } });
+    },
+    isKeeping: keeping.isPending,
+    kept: keeping.isSuccess,
+    remove: () => {
+      if (keeping.data !== undefined)
+        removing.mutate({ entryId: keeping.data.id });
+    },
+    isRemoving: removing.isPending,
+    removed,
+    refusal: listRefusalOf(removed ? null : (keeping.error ?? removing.error)),
+  };
+}
+
+function listRefusalOf(error: unknown): ListRefusal | null {
+  if (error == null) return null;
+  return error instanceof ApiError && error.code === "list_full"
+    ? "list_full"
+    : "other";
+}
+
+export interface UseReportAProblemResult {
+  /** Whether a patron is signed in on this tab; nobody else may report. */
+  signedIn: boolean;
+  report: (body: string) => void;
+  isSending: boolean;
+  sent: boolean;
+  failed: boolean;
+}
+
+/**
+ * A signed in patron telling the library that something on this record is
+ * wrong (ticket 887). The answer is an empty 204 and the patron is told only
+ * that the library has been told (Q359), so nothing is reread. The token is the
+ * mutator's patron token, as `useAskForIt` says.
+ */
+export function useReportAProblem(bookId: number): UseReportAProblemResult {
+  const signedIn = useSyncExternalStore(
+    onPatronTokenChanged,
+    () => patronToken() !== null,
+  );
+  const sending = usePatronReportAProblem();
+  return {
+    signedIn,
+    report: (body) =>
+      sending.mutate({ data: { book_id: bookId, body: body.trim() } }),
+    isSending: sending.isPending,
+    sent: sending.isSuccess,
+    failed: sending.isError,
+  };
 }

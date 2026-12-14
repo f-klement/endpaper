@@ -37,6 +37,7 @@ import evidence
 import file_references
 import lending
 import logs
+import patrons
 import printing
 import reading
 import shelf
@@ -61,12 +62,14 @@ from models import (
     LoanRequest,
     Note,
     OnlineLink,
+    PatronListEntry,
     PendingHeading,
     Pickup,
     PrintJobItem,
     Quote,
     ReadingProgress,
     ReadwiseBook,
+    RecordReport,
     book_tags,
     children_of_books,
     children_of_instances,
@@ -459,6 +462,9 @@ TRANSFERS: Final[tuple[_Transfer, ...]] = (
     _Transfer(_table(Pickup.__tablename__), _carry_pickups),
     # A queued label follows the copy that survives, one per job: `_carry_print_items`.
     _Transfer(_table(PrintJobItem.__tablename__), _carry_print_items),
+    # A report of a problem with a record follows the copy that survives,
+    # since the record it is about is the survivor's now; nothing collides.
+    _Transfer(_table(RecordReport.__tablename__), _moves_wholesale(RecordReport)),
     # Progress carries no uniqueness, so unlike the reading records below there
     # is nothing to resolve: two Members' readings of what turned out to be one
     # Book are two histories of one Book.
@@ -547,6 +553,20 @@ def _repoint_holds(fold: _Fold) -> None:
     if fold.adder_only:
         return
     lending.repoint_holds(fold.db, fold.loser_instance_ids, fold.keeper.instance_id)
+
+
+def _repoint_listed(fold: _Fold) -> None:
+    """A losing instance's private list entries move to the keeper's: whoever kept either keeps the survivor.
+
+    **Without it the cascade empties the lists** when the sweep deletes the
+    emptied instance, and no patron is told. One patron keeping both keeps
+    the earlier entry (`patrons.repoint_lists`). Nothing moves where only the
+    keeper's adder's private items follow (`adder_only`), as `_repoint_holds`
+    gives.
+    """
+    if fold.adder_only:
+        return
+    patrons.repoint_lists(fold.db, fold.loser_instance_ids, fold.keeper.instance_id)
 
 
 #: Not copied onto the keeper's instance: the row's own key and its parent.
@@ -675,6 +695,7 @@ INSTANCE_TRANSFERS: Final[tuple[_Transfer, ...]] = (
     _Transfer(_table(PendingHeading.__tablename__), _left_to_the_cascade),
     # Before the items follow, while each losing instance still exists.
     _Transfer(_table(Hold.__tablename__), _repoint_holds),
+    _Transfer(_table(PatronListEntry.__tablename__), _repoint_listed),
     _Transfer(_table(Book.__tablename__), _repoint_items),
 )
 

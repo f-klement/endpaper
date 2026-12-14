@@ -1568,6 +1568,12 @@ it due soon again. Both notices are written in the library's language and, like 
 notice, each keeps its own standing record, `pickup_lapsing` and `due_soon`, and counts its
 attempts the same way.
 
+**The expiry notice** has its own switch, `expiry_patron_mail_enabled`, off by default and
+left off by library mode. A patron whose registration ends within 30 days, the days the record
+shows the card fee due, is mailed once with the end date, stamped on
+`patrons.expiry_notified_on`; a renewal moving the end makes it due a notice again. Its
+standing record is `expiry`, counted the same way.
+
 **A channel's standing record** is `GET /api/settings/sender-health`, admin only, one
 `{sender, last_run_at, sent, reason, detail, failing_since, failures, broken}` per channel
 that is switched on, and one per patron notice (`patron_mail`, `pickup_ready`,
@@ -1712,6 +1718,15 @@ Every route is **admin** only, gated on the router before any lookup, so a membe
 | POST | `/api/patrons/cards/plan` | What the PDF below prints for the same body: `pages`, `printable`, `skipped` (ids naming nobody), each card's `patron_id`, `page`, `slot` and `barcode`, the card number exactly, and each refusal with the patron's `name` and `reason`. Takes `patron_ids` (1 to 500), a label `stock`, a printer `profile`, `start_at` and `valid_until_caption`. **409** `code: library_name_missing` while the library has no name (`PUT /api/library/profile`). Rationed on the label plan's counter |
 | POST | `/api/patrons/cards/pdf` | The same cards as a PDF, `endpaper-cards-<date>.pdf`. **409** when no card is placed. Rationed on the label PDF's counter |
 
+**A free registration is renewed on the staff record**, by an admin or by any member in
+library mode: `POST /api/patron-records/{patron_id}/renewal` moves it a year on from the
+later of its end and today where no card fee is charged (fees off, a free or absent rule, or
+the no fees mark), from 30 days before the end or once it has passed, and answers the staff
+record, whose `renews_free` says whether it may. Takes `expires_on`, the end the caller saw.
+**409** `code: registration_moved` where the end is no longer the one sent, `no_expiry`,
+`card_fee_open` while a card fee is unsettled (its payment renews), `card_fee_charges`, and
+`not_due` more than 30 days before the end.
+
 **The desk reads a card case blind**: `POST /api/loans/desk/checkout` upper cases
 `card_number` as it was stored, and answers a withdrawn number **409** `code: card_withdrawn`
 rather than 404, so the counter keeps a lost card.
@@ -1814,8 +1829,10 @@ a patron's bill and a payment, which any **member** in library mode reaches (mar
 | DELETE | `/api/fees/card-rules/{category}` | Remove it, so the lookup falls through to the default. **204** whether or not one was in force |
 | POST | `/api/fees/{fee_id}/waive` | Waive what is left of a fee, or `amount_minor` of it, with a `reason`. **422** without a reason, **400** `code: overwaived` past what is left; **409** `fee_settled`, `fee_anonymised` |
 | GET | `/api/fees/log` | Paged, newest first: each payment, void, waiver, write off, hand charge, card fee, lost charge, found copy, refund, refund's void and rule change of either kind, with when, and who for every line but a write off and a rule change. Read off the rows, never stored; a rule on a collection the admin may not be told exists is left out |
-| GET | `/api/patrons/{patron_id}/fees` | The patron's bill: `owed_minor`, every fee oldest first with what was paid and forgiven on it, a replacement's `replacement_source`, its `found_at` and the `refund_due_minor` paid on it once found and not yet given back, every receipt and every refund newest first. A member and a station read the fees still owed or with money due back, and no receipt or refund. A loan over a copy the reader may not see is `withheld`, with no title, id or date. **Member**, **Station** |
+| GET | `/api/patrons/{patron_id}/fees` | The patron's bill: `owed_minor`, every fee oldest first with what was paid and forgiven on it, a replacement's `replacement_source`, its `found_at` and the `refund_due_minor` paid on it once found and not yet given back, every receipt and every refund newest first, a receipt with `for_another` and the `payer_name` it was taken for another patron with. A member and a station read the fees still owed or with money due back, and no receipt or refund. A loan over a copy the reader may not see is `withheld`, with no title, id or date. **Member**, **Station** |
 | POST | `/api/patrons/{patron_id}/payments` | Take a payment: `total_minor`, `method`, `request_key` (a UUID) and optional `fee_ids`. Allocated oldest fee first unless fees are named. **201** with the receipt; **200** with the first receipt for a `request_key` sent before, writing nothing. **400** `overpaid` past what is owed, `fee_not_owed`, `mixed_currencies`; **409** `request_key_taken` for another patron's key. **Member**, **Station** |
+| GET | `/api/patrons/{patron_id}/pay-for-another` | What a person paying for this patron is told: `currency`, `currency_exponent`, `owed_minor` and `late_items`, the count of loans with a late fee still owed. Never a title, a date or a fee line. **Member** only: a station is **401** |
+| POST | `/api/patrons/{patron_id}/pay-for-another` | Take a payment brought by another person: `total_minor`, `method`, `request_key` (a UUID) and an optional `payer_name`, sent only where the payer asks to be named. Allocated oldest fee first. **201** with the payer's receipt: the payee as `Surname, I.`, the library, currency, amount, time, `payer_name` and id, and no card, title or fee line; the patron is mailed the amount and the day, and the payer's name where given. **200** with the receipt for a `request_key` sent before, writing and mailing nothing. **400** `overpaid` past what is owed; **409** `request_key_taken` for another patron's key. **Member** only: a station is **401** |
 | POST | `/api/patrons/{patron_id}/charges` | Charge by hand: `amount_minor` and a `reason`. **422** without a reason; **409** `fees_not_in_force` |
 | POST | `/api/patrons/{patron_id}/card-fee` | Charge the yearly card fee at the amount of the patron's rule now: their category's, else the default's. Paid or waived in full, it moves `expires_on` a year on. **409** `fees_not_in_force`, `card_fee_open` while one is unsettled, `no_card_fee` for the no fees mark or a free or absent rule. **Member** (Q267), **Station** |
 | POST | `/api/patrons/{patron_id}/refunds` | Give back money paid on a found copy's replacement: `fee_id`, `amount_minor`, `method` and `request_key` (a UUID). Changes no balance. An admin or any joined station; a member's own session is **403**. **201** with the refund; **200** with the first refund for a `request_key` sent before, writing nothing. **422** `over_refund` on `amount_minor` above what is due back on the fee; **400** `fee_not_refundable` for a fee not this patron's; **409** `request_key_taken` for another patron's key. **Station** |
@@ -2130,9 +2147,9 @@ than the corner. A client should ask before removing one and should not promise 
 |---|---|---|---|
 | GET | `/api/settings/login-image` | **public** | **404** when none is set |
 | POST | `/api/settings/login-image` | **admin** | **403** for a non-admin |
-| GET | `/api/library/public` | **public** | The library's name and opening hours, for a Lectern before sign in, dated exceptions from 400 days ago on, kept so an overdue fee still skips a day the library was closed. **404** outside library mode; rationed by the public catalogue's limit |
-| GET | `/api/library/profile` | **admin** | The same, for the editor, in either mode, with `time_zone`, the zone stored or else the server's (`TZ`, else the zone `/etc/localtime` names, else UTC), and `closed_days_due`: the dates from today on that a dated exception closes and a loan out is still due on, which the hours form offers to move. Empty in a household and with no time zone chosen |
-| PUT | `/api/library/profile` | **admin** | Replaces the name, the hours and `time_zone`, which every save carries: the one write of the zone that fees, due dates and reading room closings read. **422** for a zone the server does not hold, a span closing before it opens, a third span in a day, overlapping spans or more than 120 dated exceptions; exceptions dated more than 400 days ago are dropped, and no read answers them. `opening_hours: null` removes the table. Answers as the editor's read does |
+| GET | `/api/library/public` | **public** | The library's name and opening hours, for a Lectern before sign in: the week, dated exceptions and one off closures from 400 days ago on, kept so an overdue fee still skips a day the library was closed, and every yearly closure. **404** outside library mode; rationed by the public catalogue's limit |
+| GET | `/api/library/profile` | **admin** | The same, for the editor, in either mode, with `time_zone`, the zone stored or else the server's (`TZ`, else the zone `/etc/localtime` names, else UTC), and `closed_days_due`: the dates from today on, through the 366 days ahead for a yearly closure, that a dated exception or a closure closes and a loan out is still due on, the earliest 120, which the hours form offers to move. Empty in a household and with no time zone chosen |
+| PUT | `/api/library/profile` | **admin** | Replaces the name, the hours and `time_zone`, which every save carries: the one write of the zone that fees, due dates and reading room closings read. **422** for a zone the server does not hold, a span closing before it opens, a third span in a day, overlapping spans, more than 120 dated exceptions, more than 60 closures, or a closure ending before it starts or spanning more than 366 days. Exceptions dated, and one off closures ending, more than 400 days ago are dropped, and no read answers them; a yearly closure is never dropped. `opening_hours: null` removes the table. Answers as the editor's read does |
 | GET | `/api/library/legal/public` | **public** | The library's imprint, privacy notice, accessibility statement and postal address: each page a text, a link to where the library publishes it, or both, and the statement's conformance status. **404** outside library mode; rationed by the public catalogue's limit |
 | GET | `/api/library/legal` | **admin** | The same, for the editor, in either mode |
 | PUT | `/api/library/legal` | **admin** | Replaces them whole. **422** for a link that is not an absolute http(s) URL, or a text past its bound |

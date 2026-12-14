@@ -18,6 +18,9 @@ TREE_GUARDS = {
     "TestNothingElseDecidesWhoMayBeToldACollectionExists": ("application_sources",),
 }
 
+#: The guards here a builder runs before each commit, the structural run (`corpus.py`).
+STRUCTURAL_GUARDS = ("TestNothingElseDecidesWhoMayBeToldACollectionExists",)
+
 #: The entity, as the shared pass takes it. One name, resolved to
 #: `models.Collection` per module rather than matched as text: the standard
 #: library's `collections.abc.Collection` is the same seven letters, five
@@ -52,7 +55,8 @@ COLLECTION: Final = frozenset({"Collection"})
 #:   letters, so such a module is unreportable for this entity. **No live
 #:   member**, measured 2026-09-30: the five modules that lose the alias,
 #:   `custom_fields.py`, `lending.py`, `metadata.py`, `reading.py` and
-#:   `shelf.py`, all bind the typing protocol and none reads this table.
+#:   `shelf.py`, all bind the typing protocol and none reads this table by
+#:   that name; `shelf.py` reads it as `CollectionRow`, which is reported.
 #:   **This family was far wider until 2026-09-30 and did have live members.**
 #:   The subtraction was keyed on the import not being from `models`, so
 #:   `from shelving import Collection` struck the name out and left a whole
@@ -89,6 +93,49 @@ COLLECTION_READERS: Final = {
             "`_not_for_loan` reads only through `_stock`, the copies this reader may count. The marks "
             "are a closed enum and the parts are named by mark; no collection's id or name leaves it, "
             "so it tells nobody a collection exists. Per collection figures go through `Shelving`.",
+        ),
+    ],
+    "ageing.py": [
+        (
+            "_move_from: if limit <= 0 or days is None or destination is None: return 0",
+            "the rule fields of a row `_with_a_rule`'s select returned, already read for the "
+            "ticker, checked before any copy is. The ticker has no viewer and serves nothing.",
+        ),
+        (
+            "_move_from: book.collection_id = destination",
+            "refiles a copy onto the destination id its shelf's rule names (ticket 869). A write to "
+            "`books`, as a hand refile is; it reads no row and nothing leaves.",
+        ),
+        (
+            "_with_a_rule: destination = aliased(Collection)",
+            "the alias for the destination end of the next entry's join, a declaration. It issues no "
+            "statement.",
+        ),
+        (
+            "_with_a_rule: query = ( select(Collection) .join(destination, "
+            "Collection.moves_to_collection_id == destination.id) .where( Collection.access != "
+            "CollectionAccess.RESTRICTED.value, destination.access != CollectionAccess.RESTRICTED.value, "
+            ") .order_by(Collection.id) )",
+            "every collection with a move rule, for the ticker. **Not `Shelving`**: the ticker has no "
+            "viewer, and an admin's rule refiles every copy on the shelf, a member's private one "
+            "included (`shelf.aged_in`). The rows only drive the moves; `move_aged` answers a count, "
+            "so no collection's id or name leaves.",
+        ),
+        (
+            "leads_back: current = db.scalar(select(Collection.moves_to_collection_id).where("
+            "Collection.id == current))",
+            "the next hop along a chain of rules, for `routers/collections.set_collection_moves`, admin "
+            "only, once `Shelving.resolve` answered both ends for that admin. The chain may pass a "
+            "collection they may not be told of, but only a boolean leaves (`MOVES_IN_A_LOOP`), never an "
+            "id or a name.",
+        ),
+        (
+            "collection_gone: db.execute( update(Collection) .where(Collection.moves_to_collection_id == "
+            "collection_id) .values(moves_after_days=None, moves_to_collection_id=None) "
+            '.execution_options(synchronize_session="fetch") )',
+            "clears every rule moving into a collection `routers/collections.delete_collection` is "
+            "about to delete, admin only, for the reason beside `delete_collection`'s own entry. An "
+            "update that returns nothing.",
         ),
     ],
     "backup.py": [
@@ -145,18 +192,19 @@ COLLECTION_READERS: Final = {
         (
             '_inbox_order: return (func.coalesce(ShelfCollection.name, ""), '
             'func.coalesce(Book.location, ""), Book.id, Pickup.id)',
-            "the shelf walk's order key, read only inside `inbox`, the next entry. It orders rows that "
+            "the shelf walk's order key, read only over `_inbox_rows`, the next entry. It orders rows that "
             "statement already chose and returns nothing.",
         ),
         (
-            "inbox: query = ( shelf.select( Pickup, Book.id, Book.title, Book.author, Book.accession, "
+            "_inbox_rows: return ( shelf.select( Pickup, Book.id, Book.title, Book.author, Book.accession, "
             "Book.location, ShelfCollection.name, Patron, User.username, ) .join(Pickup, Pickup.book_id == "
             "Book.id) .outerjoin(ShelfCollection, ShelfCollection.id == Book.collection_id) "
             ".outerjoin(Patron, Patron.id == Pickup.loaned_to_patron_id) .outerjoin(User, User.id == "
-            "Pickup.loaned_to_user_id) .filter(_on_tab(tab, now)) .order_by(*_inbox_order(sort)) "
-            ".limit(INBOX_MAX) )",
-            "the fetch inbox's rows (ticket 825 phase 4), rooted at the Shelf `routers/loans.py` "
-            "`list_pickups` builds with `Shelf.seen_by` for the member or station asking, and outer "
+            "Pickup.loaned_to_user_id) )",
+            "the fetch inbox's rows (ticket 825 phase 4) and the slips drawn from them (phase 15), rooted "
+            "at the Shelf the caller hands in: `routers/loans.py` `list_pickups` builds it with "
+            "`Shelf.seen_by` for the member or station asking, and `printing._slip_run` with "
+            "`Shelf.seen_by` for the member printing. Outer "
             "joined out from each row's Book, so a name leaves only for a collection a Book this viewer "
             "sees is filed in: `Shelving`'s first arm, the `routers/stats.py` shape. A copy on a "
             "restricted shelf is off a non admin's Shelf (`tests/test_shelf.py::"
@@ -167,6 +215,12 @@ COLLECTION_READERS: Final = {
     ],
     "models.py": [
         (
+            "moves_to_collection_id: Mapped[int | None] = mapped_column( Integer, "
+            'ForeignKey("collections.id", name="fk_collections_moves_to_collection_id"), nullable=True )',
+            "a move rule's destination, `Collection`'s foreign key to its own table (ticket 869), a "
+            "declaration run once at import. It reads no row.",
+        ),
+        (
             'collection_id: Mapped[int | None] = mapped_column( Integer, ForeignKey("collections.id", '
             'ondelete="SET NULL"), nullable=True, index=True, )',
             "a foreign key declaration, run once at import. It reads no row; the string is the "
@@ -176,6 +230,24 @@ COLLECTION_READERS: Final = {
             'collection_id: Mapped[int | None] = mapped_column(Integer, ForeignKey("collections.id"), '
             "nullable=True)",
             "`LoanRule`'s foreign key declaration (ticket 848), run once at import. It reads no row.",
+        ),
+        (
+            "_refiled_under_another_prefix: statement = select(Collection.id, "
+            "Collection.call_number_prefix).where(Collection.id.in_(named))",
+            "the prefixes of the two shelves an item being flushed moved between (ticket 870), "
+            "compared to decide whether its spine stamp clears. The ids are the item's own old and "
+            "new `collection_id`, and all it answers is whether the two differ.",
+        ),
+        (
+            "_bulk_writes_forget_the_spines: if table == Collection.__tablename__ and state.is_update: "
+            "_a_bulk_prefix(state)",
+            "the table name of a bulk UPDATE the session hook was handed, compared to refuse a "
+            "prefix written in bulk (ticket 870). It reads the statement's own parameters and no row.",
+        ),
+        (
+            'event.listen(Collection, "after_update", _a_prefix_changed)',
+            "registers the hook noting a shelf whose prefix changed, once at import. The hook reads "
+            "the row being flushed and nothing else.",
         ),
         (
             'collection_id: Mapped[int | None] = mapped_column( Integer, ForeignKey("collections.id", '
@@ -263,6 +335,14 @@ COLLECTION_READERS: Final = {
             "named and resolves no name.",
         ),
         (
+            "_refuse_restricting_a_moving_shelf: if db.scalar(select(Collection.id).where("
+            "Collection.moves_to_collection_id == collection.id).limit(1)): _refuse_with(MOVED_TO, "
+            '"Another collection\'s copies move to this one. Stop that move first.")',
+            "whether any rule moves copies into the shelf `set_collection_access` is marking restricted, "
+            "admin only, once `Shelving.resolve` answered that shelf for this admin (ticket 869). The 409 "
+            "`MOVED_TO` is a boolean; it names neither the source nor its id.",
+        ),
+        (
             "delete_collection: collection = db.get(Collection, collection_id)",
             "admin only and answers 404 or 204, with no name in either. "
             "**Deliberately ungated**, with the measurement at its own site: an "
@@ -314,14 +394,25 @@ COLLECTION_READERS: Final = {
     ],
     "serialisation.py": [
         (
-            "_collection_names: rows = db.query(Collection.id, Collection.name)"
-            ".filter(Collection.id.in_(ids)).all()",
-            "the name of the collection each book on a page is filed in, read "
+            "_collection_labels: rows = ( db.query(Collection.id, Collection.name, "
+            "Collection.call_number_prefix) .filter(Collection.id.in_(ids)) .all() )",
+            "the name and call number prefix of the collection each book on a page is filed in, read "
             "for books the caller already holds. Safe because the ids come off "
             "rows a Shelf produced and this resolves no id the caller did not "
             "already have, **and that is a property of its callers rather than "
             "of its signature**, which takes a plain `list[Book]`. Said at the "
             "site.",
+        ),
+    ],
+    "shelf.py": [
+        (
+            "_prefix_of_the_shelf: return ( select(CollectionRow.call_number_prefix) "
+            ".where(CollectionRow.id == Book.collection_id) .scalar_subquery() )",
+            "the prefix of the shelf a Book is filed in, correlated to that Book, so it is read only for "
+            "a Book some Shelf already admitted: the two member shelf orders (owner, Q354) and a held "
+            "copy's call number off `seen_by_the_public` (Q356). A Book on a restricted shelf is on "
+            "neither shelf for a reader who may not be told the shelf exists, so its prefix reaches "
+            "nobody who could not see the copy.",
         ),
     ],
     "shelving.py": [
@@ -516,7 +607,7 @@ class TestNothingElseDecidesWhoMayBeToldACollectionExists:
             "\n\ndef every_collection_there_is(db):\n    return db.query(Collection).all()\n"
         )
         knocked_out = sources["serialisation.py"].replace(
-            "db.query(Collection.id, Collection.name)", "db.query(1)", 1
+            "db.query(Collection.id, Collection.name, Collection.call_number_prefix)", "db.query(1)", 1
         )
         # The control. If the replace no ops, the arm still passes and has
         # quietly stopped deleting the unrelated thing it exists to delete.

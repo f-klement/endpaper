@@ -10,7 +10,24 @@
 - An admin can find a USB printer from a station in Chrome or Edge, and the devices settings list the USB printers each station's browser was granted.
 - Admins give each print role (pickup slips, spine labels, item labels, library cards) a paper size or label stock and one or more printers under Settings, Devices, and a refused change is shown in the admin's own language.
 - A loan rule can make a renewal wait until a number of days before the due date, and a patron category can set a hard due date that shortens loans and renewals to it; the desk and the patron's card say when a renewal is too soon or the loan is at the hard due date, and a renewal that date leaves unchanged is neither spent nor charged twice.
+- Two admin switches queue a spine and an item label when a copy is given its accession number, and a library card when a card number is issued; the label and card dialogs gain Send to the label printer.
+- Pickup slips: choose a slip format and layout under Devices and, switched on, queue a slip for every pickup filed; print the queue's slips as one sorted PDF, the oldest 200 at a time, and mark them printed with one press; scan a slip's code to open its patron at the desk and in the desk search.
+- Print roles laid out several to a sheet can print in batches, released each minute by the overdue ticker or, where it is off, by each call of the circulation prune, and the print queue says how many things wait with no printer online. The staff channels hear once when print jobs wait a quarter hour with no printer online.
+- A patron's record can hand the patron to one phone or station by a hold code shown as a QR code: it works once, within ten minutes, and the hold lasts until ten minutes pass with no scan.
+- The desk can take a payment brought for another patron, telling the payer only the total owed and the number of late items, and the patron is mailed the amount and the day, naming the payer only where they asked. A patron's record at the desk opens a view to pay for them that prints the payer a receipt with no title or card, and My card lists what others paid at the desk.
+- Staff renew a patron's registration for a year in one action from 30 days before it ends where no yearly card fee is charged, and patrons can be emailed 30 days before their registration ends (off by default).
+- Library opening hours take closures over a run of days, once or every year, beside the dated exceptions.
+- A collection can move its copies on by itself a set number of days after they were added, so a New shelf empties itself; never into or out of a collection only admins see.
 - A legal page, a scanned ISBN and an OpenURL title holding a long run of spaces or punctuation are read without slowing, and a catalogue download no longer writes to disk on the server's event loop. A download refused before the server answers 200, on a redirect off https or a bad status, now leaves no file behind.
+- A return scan of a copy that is not out now records an in house use instead of refusing, and puts the copy aside if a patron waits for it; a copy already held for a patron, or a return scanned again within five minutes, is still refused.
+- The staff record lists every mail sent to a patron, which one and when, and the patron's export carries them.
+- A collection can carry a call number prefix, such as REF, printed atop the spine label of every copy filed there and before the call number in the table, and one copy can carry its own call number in place of its title's class numbers. The call number column sorts by what it shows, members search by a copy's own call number, and in library mode readers see each copy's call number.
+- In library mode, a returned copy can show at the desk as being reshelved for a set number of hours before it shows as on the shelf (Settings, Lending, Returns; off by default). It can still be lent and put aside for a hold meanwhile.
+- An admin can change the category or the expiry date of many patrons at once from the selection on the patron register.
+- A signed in patron keeps a private list of titles from a record in the public catalogue, and reads or prunes it on their own page, at home or at a Lectern. A title the public catalogue stops showing is left off the list until it shows again. The admin's export for a right of access request lists the titles shown, and erasing the patron deletes the list.
+- A signed in patron can report a problem with a catalogue record; staff see the reports under Maintenance, oldest first, and mark each done.
+- Overdue notices for patrons with no email address can go to the print queue as letters for a window envelope, printed by an admin from the queue and kept in the patron's message log; a switch under Settings, Devices turns it on.
+- The statistics Devices tab shows uptime, Lectern use, print volume, printer downtime in opening hours and visitor devices.
 
 ## v0.23.0
 

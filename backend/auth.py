@@ -8,17 +8,18 @@ import logging
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import Annotated, Any, Final
+from typing import Annotated, Any, Final, cast
 
 import bcrypt
 import jwt
 from fastapi import Depends, HTTPException, Request, Response, status
 from fastapi.security import OAuth2PasswordBearer
-from sqlalchemy import inspect, or_, update
+from sqlalchemy import CursorResult, inspect, or_, update
 from sqlalchemy.orm import Session
 
 import logs
 import settings_store
+import tallies
 from config import auth_mode, secret_key
 from database import get_db
 from enums import AuthMode, SettingKey, StationKind
@@ -130,8 +131,9 @@ COUNTER_TOKEN_DAYS = 365
 
 #: How often a joined device's `last_seen_at` is written at most. A station
 #: scanning a shelf makes a request a second; a write per request would be a
-#: write per scan, and the admin's list needs only to the minute.
-SEEN_EVERY: Final = timedelta(minutes=1)
+#: write per scan, and the admin's list needs only to the minute. Half
+#: `tallies.ONLINE_WITHIN`, so a working device is never read as offline.
+SEEN_EVERY: Final = tallies.ONLINE_WITHIN / 2
 
 # ── A patron's token ──────────────────────────────────────────────────────────
 #
@@ -498,16 +500,26 @@ def _mark_seen(db: Session, station: Station) -> None:
     seen = station.last_seen_at
     if seen is not None and current - seen < SEEN_EVERY:
         return
-    db.execute(
-        update(Station)
-        .where(
-            Station.id == station.id,
-            or_(Station.last_seen_at.is_(None), Station.last_seen_at <= current - SEEN_EVERY),
-        )
-        .values(last_seen_at=current)
-        .execution_options(synchronize_session=False)
+    # Read before the commit expires the row, so counting reloads nothing.
+    station_id, since, daily = station.id, seen or station.enrolled_at, station.kind == StationKind.VISITOR
+    stamped = cast(
+        CursorResult[Any],
+        db.execute(
+            update(Station)
+            .where(
+                Station.id == station_id,
+                or_(Station.last_seen_at.is_(None), Station.last_seen_at <= current - SEEN_EVERY),
+            )
+            .values(last_seen_at=current)
+            .execution_options(synchronize_session=False)
+        ),
     )
     db.commit()
+    # Only the request whose stamp landed counts the gap, so a race counts it
+    # once. A Lectern acts as nobody, so its time online keeps the day; a
+    # member's station keeps the month alone (owner, Q361).
+    if stamped.rowcount == 1 and since is not None:
+        tallies.counted(db, lambda: tallies.count_seen(db, station_id, since, current, daily=daily))
 
 
 def _is_live(station: Station, kind: StationKind) -> bool:

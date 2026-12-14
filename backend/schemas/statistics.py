@@ -220,6 +220,33 @@ class StatisticsSaturationOut(BaseModel):
     files: list[StatisticsSaturatedOut]
 
 
+class StatisticsDeviceDaysOut(BaseModel):
+    """One joined Lectern's share online of each day read, in percent, the first day first (DEV2).
+
+    `station_id` keys the row, since two devices may share a label.
+    """
+
+    station_id: int
+    label: str
+    shares: list[int]
+
+
+class StatisticsUptimeOut(BaseModel):
+    """Each Lectern joined in the whole months inside the period, its share online per day up to today (DEV2).
+
+    A member's station keeps no day, so it is no row (owner, Q361).
+
+    `first` is the day `shares` start on, null where the period holds no
+    whole month. `complete` is false where the tallies began counting inside
+    the period, or where it cuts a month and only the whole months were read.
+    """
+
+    period: StatisticsSpanOut
+    complete: bool
+    first: date | None
+    devices: list[StatisticsDeviceDaysOut]
+
+
 class StatisticsCollectionOut(BaseModel):
     """One collection's copies held, loans in the period and copies idle (USE1, USE5, USE7).
 

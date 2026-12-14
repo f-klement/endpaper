@@ -34,6 +34,7 @@ from sqlalchemy.engine import Connection
 from sqlalchemy.exc import IntegrityError, SAWarning
 from sqlalchemy.sql.schema import ScalarElementColumnDefault
 
+import accession
 import backup
 import classification_schemes
 import credentials
@@ -10495,6 +10496,100 @@ class TestARenewalWaitsAndATermEnds:
         assert [tuple(row) for row in rows] == [(None, None)]
 
 
+class TestAPrintJobWaitsForItsBatch:
+    """`d825f16c3a52`: a print job may wait for its batch, and a downgrade releases it."""
+
+    PREVIOUS: Final = "c825f15a7e20"
+    REVISION: Final = "d825f16c3a52"
+
+    def test_a_job_waits_after_the_upgrade_and_is_due_after_the_downgrade(self):
+        from alembic import command
+
+        at_revision(self.REVISION)
+        with engine.begin() as connection:
+            connection.execute(
+                text(
+                    "INSERT INTO print_jobs (role, state, queued_at) "
+                    "VALUES ('spine_label', 'waiting', '2026-12-01 09:00:00')"
+                )
+            )
+
+        command.downgrade(schema._alembic_config(), self.PREVIOUS)
+
+        with engine.connect() as connection:
+            states = connection.execute(text("SELECT state FROM print_jobs")).scalars().all()
+        assert states == ["due"]
+
+
+class TestADeskHoldCodeHoldsAPatron:
+    """`e9c4a7d1b350`: `desk_hold_codes`, a new table, so there is nothing to
+    backfill. Run on whichever engine the suite points at."""
+
+    PREVIOUS: Final = "d825f16c3a52"
+    REVISION: Final = "e9c4a7d1b350"
+
+    def test_the_upgrade_adds_the_table_and_the_downgrade_drops_it(self):
+        from alembic import command
+
+        at_revision(self.PREVIOUS)
+        schema.upgrade_to(self.REVISION)
+        assert "desk_hold_codes" in table_names()
+
+        command.downgrade(schema._alembic_config(), self.PREVIOUS)
+
+        assert "desk_hold_codes" not in table_names()
+
+
+class TestACopyLeavesTheNewShelfByItself:
+    """`f869a2d4c7e1`: a collection's move rule, off on every existing row."""
+
+    PREVIOUS: Final = "f877a4c2e5b9"
+    REVISION: Final = "f869a2d4c7e1"
+
+    def test_the_upgrade_turns_the_rule_off_and_refuses_days_without_a_destination(self):
+        at_revision(self.PREVIOUS)
+        with engine.begin() as connection:
+            connection.execute(text("INSERT INTO collections (name, name_folded) VALUES ('New', 'new')"))
+
+        schema.upgrade_to(self.REVISION)
+
+        with engine.connect() as connection:
+            rows = connection.execute(
+                text("SELECT moves_after_days, moves_to_collection_id FROM collections")
+            ).all()
+        with pytest.raises(IntegrityError), engine.begin() as connection:
+            connection.execute(text("UPDATE collections SET moves_after_days = 30"))
+        assert [tuple(row) for row in rows] == [(None, None)]
+
+
+class TestACallNumberPrefixAndACopysOwnNumber:
+    """`f870b3c5d1a7`: a collection's prefix and a copy's own call number, null on every existing row."""
+
+    PREVIOUS: Final = "f891b2d4c6a8"
+    REVISION: Final = "f870b3c5d1a7"
+
+    def test_the_upgrade_leaves_every_row_with_neither(self):
+        at_revision(self.PREVIOUS)
+        with engine.begin() as connection:
+            connection.execute(
+                text("INSERT INTO collections (name, name_folded) VALUES ('Reference', 'reference')")
+            )
+            instance = connection.execute(
+                text("INSERT INTO instances (title) VALUES ('Atlas') RETURNING id")
+            ).scalar_one()
+            connection.execute(
+                text("INSERT INTO books (instance_id, is_private) VALUES (:instance, FALSE)"),
+                {"instance": instance},
+            )
+
+        schema.upgrade_to(self.REVISION)
+
+        with engine.connect() as connection:
+            prefixes = connection.execute(text("SELECT call_number_prefix FROM collections")).all()
+            numbers = connection.execute(text("SELECT call_number FROM books")).all()
+        assert ([tuple(row) for row in prefixes], [tuple(row) for row in numbers]) == ([(None,)], [(None,)])
+
+
 class TestALostLoanIsCharged:
     """`a844c5e7b3d9`: the replacement and processing fees and the found settlement (ticket 844)."""
 
@@ -10706,6 +10801,25 @@ class TestARefusedTypedCardRequestIsKept:
         assert "refused_requests" not in table_names()
 
 
+class TestAMessageLogPerPatron:
+    """`f891b2d4c6a8`: `patron_messages`, a new table, so there is nothing to
+    backfill. Run on whichever engine the suite points at."""
+
+    PREVIOUS: Final = "f869a2d4c7e1"
+    REVISION: Final = "f891b2d4c6a8"
+
+    def test_the_upgrade_adds_the_table_and_the_downgrade_drops_it(self):
+        from alembic import command
+
+        at_revision(self.PREVIOUS)
+        schema.upgrade_to(self.REVISION)
+        assert "patron_messages" in table_names()
+
+        command.downgrade(schema._alembic_config(), self.PREVIOUS)
+
+        assert "patron_messages" not in table_names()
+
+
 class TestALoanEventNamesItsStation:
     """`a12d5c7e9f30`: `tally_months.station_id`, a key column. Run on
     whichever engine the suite points at, since each engine takes its own
@@ -10825,3 +10939,31 @@ class TestASearchThatFoundNothingIsKeptByItsDays:
                     " VALUES ('d', '2026-12-01', '2026-12-01', 0)"
                 )
             )
+
+
+class TestAPickupFiledBeforeCodesGetsOne:
+    """Revision c825f15a7e20, which draws a slip code for every pickup there is."""
+
+    PREVIOUS = "f855c3a7d2e9"
+    REVISION = "c825f15a7e20"
+
+    def test_each_pickup_upgraded_carries_a_code_of_its_own_the_desk_reads_as_one(self) -> None:
+        """The revision's frozen check digit against `accession`'s, so a slip printed for
+        an upgraded pickup is not refused as noise when its barcode is scanned."""
+        at_revision(self.PREVIOUS)
+        with engine.connect() as connection:
+            connection.execute(text("INSERT INTO instances (title) VALUES ('Dune')"))
+            connection.execute(text("INSERT INTO books (instance_id) VALUES (1), (1)"))
+            connection.execute(
+                text(
+                    "INSERT INTO pickups (book_id, loaned_to_name, source) "
+                    "VALUES (1, 'Kim', 'desk'), (2, 'Lee', 'desk')"
+                )
+            )
+            connection.commit()
+        schema.upgrade_to(self.REVISION)
+        with engine.connect() as connection:
+            codes = connection.execute(text("SELECT code FROM pickups")).scalars().all()
+
+        assert len(set(codes)) == 2
+        assert all(accession.is_pickup_code(code) for code in codes)

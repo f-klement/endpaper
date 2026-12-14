@@ -9,12 +9,15 @@
 /**
  * The fee a return on the record just wrote, for the desk's popup (Q136).
  *
- * On the record and nowhere else, since the record already shows the
- * viewer what is owed: the counter's own desk shows no money.
+ * On the record, and on a member's phone holding the patron (Q348), since
+ * the member there may see what is owed: the counter's own desk, a
+ * station's included, shows no money. `patron_id` is whom the popup's
+ * payment is for, which a holding phone is told nowhere else.
  */
 export interface AccruedFeeOut {
   amount_minor: number;
   currency: string;
   fee_id: number;
   owed_minor: number;
+  patron_id: number;
 }

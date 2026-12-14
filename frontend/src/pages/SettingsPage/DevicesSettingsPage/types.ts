@@ -1,6 +1,18 @@
 /** Pure helpers the Devices route's components share. */
 
-import type { PrinterOut, StationOut } from "../../../api/generated/model";
+import {
+  PaperSize,
+  type PrinterOut,
+  type StationOut,
+} from "../../../api/generated/model";
+
+/** Each paper by the name it reads by in every language: a sheet size, or a roll's width. */
+export const PAPER_NAMES: Record<PaperSize, string> = {
+  [PaperSize.a4]: "A4",
+  [PaperSize.a5]: "A5",
+  [PaperSize.roll_80]: "80 mm",
+  [PaperSize.roll_58]: "58 mm",
+};
 
 /**
  * What a declared printer is loaded with, as a chip names it: a paper size,
@@ -8,7 +20,7 @@ import type { PrinterOut, StationOut } from "../../../api/generated/model";
  * The server holds exactly one of the two.
  */
 export function printerLoad(printer: PrinterOut): string {
-  return printer.paper?.toUpperCase() ?? printer.stock ?? "";
+  return printer.paper ? PAPER_NAMES[printer.paper] : (printer.stock ?? "");
 }
 
 /**

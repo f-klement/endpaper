@@ -1,4 +1,4 @@
-/** Tests for src/pages/PatronPage: a patron signs in at home, sees their first name, their own loans, the titles they wait for and their contact details, changes those, and signs out. */
+/** Tests for src/pages/PatronPage: a patron signs in at home, sees their first name, their own loans, the titles they wait for, their private list and their contact details, changes those, and signs out. */
 
 import { QueryClient } from "@tanstack/react-query";
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
@@ -31,6 +31,7 @@ const FEES = "/api/patron/fees";
 const CONTACT = "/api/patron/contact";
 const EMAIL = "/api/patron/contact/email";
 const CONFIRM = "/api/patron/contact/email/confirm";
+const LIST = "/api/patron/list";
 
 /** Anna's contact as the server answers it, a mail server configured. */
 const ANNAS_CONTACT = {
@@ -65,6 +66,7 @@ const NOTHING_OUT = {
   loan_limit: null,
   request_limit: null,
   refused_requests: [],
+  paid_by_others: [],
 };
 
 const ANNA = {
@@ -85,6 +87,7 @@ beforeEach(() => {
     .on(ME, { body: ANNA })
     .on(LOANS, { body: NOTHING_OUT }, "GET")
     .on("/api/patron/holds", { body: { waiting: [] } }, "GET")
+    .on(LIST, { body: { titles: [] } }, "GET")
     .on(FEES, { body: NO_FEES }, "GET")
     .on(CONTACT, { body: ANNAS_CONTACT }, "GET")
     .on(SIGN_OUT, { status: 204 }, "POST");
@@ -416,6 +419,7 @@ const ANNAS_CARD = {
   loan_limit: null,
   request_limit: null,
   refused_requests: [],
+  paid_by_others: [],
 };
 
 const RENEW_MOMO = "/api/patron/loans/7/renew";
@@ -877,6 +881,29 @@ describe("PatronPage, the patron's own loans", () => {
 
     expect(screen.queryByText("Not filed")).toBeNull();
   });
+
+  it("tells the patron of a payment another person made at the desk", async () => {
+    const paid = {
+      currency: "EUR",
+      currency_exponent: 2,
+      amount_minor: 450,
+      paid_at: "2026-12-01T10:00:00Z",
+      payer_name: null,
+    };
+    api.on(LOANS, { body: { ...ANNAS_CARD, paid_by_others: [paid] } }, "GET");
+    await openCard();
+
+    expect(screen.getByText("Paid by others at the desk")).toBeInTheDocument();
+    expect(
+      screen.getByText(/EUR 4\.50 paid at the desk by another person$/),
+    ).toBeInTheDocument();
+  });
+
+  it("draws no payments by others while there are none", async () => {
+    await openCard();
+
+    expect(screen.queryByText("Paid by others at the desk")).toBeNull();
+  });
 });
 
 /** Anna's card, answering with these limits. */
@@ -1258,6 +1285,109 @@ describe("PatronPage, the titles the patron waits for", () => {
 
     expect(
       await screen.findByText("The queues are being moved."),
+    ).toBeInTheDocument();
+  });
+});
+
+const KEPT = {
+  id: 31,
+  title: "Momo",
+  author: "Michael Ende",
+  added_at: "2026-12-01T10:00:00Z",
+};
+
+const REMOVE = "/api/patron/list/31";
+
+/** Signed in from the tab's storage, the patron's own list drawn. */
+async function openList(locale: Locale = Locale.en) {
+  sessionStorage.setItem(TOKEN_KEY, "kept-jwt");
+  renderPage(locale);
+  await screen.findByText("Momo");
+}
+
+describe("PatronPage, the patron's own private list", () => {
+  beforeEach(() => {
+    api.on(LIST, { body: { titles: [KEPT] } }, "GET");
+  });
+
+  it("shows a title kept with its author and the day it was kept", async () => {
+    await openList();
+
+    expect(
+      screen.getByRole("heading", { name: "My list" }),
+    ).toBeInTheDocument();
+    expect(screen.getByText("Michael Ende")).toBeInTheDocument();
+    expect(screen.getByText("Kept since December 1, 2026")).toBeInTheDocument();
+  });
+
+  it("says the list is empty when nothing is kept", async () => {
+    api.on(LIST, { body: { titles: [] } }, "GET");
+    sessionStorage.setItem(TOKEN_KEY, "kept-jwt");
+    renderPage();
+
+    expect(
+      await screen.findByText(
+        "No titles on your list yet. Add one from its record in the catalogue.",
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it("removes a title and asks for the list again", async () => {
+    api.on(REMOVE, { status: 204, body: null }, "DELETE");
+    const user = userEvent.setup();
+    await openList();
+    const asked = api.calls.filter((call) => call.url === LIST).length;
+
+    await user.click(
+      screen.getByRole("button", { name: "Remove Momo from your list" }),
+    );
+
+    await waitFor(() =>
+      expect(api.calls.filter((call) => call.url === LIST).length).toBe(
+        asked + 1,
+      ),
+    );
+    expect(api.lastCall(REMOVE, "DELETE")).toBeDefined();
+  });
+
+  it("says a removal that did not go through beside the title", async () => {
+    api.on(
+      REMOVE,
+      { status: 500, body: { detail: "Something went wrong" } },
+      "DELETE",
+    );
+    const user = userEvent.setup();
+    await openList();
+
+    await user.click(
+      screen.getByRole("button", { name: "Remove Momo from your list" }),
+    );
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Could not remove the title. Please try again.",
+    );
+  });
+
+  it("says why the list could not be loaded", async () => {
+    api.on(
+      LIST,
+      { status: 500, body: { detail: "The list is resting" } },
+      "GET",
+    );
+    sessionStorage.setItem(TOKEN_KEY, "kept-jwt");
+    renderPage();
+
+    expect(await screen.findByText("The list is resting")).toBeInTheDocument();
+  });
+
+  it("draws the list in German", async () => {
+    await openList(Locale.de);
+
+    expect(
+      screen.getByRole("heading", { name: "Eigene Liste" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Momo von der Liste entfernen" }),
     ).toBeInTheDocument();
   });
 });

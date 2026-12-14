@@ -16,8 +16,9 @@ import pytest
 
 import lending
 import notifications
+import settings_store
 from database import Base
-from enums import BookFormat, LoanDoor, LoanRequestStatus, OwnershipStatus, PickupState
+from enums import BookFormat, LoanDoor, LoanRequestStatus, OwnershipStatus, PickupState, SettingKey
 from models import Book, BorrowerYear, DigitalReference, Hold, Loan, LoanRequest, Patron, Pickup, TallyMonth
 from shelf import Shelf
 from tests.corpus import application_sources
@@ -914,6 +915,57 @@ class TestIsItIn:
 
         db.refresh(held)
         assert held.state == PickupState.READY
+
+
+def _reshelving_for(db, hours: int, *, library: bool = True) -> None:
+    settings_store.set_value(db, SettingKey.LIBRARY_MODE, "true" if library else "false")
+    settings_store.set_value(db, SettingKey.RESHELVING_HOURS, str(hours))
+    db.commit()
+
+
+class TestBeingReshelved:
+    """A returned copy reads as being reshelved for the library's set hours (ticket 859)."""
+
+    def test_a_copy_back_within_the_time_is_being_reshelved(self, db, admin):
+        _reshelving_for(db, 2)
+        moment = now()
+        row = _book_with_a_loan(db, admin["user"]["id"], title="Back", returned=moment - timedelta(hours=1))
+        assert lending.reshelving_on(db, [row.book_id], moment) == {row.book_id}
+
+    def test_a_copy_back_longer_ago_than_the_time_is_on_the_shelf(self, db, admin):
+        _reshelving_for(db, 2)
+        moment = now()
+        row = _book_with_a_loan(db, admin["user"]["id"], title="Back", returned=moment - timedelta(hours=3))
+        assert lending.reshelving_on(db, [row.book_id], moment) == frozenset()
+
+    def test_nothing_is_being_reshelved_while_the_time_is_left_at_its_default(self, db, admin):
+        settings_store.set_value(db, SettingKey.LIBRARY_MODE, "true")
+        db.commit()
+        moment = now()
+        row = _book_with_a_loan(db, admin["user"]["id"], title="Back", returned=moment - timedelta(minutes=1))
+        assert lending.reshelving_on(db, [row.book_id], moment) == frozenset()
+
+    def test_a_loan_closed_as_lost_is_no_return(self, db, admin):
+        _reshelving_for(db, 2)
+        moment = now()
+        row = _book_with_a_loan(db, admin["user"]["id"], title="Gone", returned=moment - timedelta(hours=1))
+        row.lost_at = row.returned_at
+        db.commit()
+        assert lending.reshelving_on(db, [row.book_id], moment) == frozenset()
+
+    def test_a_copy_put_aside_since_its_return_is_not_being_reshelved(self, db, admin):
+        _reshelving_for(db, 2)
+        moment = now()
+        row = _book_with_a_loan(db, admin["user"]["id"], title="Held", returned=moment - timedelta(hours=1))
+        a_pickup(db, row.book_id, PickupState.READY)
+        assert lending.reshelving_on(db, [row.book_id], moment) == frozenset()
+
+    def test_nothing_is_being_reshelved_outside_library_mode(self, db, admin):
+        """The field is drawn in library mode only, so a household could not turn it off."""
+        _reshelving_for(db, 2, library=False)
+        moment = now()
+        row = _book_with_a_loan(db, admin["user"]["id"], title="Back", returned=moment - timedelta(hours=1))
+        assert lending.reshelving_on(db, [row.book_id], moment) == frozenset()
 
 
 class TestWhereARequestsPickupStands:

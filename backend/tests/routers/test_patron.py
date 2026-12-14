@@ -15,6 +15,7 @@ from sqlalchemy import event, select, update
 import auth_backends
 import circulation
 import fees
+import folding
 import lending
 import mailer
 import main
@@ -51,8 +52,11 @@ from models import (
     Patron,
     PatronAccount,
     PatronCategory,
+    PatronListEntry,
+    PatronMessage,
     PatronSession,
     Pickup,
+    RecordReport,
     Station,
     TallyMonth,
     User,
@@ -1374,6 +1378,23 @@ class TestAPatronAsksForATitle:
     """A signed in patron's request (ticket 825 phase 27): the first copy in by
     shelf is put aside for them, under `circulation.may_file`'s two rules."""
 
+    def test_a_request_from_a_session_at_a_lectern_counts_as_made_there(
+        self, client, admin, db, joined, atlas
+    ):
+        hall = _lectern_token(client, admin)
+        headers = _bearer(_sign_in_at(client, hall)) | _at(hall)
+
+        res = client.post(REQUESTS, json={"book_id": atlas["far"]}, headers=headers)
+
+        assert res.status_code == 201, res.text
+        made = db.scalars(select(TallyMonth.value).where(TallyMonth.measure == "lectern_request")).all()
+        signed_in = db.scalars(select(TallyMonth.detail).where(TallyMonth.measure == "sign_in")).all()
+        assert (made, signed_in) == ([1], ["lectern"])
+
+    def test_a_request_from_home_counts_nothing_made_at_a_lectern(self, client, db, joined, atlas):
+        assert _ask(client, atlas["far"]).status_code == 201
+        assert db.scalars(select(TallyMonth).where(TallyMonth.measure == "lectern_request")).all() == []
+
     def test_the_first_copy_in_by_shelf_is_put_aside_whichever_copy_was_named(
         self, client, db, joined, atlas
     ):
@@ -1976,6 +1997,228 @@ class TestAPatronWithdrawsARequest:
 
         assert res.status_code == 404
         assert db.scalars(select(Pickup.state)).all() == [PickupState.REQUESTED]
+
+
+LIST = "/api/patron/list"
+
+
+def _keep_as(client, username, book_id):
+    return client.post(LIST, json={"book_id": book_id}, headers=_session(client, username))
+
+
+def _list_of(client, username="anna.k") -> list[dict[str, Any]]:
+    res = client.get(LIST, headers=_session(client, username))
+    assert res.status_code == 200, res.text
+    titles: list[dict[str, Any]] = res.json()["titles"]
+    return titles
+
+
+class TestAPatronsPrivateList:
+    """A signed in patron keeps titles on a list of their own (ticket 886)."""
+
+    def test_either_copy_of_a_title_keeps_one_entry_named_by_title_and_author_alone(
+        self, client, joined, atlas
+    ):
+        first = _keep_as(client, "anna.k", atlas["near"])
+        again = _keep_as(client, "anna.k", atlas["far"])
+
+        assert (first.status_code, again.json()["id"]) == (200, first.json()["id"])
+        listed = _list_of(client)
+        assert [row["title"] for row in listed] == ["Atlas"]
+        assert set(listed[0]) == {"id", "title", "author", "added_at"}
+
+    def test_the_latest_kept_is_listed_first(self, client, joined, atlas, clock):
+        _keep_as(client, "anna.k", atlas["near"])
+        clock[0] += timedelta(minutes=1)
+        _keep_as(client, "anna.k", atlas["other"])
+
+        assert [row["title"] for row in _list_of(client)] == ["Dune", "Atlas"]
+
+    def test_two_patrons_never_read_or_remove_each_others_titles(self, client, two, atlas):
+        """Ben keeps Atlas too, so a read of every patron's rows would show anna his entry."""
+        kept = _keep_as(client, "anna.k", atlas["near"]).json()["id"]
+        _keep_as(client, "ben.o", atlas["other"])
+        _keep_as(client, "ben.o", atlas["far"])
+
+        removed = client.delete(f"{LIST}/{kept}", headers=_session(client, "ben.o"))
+
+        assert removed.status_code == 404
+        assert [row["id"] for row in _list_of(client, "anna.k")] == [kept]
+        assert sorted(row["title"] for row in _list_of(client, "ben.o")) == ["Atlas", "Dune"]
+
+    def test_a_copy_the_public_catalogue_does_not_show_is_not_found_and_keeps_nothing(
+        self, client, db, joined, atlas
+    ):
+        db.execute(update(Book).where(Book.id == atlas["other"]).values(is_private=True))
+        db.commit()
+
+        res = _keep_as(client, "anna.k", atlas["other"])
+
+        assert res.status_code == 404
+        assert _list_of(client) == []
+
+    def test_removing_a_title_takes_it_off_the_list(self, client, joined, atlas):
+        kept = _keep_as(client, "anna.k", atlas["near"]).json()["id"]
+
+        res = client.delete(f"{LIST}/{kept}", headers=_session(client))
+
+        assert (res.status_code, _list_of(client)) == (204, [])
+
+    @staticmethod
+    def _atlas_set(db, atlas, **values: Any) -> None:
+        db.execute(update(Book).where(Book.id.in_([atlas["near"], atlas["far"]])).values(**values))
+        db.commit()
+
+    def test_a_title_whose_copies_turned_private_is_not_listed_and_is_listed_again_once_public(
+        self, client, db, joined, atlas
+    ):
+        _keep_as(client, "anna.k", atlas["near"])
+        _keep_as(client, "anna.k", atlas["other"])
+
+        self._atlas_set(db, atlas, is_private=True)
+        hidden = [row["title"] for row in _list_of(client)]
+        self._atlas_set(db, atlas, is_private=False)
+
+        assert (hidden, [row["title"] for row in _list_of(client)]) == (["Dune"], ["Dune", "Atlas"])
+
+    def test_a_title_whose_copies_were_trashed_is_not_listed(self, client, db, joined, atlas):
+        _keep_as(client, "anna.k", atlas["near"])
+        _keep_as(client, "anna.k", atlas["other"])
+
+        self._atlas_set(db, atlas, deleted_at=now())
+
+        assert [row["title"] for row in _list_of(client)] == ["Dune"]
+
+    def test_no_title_is_listed_while_the_catalogue_is_unpublished(self, client, db, joined, atlas):
+        _keep_as(client, "anna.k", atlas["near"])
+        settings_store.set_value(db, SettingKey.PUBLIC_CATALOGUE_ENABLED, "false")
+        db.commit()
+
+        assert _list_of(client) == []
+
+    def test_a_title_a_merge_moved_onto_a_private_keeper_is_not_listed(
+        self, client, db, admin, joined, atlas
+    ):
+        _keep_as(client, "anna.k", atlas["near"])
+        _keep_as(client, "anna.k", atlas["other"])
+        keeper = Book(title="Dune", added_by_user_id=admin["user"]["id"], is_private=True)
+        db.add(keeper)
+        db.commit()
+        loser = db.get(Book, atlas["other"])
+
+        folding.fold(db, keeper, [loser])
+        db.delete(loser)
+        db.commit()
+
+        assert [row["title"] for row in _list_of(client)] == ["Atlas"]
+
+    def test_a_title_kept_twice_at_once_answers_the_entry_the_first_wrote(
+        self, client, joined, atlas, monkeypatch
+    ):
+        first = _keep_as(client, "anna.k", atlas["near"]).json()["id"]
+        looked_up = routers.patron._entry_for
+        calls: list[int] = []
+
+        def not_yet_written(*args: Any) -> PatronListEntry | None:
+            # The first lookup misses as it would for a tap racing the first,
+            # so the insert meets the unique index.
+            calls.append(1)
+            return None if len(calls) == 1 else looked_up(*args)
+
+        monkeypatch.setattr(routers.patron, "_entry_for", not_yet_written)
+        again = _keep_as(client, "anna.k", atlas["far"])
+
+        assert (again.status_code, again.json()["id"]) == (200, first)
+        assert [row["title"] for row in _list_of(client)] == ["Atlas"]
+
+    def test_the_bound_counts_only_this_patrons_own_titles(self, client, two, atlas, monkeypatch):
+        monkeypatch.setattr(routers.patron, "PATRON_LIST_MAX", 1)
+        _keep_as(client, "ben.o", atlas["other"])
+
+        assert _keep_as(client, "anna.k", atlas["near"]).status_code == 200
+
+    def test_a_title_the_catalogue_hides_does_not_count_against_the_bound(
+        self, client, db, joined, atlas, monkeypatch
+    ):
+        monkeypatch.setattr(routers.patron, "PATRON_LIST_MAX", 1)
+        _keep_as(client, "anna.k", atlas["near"])
+        self._atlas_set(db, atlas, is_private=True)
+
+        assert _keep_as(client, "anna.k", atlas["other"]).status_code == 200
+
+    def test_adds_past_the_hourly_ceiling_are_refused(self, client, joined, atlas, monkeypatch):
+        two = SlidingWindowLimiter(RateLimit(max_attempts=2, window_seconds=3600))
+        monkeypatch.setattr(routers.patron, "patron_list_limiter", two)
+
+        codes = [_keep_as(client, "anna.k", atlas["near"]).status_code for _ in range(3)]
+
+        assert codes == [200, 200, 429]
+
+    def test_a_full_list_refuses_the_next_title_and_keeps_the_ones_there(
+        self, client, joined, atlas, monkeypatch
+    ):
+        monkeypatch.setattr(routers.patron, "PATRON_LIST_MAX", 1)
+        _keep_as(client, "anna.k", atlas["near"])
+
+        res = _keep_as(client, "anna.k", atlas["other"])
+
+        assert (res.status_code, res.json()["detail"]["code"]) == (409, "list_full")
+        assert [row["title"] for row in _list_of(client)] == ["Atlas"]
+
+
+REPORTS = "/api/patron/reports"
+
+
+def _reports(db) -> list[tuple[int, int, str]]:
+    columns = (RecordReport.book_id, RecordReport.patron_id, RecordReport.body)
+    rows = db.execute(select(*columns).order_by(RecordReport.id))
+    return [tuple(row) for row in rows]
+
+
+class TestAPatronReportsAProblemWithARecord:
+    """Ticket 887: a signed in patron's report is stored for staff, by the copy it names."""
+
+    def test_a_report_on_a_copy_the_catalogue_shows_is_stored_with_its_patron_trimmed(
+        self, client, db, joined, atlas
+    ):
+        body = {"book_id": atlas["far"], "body": "  Wrong year. "}
+
+        res = client.post(REPORTS, json=body, headers=_session(client))
+
+        assert res.status_code == 204, res.text
+        assert _reports(db) == [(atlas["far"], joined, "Wrong year.")]
+
+    def test_a_private_copy_is_a_404_and_stores_nothing(self, client, admin, db, joined, atlas):
+        private = a_private_copy_of(client, admin["headers"], db, atlas["other"])
+
+        res = client.post(REPORTS, json={"book_id": private, "body": "Wrong year."}, headers=_session(client))
+
+        assert (res.status_code, _reports(db)) == (404, [])
+
+    @pytest.mark.parametrize("body", ["   ", "x" * 1001])
+    def test_a_blank_or_overlong_report_is_refused(self, client, db, joined, atlas, body):
+        res = client.post(REPORTS, json={"book_id": atlas["far"], "body": body}, headers=_session(client))
+
+        assert (res.status_code, _reports(db)) == (422, [])
+
+    def test_the_sixth_report_in_an_hour_is_a_429(self, client, db, joined, atlas):
+        headers = _session(client)
+        bodies = [{"book_id": atlas["far"], "body": f"Fault {n}"} for n in range(6)]
+        sent = [client.post(REPORTS, json=body, headers=headers).status_code for body in bodies]
+
+        assert (sent, len(_reports(db))) == ([204] * 5 + [429], 5)
+
+    def test_a_refused_report_counts_against_the_hour_as_well(self, client, admin, db, joined, atlas):
+        headers = _session(client)
+        private = a_private_copy_of(client, admin["headers"], db, atlas["other"])
+        refused = [
+            client.post(REPORTS, json={"book_id": private, "body": f"Fault {n}"}, headers=headers).status_code
+            for n in range(5)
+        ]
+
+        res = client.post(REPORTS, json={"book_id": atlas["far"], "body": "Wrong year."}, headers=headers)
+
+        assert (refused, res.status_code, _reports(db)) == ([404] * 5, 429, [])
 
 
 FEES = "/api/patron/fees"
@@ -2730,3 +2973,56 @@ class TestMyContact:
         answers = [_ask_for(client, headers).status_code for _ in range(11)]
 
         assert answers == [202] * 10 + [429]
+
+
+def _logged(db) -> list[tuple[int, str]]:
+    db.expire_all()
+    return [(row.patron_id, row.kind) for row in db.query(PatronMessage).order_by(PatronMessage.id)]
+
+
+class TestTheMessageLog:
+    """Every mail sent to a patron is logged on their record once the server took it (ticket 891, Q353)."""
+
+    def test_a_forgotten_password_mail_is_logged_as_a_reset_code(self, client, db, anna, mail):
+        _forgot(client, "anna.k")
+
+        assert _logged(db) == [(anna, "reset_code")]
+
+    def test_a_reset_redeemed_logs_the_password_changed_notice(self, client, db, anna, mail):
+        _forgot(client, "anna.k")
+
+        _reset(client, _code_in(mail[0][2]))
+
+        assert _logged(db) == [(anna, "reset_code"), (anna, "password_changed")]
+
+    def test_a_password_changed_while_signed_in_logs_its_notice(self, client, db, anna, mail):
+        body = {"old_password": GOOD, "password": NEW, "password_again": NEW}
+
+        client.post("/api/patron/password", json=body, headers=_session(client))
+
+        assert _logged(db) == [(anna, "password_changed")]
+
+    def test_a_patrons_own_phone_change_logs_the_contact_notice(self, client, db, anna, mail):
+        client.patch(CONTACT, json={"phone": "+43 1 234"}, headers=_session(client))
+
+        assert _logged(db) == [(anna, "contact_changed")]
+
+    def test_a_change_of_address_logs_its_code_and_then_the_old_address_told(self, client, db, anna, mail):
+        headers = _session(client)
+        _ask_for(client, headers)
+
+        client.post(CONFIRM, json={"code": _code_mailed(mail[0][2])}, headers=headers)
+
+        assert _logged(db) == [(anna, "email_code"), (anna, "email_changed")]
+
+    def test_a_forgotten_password_mail_the_server_refused_is_not_logged(
+        self, client, db, anna, mail, monkeypatch
+    ):
+        def refused(*_args: object) -> None:
+            raise OSError("unreachable")
+
+        monkeypatch.setattr(mailer, "send", refused)
+
+        _forgot(client, "anna.k")
+
+        assert _logged(db) == []

@@ -202,6 +202,14 @@ def one_line_without_any_control_character(value: str) -> str:
     return one_line(value.translate(_CONTROL_CHARACTERS))
 
 
+def a_line_or_nothing(value: str | None) -> str | None:
+    """`one_line_without_invisible_characters`, or null where nothing is left,
+    so a cleared field clears its column rather than storing a blank."""
+    if value is None:
+        return None
+    return one_line_without_invisible_characters(value) or None
+
+
 def lines_without_invisible_characters(value: str) -> str:
     """Text of many lines, with the characters that have no width removed and
     every line break written as one newline; the ends trimmed.

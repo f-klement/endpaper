@@ -37,6 +37,10 @@ class DeskCopyOut(BaseModel):
     accession: str | None = None
     location: str | None = None
     is_out: bool
+    #: Back from a loan within the library's reshelving time and neither out
+    #: nor put aside since (`lending.reshelving_on`): on its way back to the
+    #: shelf. Always false while the time is 0, the default.
+    is_reshelving: bool = False
     due_at: UtcDateTime | None = None
     is_overdue: bool = False
     #: Renewals made on the open loan; 0 when the copy is in.

@@ -3566,6 +3566,31 @@ class TestAReadingRoomSurvives:
         assert self._kept(db)[1] == [False]
 
 
+class TestAMoveRuleSurvives:
+    """Ticket 869: a New shelf made before the shelf it moves to names a higher
+    id, which the restore must take after every row is in."""
+
+    def test_a_round_trip_returns_a_rule_naming_a_later_shelf(self, client, admin, db):
+        from models import Collection
+
+        new = Collection(name="New")
+        db.add(new)
+        db.flush()
+        fiction = Collection(name="Fiction")
+        db.add(fiction)
+        db.flush()
+        new.moves_after_days, new.moves_to_collection_id = 30, fiction.id
+        db.commit()
+        data = client.get("/api/backup", headers=admin["headers"]).content
+
+        res = _restore(client, admin, data)
+
+        assert res.status_code == 200, res.text
+        db.expire_all()
+        kept = {row.name: (row.moves_after_days, row.moves_to_collection_id) for row in db.query(Collection)}
+        assert kept["New"] == (30, db.query(Collection).filter_by(name="Fiction").one().id)
+
+
 class TestTheLibrarysMailTextsSurvive:
     """Ticket 920: the library's wording of its mail comes back with who saved it,
     and an archive taken before the table existed restores with none."""
@@ -3617,6 +3642,29 @@ class TestTheLibrarysMailTextsSurvive:
 
         assert res.status_code == 200, res.text
         assert self._kept(db) == []
+
+
+class TestRestoringACopysOwnNumberKey:
+    """`books.call_number_key` is derived, by an ORM hook a restore's Core
+    insert never fires (`backup._file_the_own_number`). A wrong key files the
+    copy out of place on both shelf orders with nothing else to see."""
+
+    NUMBER = "BF75"
+
+    def test_a_key_that_disagrees_with_its_number_is_recomputed(self, client, admin, library, db):
+        db.add(Book(title="Shelved apart", added_by_user_id=None, call_number=self.NUMBER))
+        db.commit()
+        data = client.get("/api/backup", headers=admin["headers"]).content
+        manifest = read_manifest(data)
+        for row in manifest["tables"]["books"]:
+            row["call_number_key"] = "aaa"
+
+        res = TestRestoringTheShelfKey._restore(client, admin, data, manifest)
+
+        assert res.status_code == 200, res.text
+        db.expire_all()
+        restored = db.query(Book).filter(Book.call_number == self.NUMBER).one()
+        assert restored.call_number_key == filing.LIBRARY_OF_CONGRESS.sort_key(self.NUMBER)
 
 
 class TestRestoringTheShelfKey:

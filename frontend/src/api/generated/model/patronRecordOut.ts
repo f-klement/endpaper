@@ -5,6 +5,8 @@
  * Catalogue, lend and track a collection of books, on the shelf and in files, shared by the people who use it.
  * OpenAPI spec version: 1.0.0
  */
+import type { PaidByAnotherOut } from "./paidByAnotherOut.ts";
+import type { PatronMessageOut } from "./patronMessageOut.ts";
 import type { PatronNoteOut } from "./patronNoteOut.ts";
 import type { RecordFeeOut } from "./recordFeeOut.ts";
 import type { RecordLoanOut } from "./recordLoanOut.ts";
@@ -25,10 +27,14 @@ export interface PatronRecordOut {
   history: RecordLoanOut[];
   history_more: boolean;
   id: number;
+  messages: PatronMessageOut[];
+  messages_more: boolean;
   notes: PatronNoteOut[];
   open_fees: RecordFeeOut[];
   open_loans: RecordLoanOut[];
   owed_minor: number;
+  paid_by_others: PaidByAnotherOut[];
   refused_requests: RefusedRequestOut[];
+  renews_free: boolean;
   surname: string;
 }

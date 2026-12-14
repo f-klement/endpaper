@@ -35,6 +35,9 @@ TREE_GUARDS = {
     "TestWhatSilenceIsJudgedOn": ("suite_modules",),
 }
 
+#: The guards here a builder runs before each commit, the structural run (`corpus.py`).
+STRUCTURAL_GUARDS = ("TestEveryTestFileHasARowAndRuns",)
+
 TESTS = Path(__file__).resolve().parent
 REGISTER = TESTS / "COVERAGE.md"
 

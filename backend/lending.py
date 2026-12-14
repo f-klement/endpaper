@@ -105,7 +105,9 @@ from sqlalchemy.orm import Query, Session, aliased, contains_eager, joinedload, 
 from sqlalchemy.orm.util import AliasedClass
 from sqlalchemy.sql.elements import ColumnElement, UnaryExpression
 
+import accession
 import notifications
+import printing
 import settings_store
 import tallies
 from database import hold_book_ceilings, log_on_commit
@@ -140,7 +142,7 @@ from models import (
     settled_minor,
 )
 from models import Collection as ShelfCollection
-from schemas.settings import MAX_HOLD_PAUSE_DAYS, MIN_HOLD_PAUSE_DAYS
+from schemas.settings import MAX_HOLD_PAUSE_DAYS, MAX_RESHELVING_HOURS, MIN_HOLD_PAUSE_DAYS
 from shelf import Loading, Shelf, held_copies_of, joined_station, private_among
 
 logger = logging.getLogger("endpaper.lending")
@@ -435,6 +437,16 @@ class Loans:
         for it: a fee's bill names such a loan as withheld and nothing more.
         """
         return {loan.id: loan for loan in self._query.filter(Loan.id.in_(loan_ids))}
+
+    def holds_a_loan_of(self, book_id: int) -> bool:
+        """Whether this scope holds any loan of this Book.
+
+        For the desk's return rescan, `back_since(...).holds_a_loan_of(...)`:
+        a terminal read here keeps that caller off `as_query`, whose callers
+        are counted (`tests/test_lending.py`) because a query handed out can
+        write `returned_at` again past this door.
+        """
+        return self._query.filter(Loan.book_id == book_id).first() is not None
 
     def to_patrons(self, patron_ids: Collection[int]) -> dict[int, list[Loan]]:
         """The loans in this scope that went to each of these patrons, oldest first.
@@ -1448,6 +1460,40 @@ def unavailable_on(db: Session, book_ids: Collection[int], now: datetime) -> fro
     return frozenset(db.scalars(lent.union(held)))
 
 
+def reshelving_hours(db: Session) -> int:
+    """How many hours a returned copy reads as being reshelved, an admin's setting; 0 is off (ticket 859)."""
+    return settings_store.get_int(db, SettingKey.RESHELVING_HOURS, minimum=0, maximum=MAX_RESHELVING_HOURS)
+
+
+def reshelving_on(db: Session, book_ids: Collection[int], now: datetime) -> frozenset[int]:
+    """Which of these Books are being reshelved at `now` (ticket 859): back from a loan
+    within `reshelving_hours`, and neither out nor put aside since.
+
+    **A label, never a lock.** A copy being reshelved is in to `unavailable_on`,
+    so it is lent, captured for a hold and counted in as any other: Koha's cart
+    and Evergreen's Reshelving status both lend from the cart. Only the desk's
+    copy list reads it, at the desk and at a joined station for the copies a
+    scan names, never a listing or a public page, so the public answer keeps
+    its three values (issue #29).
+
+    **Library mode only**, where its setting is drawn: a household that left
+    library mode has no field to turn it off. **A loan closed as lost is not a
+    return**: its copy left the shelf. Read off the loans alone, so a setting
+    changed takes effect at once, with nothing to sweep. A raw select by ids
+    rather than `Loans.back_since`, as `unavailable_on`: no viewer, for
+    `open_on`'s reason, and the ids are all it returns. No statement past the
+    settings' while it is off or the set is empty.
+    """
+    ids = frozenset(book_ids)
+    hours = reshelving_hours(db) if ids and settings_store.library_mode(db) else 0
+    if not hours:
+        return frozenset()
+    back = select(Loan.book_id).where(
+        Loan.book_id.in_(ids), Loan.lost_at.is_(None), Loan.returned_at >= now - timedelta(hours=hours)
+    )
+    return frozenset(db.scalars(back)) - unavailable_on(db, ids, now)
+
+
 def live_pickups_on(db: Session, book_ids: Collection[int], now: datetime) -> dict[int, Pickup]:
     """The live pickup holding each of these Books at `now`, by book id.
 
@@ -1534,10 +1580,13 @@ def _minutes(start: datetime, end: datetime) -> int:
 def _filed(db: Session, pickup: Pickup | None, now: datetime) -> Pickup | None:
     """Count `pickup` filed under its door, where one was put aside. Returns it.
 
-    For a new request only: `pass_on` moves one already counted to another copy.
+    For a new request only: `pass_on` moves one already counted to another
+    copy, and queues its slip itself. Every pickup filed queues its slip here
+    while the switch is on (`printing.slip_filed`).
     """
     if pickup is not None:
         tallies.count_copy(db, tallies.Measure.PICKUP_FILED, pickup.book, now, detail=str(pickup.source))
+        printing.slip_filed(db, pickup.id, now)
     return pickup
 
 
@@ -1852,6 +1901,8 @@ def pass_on(db: Session, closed: Pickup, book_id: int, now: datetime) -> Pickup 
         now,
     )
     if pickup is not None:
+        # The copy changed, so the slip the closed pickup printed names the wrong one.
+        printing.slip_filed(db, pickup.id, now)
         db.execute(
             update(Hold)
             .where(Hold.pickup_id == closed.id)
@@ -1994,7 +2045,28 @@ def inbox(shelf: Shelf, tab: InboxTab, sort: InboxSort, now: datetime) -> list[I
     in the bin, is never listed. The collection is named for a copy the
     viewer sees, which `Shelving`'s rule allows.
     """
+    query = _inbox_rows(shelf).filter(_on_tab(tab, now)).order_by(*_inbox_order(sort)).limit(INBOX_MAX)
+    return [InboxRow(*row) for row in query.all()]
+
+
+def slip_rows(shelf: Shelf, pickup_ids: Collection[int]) -> list[InboxRow]:
+    """The live pickups among `pickup_ids` as the inbox reads them, by surname: what their slips print.
+
+    Through the caller's Shelf for `inbox`'s reason. A closed pickup is left
+    out whatever its date, so a slip is never printed for one nobody fetches.
+    In the stack order's input order (Q117): surname, given names, requested at.
+    """
     query = (
+        _inbox_rows(shelf)
+        .filter(Pickup.id.in_(pickup_ids), Pickup.state.in_(LIVE_PICKUP_STATES))
+        .order_by(*_inbox_order(InboxSort.SURNAME))
+    )
+    return [InboxRow(*row) for row in query.all()]
+
+
+def _inbox_rows(shelf: Shelf) -> Query[Any]:
+    """Each pickup on a copy this Shelf holds, with its copy's facts and its borrower."""
+    return (
         shelf.select(
             Pickup,
             Book.id,
@@ -2010,11 +2082,26 @@ def inbox(shelf: Shelf, tab: InboxTab, sort: InboxSort, now: datetime) -> list[I
         .outerjoin(ShelfCollection, ShelfCollection.id == Book.collection_id)
         .outerjoin(Patron, Patron.id == Pickup.loaned_to_patron_id)
         .outerjoin(User, User.id == Pickup.loaned_to_user_id)
-        .filter(_on_tab(tab, now))
-        .order_by(*_inbox_order(sort))
-        .limit(INBOX_MAX)
     )
-    return [InboxRow(*row) for row in query.all()]
+
+
+def patron_of_pickup_code(db: Session, scanned: str) -> int | None:
+    """The patron a live pickup carrying the code `scanned` reads as is for; None for anything else.
+
+    What the slip's second barcode opens at the desk (Q113). **A closed
+    pickup's code names nobody**, so a slip left in a returned book reads as
+    whatever else the scan might be, and so does a member's or a typed name's
+    pickup, which has no patron record to open. A scan without a pickup
+    code's shape and check costs no query.
+    """
+    if not accession.is_pickup_code(scanned):
+        return None
+    code = accession.without_wedge_noise(scanned).upper()
+    return db.scalar(
+        select(Pickup.loaned_to_patron_id).where(
+            Pickup.code == code, Pickup.state.in_(LIVE_PICKUP_STATES), Pickup.loaned_to_patron_id.is_not(None)
+        )
+    )
 
 
 def inbox_counts(shelf: Shelf, now: datetime) -> dict[InboxTab, int]:

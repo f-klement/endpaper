@@ -283,3 +283,70 @@ describe("CardDialog", () => {
     });
   });
 });
+
+const JOBS = "/api/print/jobs";
+
+function stubQueue() {
+  api.on(
+    JOBS,
+    {
+      status: 201,
+      body: {
+        id: 4,
+        items: 1,
+        queued_at: "2026-12-11T09:00:00Z",
+        role: "library_card",
+        state: "due",
+      },
+    },
+    "POST",
+  );
+}
+
+async function send(name = "Send to the label printer") {
+  fireEvent.click(screen.getByRole("button", { name }));
+  await pass(0);
+}
+
+describe("CardDialog sending to the label printer", () => {
+  it("queues the patrons the plan places as one card job", async () => {
+    stubQueue();
+    await openDialog();
+    await send();
+    expect(api.lastCall(JOBS, "POST")?.body).toEqual({
+      role: "library_card",
+      patron_ids: [3],
+    });
+    expect(screen.getByText("Queued for the printer: 1.")).toBeInTheDocument();
+  });
+
+  it("offers no send while the plan places nobody", async () => {
+    api.on(PLAN, { body: { ...PLAN_OUT, cards: [], printable: 0 } }, "POST");
+    await openDialog();
+    expect(
+      screen.getByRole("button", { name: "Send to the label printer" }),
+    ).toBeDisabled();
+  });
+
+  it("says the send failed", async () => {
+    api.on(
+      JOBS,
+      { status: 403, body: { detail: "Only an admin prints cards" } },
+      "POST",
+    );
+    await openDialog();
+    await send();
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "Only an admin prints cards",
+    );
+  });
+
+  it("sends in German", async () => {
+    stubQueue();
+    await openDialog(Locale.de);
+    await send("An den Etikettendrucker senden");
+    expect(
+      screen.getByText("Für den Drucker eingereiht: 1."),
+    ).toBeInTheDocument();
+  });
+});

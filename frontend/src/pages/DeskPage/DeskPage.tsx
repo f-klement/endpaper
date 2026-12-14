@@ -17,7 +17,7 @@ import { useLibraryMode, useWaitingAtTheDesk } from "../../app/hooks";
 import { ApiError } from "../../api/mutator";
 import { Button, ConfirmDialog, errorText } from "../../components";
 import { useTranslation, type MessageKey } from "../../i18n";
-import { routeScan } from "../../lib/scanRouting";
+import { routeScan, type Destination } from "../../lib/scanRouting";
 import {
   BarcodeScanner,
   DeskCopyList,
@@ -27,11 +27,14 @@ import {
   type StripMode,
 } from "../components";
 import FeesDue from "./components/FeesDue";
+import HeldPatron from "./components/HeldPatron";
 import {
   useCardRead,
   useDesk,
+  useDeskHold,
   type DeskTarget,
   type UseCardReadResult,
+  type UseDeskHoldResult,
   type UseDeskResult,
 } from "./hooks";
 import type { DeskMode } from "./types";
@@ -134,6 +137,11 @@ interface DeskPageProps {
  * **Used here is a mode in library mode**: a copy read in the building and
  * left for the desk is counted as a use without a loan (analytics A16), for
  * the statistics alone: nothing about the copy changes.
+ *
+ * **A hold code off a patron's record holds that patron here** (ticket 825
+ * phase 9, Q137): every copy scanned then is returned or lent for them, as on
+ * the record, until Let go, a card, another mode, or ten minutes with no
+ * scan (Q347).
  */
 export default function DeskPage({
   canCheckOut,
@@ -148,24 +156,27 @@ export default function DeskPage({
   const [draft, setDraft] = useState("");
   const held = useHeldCard();
   const cardRead = useCardRead();
-  const scan = useDeskScans(mode, held, desk, cardRead);
+  const holding = useDeskHold();
+  const scan = useDeskScans(mode, held, desk, cardRead, holding);
   const [camera, setCamera] = useState(false);
   const canDeclare = isAdmin || atStation;
   const codeField = useRef<HTMLInputElement>(null);
 
+  // A mode chosen under a hold lets go of it: a held scan returns or lends by
+  // the copy's state alone, so the mode shown would not be the one done.
   function changeMode(next: DeskMode) {
     setMode(next);
     setDraft("");
     scan.clearLocal();
-    held.clear();
+    scan.letGoOfPatron();
   }
 
-  // Typing in the card field lets go of the card held, so a copy scanned
-  // before the typed card is committed is refused rather than lent on the
-  // previous patron's.
+  // Typing in the card field lets go of the patron held, card or hold, so a
+  // copy scanned before the typed card is committed is refused rather than
+  // lent on the previous patron's.
   function typeCard(value: string) {
     setDraft(value);
-    held.clear();
+    scan.letGoOfPatron();
   }
 
   function commitDraft() {
@@ -228,9 +239,10 @@ export default function DeskPage({
       </form>
 
       {camera && (
-        <BarcodeScanner active reads="labels" onDetected={scan.scanned} />
+        <BarcodeScanner active reads="desk" onDetected={scan.scanned} />
       )}
       <Feedback
+        holding={holding}
         local={scan.local}
         desk={desk}
         card={held.card}
@@ -316,17 +328,29 @@ function useDeskScans(
   held: ReturnType<typeof useHeldCard>,
   desk: UseDeskResult,
   cardRead: UseCardReadResult,
+  holding: UseDeskHoldResult,
 ) {
   const [local, setLocal] = useState<MessageKey | null>(null);
   const lastRead = useRef({ code: "", at: 0 });
   // A scan to declare lost waits here for its confirmation.
   const [asking, setAsking] = useState<AskedCopy | null>(null);
 
+  // The desk holds one patron, however they came: a card scanned or typed,
+  // or a hold code. Each lets go of the one before, a hold whose code is
+  // still being spent included, so every lend reads the one patron held and
+  // none goes to a patron the screen no longer shows.
+  function letGoOfPatron() {
+    held.clear();
+    holding.letGo();
+  }
+
   // A card is checkout's alone: in return or renew it names no copy, and
-  // sending it would be worded as a code nothing carries.
+  // sending it would be worded as a code nothing carries. It still ends a
+  // hold: it says another patron is at the desk.
   function takeCard(card: string) {
-    if (mode === "checkout") holdCard(card);
-    else setLocal("desk.refused.cardHere");
+    if (mode === "checkout") return holdCard(card);
+    letGoOfPatron();
+    setLocal("desk.refused.cardHere");
   }
 
   // A card answers "Scan the card first.", so that alert goes with it. Held
@@ -334,6 +358,7 @@ function useDeskScans(
   // every member's in library mode.
   function holdCard(card: string) {
     setLocal(null);
+    letGoOfPatron();
     held.hold(card);
     cardRead.read(card);
   }
@@ -354,6 +379,22 @@ function useDeskScans(
     desk.act({ mode: "lost", target, cardNumber: "" });
   }
 
+  // A hold code holds its patron and a card holds theirs, each in place of
+  // the one before (`letGoOfPatron`); under a hold a copy goes to the patron
+  // held. The card held before a code is let go of here rather than by
+  // `letGoOfPatron`, whose Let go would forget the hold a repeat of its own
+  // code must keep; kept, the card would outlive the hold, since every scan
+  // under it touches the card, and take the next copy after Let go.
+  function routed(destination: Destination) {
+    if (destination.to === "hold") {
+      setLocal(null);
+      held.clear();
+      return holding.take(destination.code);
+    }
+    if (destination.to === "card") return takeCard(destination.card);
+    readOtherwise(destination, holding, sendCopy);
+  }
+
   // A read under the declare question is dropped: a neighbouring label in
   // the camera's view would otherwise replace the copy asked about, and
   // Confirm would declare that one and charge its patron.
@@ -364,15 +405,13 @@ function useDeskScans(
     lastRead.current = { code: read, at: now };
     if (repeat) return;
     held.touch();
-    const destination = routeScan("circulate", read);
-    if (destination.to === "card") takeCard(destination.card);
-    else if (destination.to === "desk")
-      sendCopy({ scanned: destination.scanned });
+    routed(routeScan("circulate", read));
   }
 
   return {
     local,
     clearLocal: () => setLocal(null),
+    letGoOfPatron,
     holdCard,
     sendCopy,
     scanned,
@@ -380,6 +419,23 @@ function useDeskScans(
     declare,
     dropAsking: () => setAsking(null),
   };
+}
+
+/**
+ * A read that is neither a hold code nor a card: a copy goes to the patron
+ * held where a hold is live, and is sent as the mode says otherwise. Any read
+ * clears what a hold that ended left on the screen.
+ */
+function readOtherwise(
+  destination: Destination,
+  holding: UseDeskHoldResult,
+  sendCopy: (target: DeskTarget) => void,
+) {
+  const holdingNow = holding.until !== null;
+  if (!holdingNow && holdShown(holding)) holding.letGo();
+  if (destination.to !== "desk") return;
+  if (holdingNow) holding.scan({ scanned: destination.scanned });
+  else sendCopy({ scanned: destination.scanned });
 }
 
 /**
@@ -455,14 +511,19 @@ function FeesMark({
   );
 }
 
-/** The desk's own refusal where it made one; the server's answer otherwise. */
+/**
+ * The hold where the desk shows it (`holdShown`); else the desk's own refusal
+ * where it made one, and the server's answer otherwise.
+ */
 function Feedback({
+  holding,
   local,
   desk,
   card,
   mayPassALimit,
   onPick,
 }: {
+  holding: UseDeskHoldResult;
   local: MessageKey | null;
   desk: UseDeskResult;
   card: string;
@@ -470,6 +531,8 @@ function Feedback({
   onPick: (bookId: number) => void;
 }) {
   const { t } = useTranslation();
+  if (holdShown(holding))
+    return <HeldPatron holding={holding} mayOverride={mayPassALimit} />;
   if (local) return <p role="alert">{t(local)}</p>;
   return (
     <>
@@ -477,6 +540,14 @@ function Feedback({
       <Answer desk={desk} onPick={onPick} />
     </>
   );
+}
+
+/**
+ * Whether the desk shows the hold rather than its own answer: while a patron
+ * is held, and after a hold ends or a code is refused, until the next scan.
+ */
+function holdShown(holding: UseDeskHoldResult): boolean {
+  return holding.until !== null || holding.ended || holding.error != null;
 }
 
 function labelOf(mode: DeskMode): MessageKey {

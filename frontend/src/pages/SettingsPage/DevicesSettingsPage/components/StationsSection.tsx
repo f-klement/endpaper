@@ -5,7 +5,7 @@ import {
   type StationOut,
   type UserOut,
 } from "../../../../api/generated/model";
-import { Button, ErrorState, Spinner } from "../../../../components";
+import { Button, ErrorState, QrCode, Spinner } from "../../../../components";
 import { useTranslation, type Translate } from "../../../../i18n";
 import { clockTime, numericDate, timeAgo } from "../../../../lib/date";
 import type {
@@ -18,7 +18,6 @@ import type {
 } from "../hooks";
 import { judgedAt, printerLoad } from "../types";
 import DeviceModal from "./DeviceModal";
-import QrCode from "./QrCode";
 
 interface StationsSectionProps {
   stations: StationOut[];

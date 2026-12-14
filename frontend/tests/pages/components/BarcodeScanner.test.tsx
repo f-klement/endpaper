@@ -65,6 +65,19 @@ function askedVideo(): MediaTrackConstraints {
   return video;
 }
 
+/** Whether a scanner reading `reads` asks the decoder for QR codes. */
+async function looksForAQrCode(reads: "labels" | "desk"): Promise<boolean> {
+  readerArgs.mockClear();
+  const { unmount } = renderLocalised(
+    <BarcodeScanner active reads={reads} onDetected={vi.fn<OnDetected>()} />,
+  );
+  await waitFor(() => expect(readerArgs).toHaveBeenCalled());
+  unmount();
+  return (readerArgs.mock.calls[0]![0] as Map<string, string[]>)
+    .get("POSSIBLE_FORMATS")!
+    .includes("QR_CODE");
+}
+
 describe("readCode", () => {
   it("reports an accession number as read when it reads labels", () => {
     expect(readCode(mint(42), "labels")).toBe(mint(42));
@@ -80,6 +93,20 @@ describe("readCode", () => {
 
   it("reports a library card as read when it reads labels", () => {
     expect(readCode("41234567895", "labels")).toBe("41234567895");
+  });
+
+  it("reports a desk hold code, upper cased, when it reads for the desk", () => {
+    expect(readCode("hold0123456789abcdefghjk", "desk")).toBe(
+      "HOLD0123456789ABCDEFGHJK",
+    );
+  });
+
+  it("does not report a desk hold code when it reads labels", () => {
+    expect(readCode("HOLD0123456789ABCDEFGHJK", "labels")).toBeNull();
+  });
+
+  it("reports a library card as read when it reads for the desk", () => {
+    expect(readCode("41234567895", "desk")).toBe("41234567895");
   });
 
   it("does not report a library card when it reads books", () => {
@@ -143,6 +170,13 @@ describe("what the camera is asked for", () => {
     );
     expect(formats).toEqual(expect.arrayContaining([...ACCESSION_FORMATS]));
     expect(formats).toContain("EAN_13");
+  });
+
+  it("looks for a QR code at the desk alone, where a record's hold code is read", async () => {
+    expect([
+      await looksForAQrCode("labels"),
+      await looksForAQrCode("desk"),
+    ]).toEqual([false, true]);
   });
 
   it("works harder per frame, because book barcodes are creased and curved", async () => {

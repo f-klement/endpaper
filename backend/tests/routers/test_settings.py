@@ -17,6 +17,7 @@ import targets
 from enums import CatalogueSource, Disposition, OverdueNotifyReason, OverdueSender, SettingKey
 from routers import settings as settings_router
 from schemas import RecoveryPhraseOut
+from schemas.settings import MAX_RESHELVING_HOURS
 from tests.conftest import forget_any_encryption_key
 from tests.helpers import JPEG_BYTES, NOT_AN_IMAGE, PNG_BYTES, WEBP_BYTES, store_plaintext
 
@@ -787,6 +788,16 @@ class TestOverdueWebhookSettings:
         before = client.get("/api/settings", headers=admin["headers"]).json()["hold_pause_max_days"]
         after = client.put("/api/settings", json={"hold_pause_max_days": 30}, headers=admin["headers"]).json()
         assert (before, after["hold_pause_max_days"]) == (90, 30)
+
+    def test_the_reshelving_time_reads_zero_until_an_admin_sets_it(self, client, admin):
+        before = client.get("/api/settings", headers=admin["headers"]).json()["reshelving_hours"]
+        after = client.put("/api/settings", json={"reshelving_hours": 4}, headers=admin["headers"]).json()
+        assert (before, after["reshelving_hours"]) == (0, 4)
+
+    @pytest.mark.parametrize("hours", [-1, MAX_RESHELVING_HOURS + 1])
+    def test_a_reshelving_time_outside_zero_to_a_week_is_refused(self, client, admin, hours):
+        res = client.put("/api/settings", json={"reshelving_hours": hours}, headers=admin["headers"])
+        assert res.status_code == 422
 
     def test_the_digests_inbox_line_is_off_until_an_admin_turns_it_on(self, client, admin):
         before = client.get("/api/settings", headers=admin["headers"]).json()["digest_inbox_line_enabled"]

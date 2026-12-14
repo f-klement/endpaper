@@ -727,4 +727,5 @@ export const PRINT_ROLE_LABELS: Record<PrintRole, MessageKey> = {
   [PrintRole.spine_label]: "print.role.spineLabel",
   [PrintRole.item_label]: "print.role.itemLabel",
   [PrintRole.library_card]: "print.role.libraryCard",
+  [PrintRole.overdue_notice]: "print.role.overdueNotice",
 };

@@ -10,12 +10,15 @@ import pytest
 from fastapi.dependencies.models import Dependant
 from fastapi.routing import APIRoute, iter_route_contexts
 from sqlalchemy import delete, func, select, update
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, OperationalError
 
+import accounts
+import auth
 import labels
 import main
 import settings_store
 import stations
+import tallies
 from accounts import now
 from auth import (
     COVER_COOKIE_NAME,
@@ -31,7 +34,7 @@ from auth import (
     is_station_route,
 )
 from enums import PaperSize, SettingKey, StationKind
-from models import Book, DeviceAsk, Printer, Station, User
+from models import Book, DeviceAsk, Printer, Station, TallyDay, TallyMonth, User
 from ratelimit import DEVICE_ASK_LIMIT
 from routers.stations import NOT_A_LIBRARY, UNDER_PROXY
 from routers.visit import VISIT_PREFIX
@@ -72,6 +75,9 @@ STATION_ROUTES = {
     ("POST", "/api/loans/desk/lost"),
     # A use in the building recorded without a loan (analytics A16): a shelf action, as a return is.
     ("POST", "/api/loans/desk/use"),
+    # A station in Desk mode spends a desk hold code and scans for the held patron (Q137, Q348).
+    ("POST", "/api/loans/desk/hold"),
+    ("POST", "/api/loans/desk/held"),
     ("GET", "/api/patrons/{patron_id}/fees"),
     ("POST", "/api/patrons/{patron_id}/payments"),
     ("POST", "/api/patrons/{patron_id}/card-fee"),
@@ -985,6 +991,76 @@ class TestWhenADeviceWasLastSeen:
     def test_a_lecterns_visit_stamps_it(self, client, admin, library, db):
         assert client.get(f"{VISIT_PREFIX}/books", headers=_join_lectern(client, admin)).status_code == 200
         assert _seen(db) is not None
+
+
+def _tallied(db) -> dict[str, int]:
+    """Each measure's month rows summed, whatever their detail."""
+    rows = db.query(TallyMonth.measure, func.sum(TallyMonth.value)).group_by(TallyMonth.measure)
+    return dict(rows.all())
+
+
+class TestWhatADeviceCounts:
+    """DEV2, DEV6 and DEV7: the tallies a device's stamps, joining and revocation write."""
+
+    @staticmethod
+    def _stale(db, monkeypatch) -> datetime:
+        """Mark every station last seen ten minutes before a fixed now, and return that now."""
+        stamp = now()
+        db.execute(update(Station).values(last_seen_at=stamp - timedelta(minutes=10)))
+        db.commit()
+        monkeypatch.setattr(accounts, "now", lambda: stamp)
+        return stamp
+
+    def test_a_members_station_counts_the_online_window_by_the_month_alone(
+        self, client, admin, member, db, monkeypatch
+    ):
+        headers = _join(client, admin, member)
+        self._stale(db, monkeypatch)
+        assert client.get("/auth/me", headers=headers).status_code == 200
+        online = TallyMonth.measure == "device_online"
+        rows = db.query(TallyMonth.detail, TallyMonth.value).filter(online).all()
+        assert [tuple(row) for row in rows] == [("", 120)]
+        assert db.query(TallyDay).filter(TallyDay.measure == "device_online").count() == 0
+
+    def test_a_failing_count_leaves_the_request_answered_and_the_stamp_written(
+        self, client, admin, member, db, monkeypatch
+    ):
+        def failing(*args, **kwargs) -> None:
+            raise OperationalError("INSERT", {}, Exception("database is locked"))
+
+        headers = _join(client, admin, member)
+        stamp = self._stale(db, monkeypatch)
+        monkeypatch.setattr(tallies, "count_seen", failing)
+        assert client.get("/auth/me", headers=headers).status_code == 200
+        db.expire_all()
+        assert db.scalars(select(Station.last_seen_at)).one() == stamp
+
+    def test_two_stamps_racing_past_the_same_stale_read_count_the_gap_once(
+        self, client, admin, member, db, monkeypatch
+    ):
+        _join(client, admin, member)
+        self._stale(db, monkeypatch)
+        row = db.scalars(select(Station)).one()
+        # Two requests that both read the stale stamp before either wrote.
+        racers = [
+            Station(id=row.id, kind=row.kind, enrolled_at=row.enrolled_at, last_seen_at=row.last_seen_at)
+            for _ in range(2)
+        ]
+        db.expunge(row)
+        for racer in racers:
+            auth._mark_seen(db, racer)
+        assert _tallied(db)["device_online"] == 120
+
+    def test_joining_counts_a_device_joined(self, client, admin, member, db):
+        _join(client, admin, member)
+        assert _tallied(db)["device_joined"] == 1
+
+    def test_revoking_a_device_twice_counts_it_revoked_once(self, client, admin, member, db):
+        _join(client, admin, member)
+        station = db.scalars(select(Station)).one()
+        stations.revoke(db, station, None)
+        stations.revoke(db, station, None)
+        assert _tallied(db)["device_revoked"] == 1
 
 
 class TestRenamingADevice:

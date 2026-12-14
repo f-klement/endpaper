@@ -13,16 +13,20 @@ import type { ReceiptLineOut } from "./receiptLineOut.ts";
  *
  * `patron_name` and `card_number` are null once the receipt is anonymised,
  * and they and `void_reason` are null at a station. `taken_by` and `voided_by` are usernames.
+ * `for_another` marks money another person brought for the patron, and
+ * `payer_name` names them where they agreed to be named; null at a station.
  */
 export interface ReceiptOut {
   at_station: boolean;
   card_number: string | null;
   currency: string;
+  for_another?: boolean;
   id: number;
   lines: ReceiptLineOut[];
   method: PaymentMethod;
   patron_id: number | null;
   patron_name: string | null;
+  payer_name?: string | null;
   taken_at: string;
   taken_by: string;
   total_minor: number;

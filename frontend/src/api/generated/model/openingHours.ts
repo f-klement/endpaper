@@ -5,13 +5,21 @@
  * Catalogue, lend and track a collection of books, on the shelf and in files, shared by the people who use it.
  * OpenAPI spec version: 1.0.0
  */
+import type { Closure } from "./closure.ts";
 import type { DatedHours } from "./datedHours.ts";
 import type { WeeklyHours } from "./weeklyHours.ts";
 
 /**
- * The weekly table and the days that differ from it (owner, Q54).
+ * The weekly table, the days that differ from it (owner, Q54) and the
+ * closures over a run of days or every year (ticket 889).
+ *
+ * **A dated exception outranks a closure, which outranks the week**, so one
+ * dated day may open inside a closure: a day's own entry is the most
+ * specific thing said about it, as in Koha's calendar.
  */
 export interface OpeningHours {
+  /** @maxItems 60 */
+  closures?: Closure[];
   /** @maxItems 120 */
   exceptions?: DatedHours[];
   week: WeeklyHours;

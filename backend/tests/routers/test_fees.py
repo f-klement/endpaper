@@ -441,6 +441,14 @@ CARD_FEE = "/api/patrons/{patron_id}/card-fee"
 #: A found copy's refund, given by an admin or a station and never a member in their
 #: own session (Q187, Q233): `tests/routers/test_fees_refunds.py` holds it.
 REFUNDS = "/api/patrons/{patron_id}/refunds"
+#: Paying for another patron, a member's in their own session and never a
+#: station's (Q162): `tests/routers/test_fees_for_another.py` holds it.
+PAY_FOR_ANOTHER = "/api/patrons/{patron_id}/pay-for-another"
+#: Its two calls, which share the desk's household and session doors below.
+FOR_ANOTHER = [
+    ("get", PAY_FOR_ANOTHER, None),
+    ("post", PAY_FOR_ANOTHER, {"total_minor": 50, "method": "cash", "request_key": KEY}),
+]
 #: The judgements on a bill, each a POST no station may make.
 JUDGEMENTS = [
     (path, body)
@@ -544,17 +552,22 @@ class TestEveryMemberInALibraryTakesMoney:
 
         assert res.status_code in {200, 201}, res.text
 
-    @pytest.mark.parametrize(("method", "path", "body"), AT_THE_DESK)
+    @pytest.mark.parametrize(("method", "path", "body"), [*AT_THE_DESK, *FOR_ANOTHER])
     @pytest.mark.parametrize("caller", ["member", "admin"])
     def test_a_household_is_a_404_to_anyone_signed_in(
         self, client, db, request, ledger, caller, method, path, body
     ):
+        headers = request.getfixturevalue(caller)["headers"]
         settings_store.set_value(db, SettingKey.LIBRARY_MODE, "false")
-        res = _call(client, method, path.format(**ledger), body, request.getfixturevalue(caller)["headers"])
+        res = _call(client, method, path.format(**ledger), body, headers)
 
         assert res.status_code == 404
+        # The same call in a library is answered, so the 404 above is the
+        # household's and not a path the router never served.
+        settings_store.set_value(db, SettingKey.LIBRARY_MODE, "true")
+        assert _call(client, method, path.format(**ledger), body, headers).status_code != 404
 
-    @pytest.mark.parametrize(("method", "path", "body"), AT_THE_DESK)
+    @pytest.mark.parametrize(("method", "path", "body"), [*AT_THE_DESK, *FOR_ANOTHER])
     def test_no_session_is_a_401(self, client, ledger, method, path, body):
         assert _call(client, method, path.format(**ledger), body, {}).status_code == 401
 
@@ -572,7 +585,7 @@ class TestEveryMemberInALibraryTakesMoney:
             for route in iter_api_routes(desk_router.routes)
             for method in route.methods or ()
         }
-        assert served == {(method, path) for method, path, _ in AT_THE_DESK} | {
+        assert served == {(method, path) for method, path, _ in [*AT_THE_DESK, *FOR_ANOTHER]} | {
             ("post", CARD_FEE),
             ("post", REFUNDS),
         }

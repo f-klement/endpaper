@@ -389,6 +389,23 @@ describe("the print roles", () => {
     expect(api.lastCall(`${ROLES}/spine_label/holders/9`, "PUT")).toBeDefined();
   });
 
+  it("sends a role's timing and asks the roles again", async () => {
+    api.on(`${ROLES}/spine_label/timing`, { body: [] }, "PUT");
+    const { result } = holding();
+    await waitFor(() => expect(rolesAsked()).toBe(1));
+
+    act(() =>
+      result.current.roles.setTiming("spine_label", {
+        batched: true,
+        sheets: 2,
+      }),
+    );
+
+    await waitFor(() => expect(rolesAsked()).toBe(2));
+    const sent = api.lastCall(`${ROLES}/spine_label/timing`, "PUT");
+    expect(sent?.body).toEqual({ batched: true, sheets: 2 });
+  });
+
   it("says a refused holder as the server said it", async () => {
     api.on(
       `${ROLES}/library_card/holders/9`,

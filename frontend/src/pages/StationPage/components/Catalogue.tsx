@@ -1,12 +1,9 @@
 import { useState, type ReactNode } from "react";
 
-import {
-  ClassificationScheme,
-  type VisitBookOut,
-} from "../../../api/generated/model";
+import type { VisitBookOut } from "../../../api/generated/model";
 import { Button, EmptyState, ErrorState } from "../../../components";
 import { useTranslation } from "../../../i18n";
-import { schemeLabel } from "../../../lib/classificationLabels";
+import { classLine, copyCallNumbers } from "../../../lib/classificationLabels";
 import {
   CatalogueFilters,
   NO_CATALOGUE_FILTERS,
@@ -16,12 +13,6 @@ import {
   SearchBar,
 } from "../../components";
 import { useVisitCatalogue, type UseVisitCatalogueResult } from "../hooks";
-
-/** The schemes that place a book on a shelf, as the library table's call number column reads them. */
-const CALL_NUMBER_SCHEMES: ReadonlySet<string> = new Set([
-  ClassificationScheme.ddc,
-  ClassificationScheme.lcc,
-]);
 
 /**
  * The station's Catalogue mode: the catalogue in the building, searched at the
@@ -172,11 +163,11 @@ function LoadMore({ catalogue }: { catalogue: UseVisitCatalogueResult }) {
 function Row({ book, action }: { book: VisitBookOut; action: ReactNode }) {
   const { t } = useTranslation();
   const credit = (book.authors ?? []).join(", ");
-  const callNumber = (book.classifications ?? [])
-    .filter((entry) => CALL_NUMBER_SCHEMES.has(entry.scheme))
-    .map((entry) => `${schemeLabel(entry.scheme, t)} ${entry.number}`)
-    .join(" · ");
+  const callNumber = classLine(book.classifications, t);
   const places = book.locations ?? [];
+  // Each held copy's shelf prefix and own number, as its spine reads, so a
+  // reader finds a copy shelved apart from its title (owner, Q356).
+  const shelved = copyCallNumbers(book.call_numbers, callNumber);
 
   return (
     <li className="rounded-2xl border border-paper-200 bg-paper-0 p-3 dark:border-paper-800 dark:bg-paper-900">
@@ -197,6 +188,8 @@ function Row({ book, action }: { book: VisitBookOut; action: ReactNode }) {
           : t("visit.noCopies")}
         {places.length > 0 &&
           ` · ${t("visit.places", { places: places.join(", ") })}`}
+        {shelved.length > 0 &&
+          ` · ${t("visit.callNumbers", { numbers: shelved.join(", ") })}`}
       </p>
       {action}
     </li>

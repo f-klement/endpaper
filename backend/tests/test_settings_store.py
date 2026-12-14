@@ -9,6 +9,7 @@ from datetime import datetime
 from typing import Final
 
 import pytest
+from sqlalchemy import event
 from sqlalchemy.exc import OperationalError
 
 import config
@@ -16,6 +17,7 @@ import credentials
 import settings_store
 import sources
 import targets
+from database import SessionLocal, engine
 from enums import CatalogueSource, Locale, SettingKey, Ticker
 from tests.conftest import forget_any_encryption_key
 from tests.corpus import application_sources
@@ -2016,6 +2018,38 @@ class TestAnOverriddenSettingIsReadWhereItIsPinned:
             store=store,
         )
         assert offenders, "a reader added later is not covered by the rule"
+
+    def test_a_swap_from_a_record_the_row_no_longer_holds_writes_nothing(self, db):
+        """What makes it a claim: of two callers swapping from one record, the later loses."""
+        settings_store.set_json(db, SettingKey.PRINT_OUTAGE_TOLD, {"told": False})
+        won = [
+            settings_store.swap_json(db, SettingKey.PRINT_OUTAGE_TOLD, {"told": False}, {"told": who})
+            for who in ("first", "second")
+        ]
+        assert won == [True, False]
+        assert settings_store.get_json(db, SettingKey.PRINT_OUTAGE_TOLD) == {"told": "first"}
+
+    def test_a_row_another_session_wrote_after_the_swap_read_it_is_kept(self, db):
+        """A second process landing between the read and the update: the update itself must refuse."""
+        settings_store.set_json(db, SettingKey.PRINT_OUTAGE_TOLD, {"told": False})
+        raced: list[bool] = []
+
+        def write_first(_conn, _cursor, statement, *_rest) -> None:
+            if raced or not statement.lstrip().upper().startswith("UPDATE SETTINGS"):
+                return
+            raced.append(True)
+            with SessionLocal() as other:
+                settings_store.set_json(other, SettingKey.PRINT_OUTAGE_TOLD, {"told": "other"})
+
+        event.listen(engine, "before_cursor_execute", write_first)
+        try:
+            won = settings_store.swap_json(
+                db, SettingKey.PRINT_OUTAGE_TOLD, {"told": False}, {"told": "this"}
+            )
+        finally:
+            event.remove(engine, "before_cursor_execute", write_first)
+        told = settings_store.get_json(db, SettingKey.PRINT_OUTAGE_TOLD)
+        assert (raced, won, told) == ([True], False, {"told": "other"})
 
     def test_a_writer_is_not_a_reader(self):
         """`set_value` touches the same table and hands nothing back. Counting

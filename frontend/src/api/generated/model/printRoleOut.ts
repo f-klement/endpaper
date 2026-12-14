@@ -7,20 +7,32 @@
  */
 import type { PaperSize } from "./paperSize.ts";
 import type { PrintRole } from "./printRole.ts";
+import type { PrintTiming } from "./printTiming.ts";
 import type { RoleHolderOut } from "./roleHolderOut.ts";
+import type { SlipFormat } from "./slipFormat.ts";
+import type { SlipLayout } from "./slipLayout.ts";
 
 /**
  * One role as the settings show it: its layout, its holders and how many jobs wait.
  *
  * `paper` and `stock` are both null until an admin lays the role out, and a
- * role with no layout takes no holder. `waiting` counts jobs with something
- * left to print, and `online` how many holders could claim one now.
+ * slip also names its format, its layout and its switch (null and false on
+ * every other role). A role with no layout takes no holder. `waiting`
+ * counts jobs with something left to print, and `online` how many holders
+ * could claim one now. `per_sheet` is how many items the layout places on
+ * one sheet, which says whether `timing` may batch at all.
  */
 export interface PrintRoleOut {
+  automatic: boolean;
   holders: RoleHolderOut[];
   online: number;
   paper: PaperSize | null;
+  per_sheet: number;
   role: PrintRole;
+  slip_format: SlipFormat | null;
+  slip_layout: SlipLayout | null;
+  slip_layouts: SlipLayout[];
   stock: string | null;
+  timing: PrintTiming;
   waiting: number;
 }

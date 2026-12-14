@@ -5,6 +5,7 @@ from collections.abc import Callable, Container, Mapping
 from datetime import UTC, datetime
 from typing import Annotated, Any, Final, Literal, cast
 
+import anyio.from_thread
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Response, status
 from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
@@ -15,9 +16,11 @@ from sqlalchemy.orm import Query as RowQuery
 from sqlalchemy.orm import Session, joinedload
 
 import accession
+import ageing
 import analytics
 import circulation
 import config
+import desk_holds
 import fees
 import lending
 import notifications
@@ -57,6 +60,7 @@ from models import (
     User,
 )
 from refusals import refuses
+from routers import printing as print_doors
 from routers.fees import CATEGORY_RETIRED, CategoryById
 from schemas import (
     CategoryTermsOut,
@@ -102,7 +106,15 @@ from schemas import (
 from schemas.common import MAX_ROW_ID
 from schemas.desk import DeskLendIn
 from schemas.loan import DeclareLostIn, LostRunOut, ReplacementOut
-from schemas.patron_record import AccruedFeeOut, RecordScanIn, RecordScanOut
+from schemas.patron_record import (
+    AccruedFeeOut,
+    DeskHoldCodeOut,
+    DeskHoldIn,
+    DeskHoldOut,
+    HeldScanIn,
+    RecordScanIn,
+    RecordScanOut,
+)
 from shelf import Shelf, joined_station
 from shelving import Shelving
 
@@ -1033,6 +1045,13 @@ FEES_DUE: Final = "fees_due"
 CARD_WITHDRAWN: Final = "card_withdrawn"
 RETENTION_UNCONFIRMED: Final = "retention_unconfirmed"
 
+# How soon after a copy came back a return scan of it is the same return, a
+# wedge's double read or a confirming rescan, rather than a use (ticket 860).
+# The owner's figure for a double scan (2026-11-23, `lending.RENEWAL_REPEAT_WINDOW`):
+# longer than any double scan, shorter than a patron returning. Without it
+# every rescan of a return counts a use nobody made into INH2 and INH3.
+_RESCAN_WINDOW: Final = lending.RENEWAL_REPEAT_WINDOW
+
 AdminUser = Annotated[User, Depends(require_admin)]
 
 
@@ -1137,8 +1156,8 @@ def _applicable(
 
     **Narrowed before counting** (owner, 2026-11-23), so a title held twice
     with one copy out is returned in one scan rather than a pick. When none
-    applies, the first copy stands, so the action's own refusal answers, `not
-    out` or already out, rather than a pick among copies none of which fits.
+    applies, the first copy stands, so the action's own answer stands, a use
+    recorded or already out, rather than a pick among copies none of which fits.
     One statement (two for a checkout), and none for a single copy, which
     needs no narrowing.
 
@@ -1183,8 +1202,8 @@ def _narrowed(books: list[Book], held: Container[int], *, out: bool) -> list[Boo
     lost sibling, one ISBN, would otherwise find the lost one on a scan meant
     for the other. With none on loan, the lost ones when the scan names nothing
     else, and otherwise every copy, so the desk answers `choose` rather than
-    guessing. With none on loan and none lost, nothing, and the first copy's
-    own `not out` answers.
+    guessing. With none on loan and none lost, nothing, and the first copy
+    answers: a return records a use of it (`_used_at_return`).
     """
     if not out:
         return [book for book in books if not _returns(book, held)]
@@ -1211,7 +1230,12 @@ def _open_loan_on(book: Book, db: Session) -> Loan:
         with contextlib.suppress(lending.AlreadyClosed):
             lending.hold_open(db, loan)
             return loan
-    raise HTTPException(
+    raise _not_out()
+
+
+def _not_out() -> HTTPException:
+    """The desk's 409 `not_out`: a return or a find of a copy that is not out."""
+    return HTTPException(
         status_code=status.HTTP_409_CONFLICT,
         detail={"message": "This copy is not out.", "code": NOT_OUT},
     )
@@ -1224,16 +1248,13 @@ def _find(book: Book, db: Session, now: datetime, by: User) -> DeskResultOut:
     in the answer: the desk shows no money, so `refund_due` says only that the
     admin's Fees box holds a refund to give. A second find of one
     copy, racing this one, matches no lost row (`lending.find`) and is the 409
-    `not_out` a rescan of a copy on the shelf answers. A found copy a patron
-    waits for is put aside for them, as a return is (`lending.capture`).
+    `not_out`. A found copy a patron waits for is put aside for them, as a
+    return is (`lending.capture`).
     """
     try:
         lending.find(db, book, now)
     except lending.OwnershipMoved as moved:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail={"message": "This copy is not out.", "code": NOT_OUT},
-        ) from moved
+        raise _not_out() from moved
     refund_due = fees.found(db, book, by, now)
     held = lending.capture(db, book, now, library_today=circulation.library_today(db, now))
     db.commit()
@@ -1241,7 +1262,7 @@ def _find(book: Book, db: Session, now: datetime, by: User) -> DeskResultOut:
 
 
 def _came_in(
-    outcome: Literal["done", "found"],
+    outcome: Literal["done", "found", "used"],
     book: Book,
     held: Pickup | None,
     db: Session,
@@ -1273,7 +1294,7 @@ def _held_for_out(pickup: Pickup, db: Session) -> HeldForOut:
 @refuses(404)
 @station_route
 def desk_return(payload: DeskScanIn, db: DbSession, current_user: CurrentUser) -> DeskResultOut:
-    """Close the open loan on the scanned copy: a return is one gesture.
+    """Take the scanned copy in: close its open loan, find it, or record a use.
 
     A shelf action, as `return_loan` is, so any member may do it, and it
     needs no patron: a library returns books before it registers anybody. A
@@ -1293,15 +1314,57 @@ def desk_return(payload: DeskScanIn, db: DbSession, current_user: CurrentUser) -
     first in its title's queue (`lending.capture`) and answered `held`, naming
     them by the slip's form, so the desk taps Ready with the book in hand
     (owner, Q200).
+
+    **A copy on the shelf scanned is a use recorded** (ticket 860, Koha's
+    RecordLocalUseOnReturn): counted as `desk_use` counts it and answered
+    `used`, or `held` where its title's queue takes it (`lending.capture`).
+    A scan naming several on the shelf asks which. **Still the 409
+    `not_out`**: a copy a pickup holds, one back within `_RESCAN_WINDOW`
+    (the same return scanned again), and a digital copy, since a file is
+    never read at a table. A station reaches only a copy it sees here,
+    since `_returnable` reads past it only for one that is out.
     """
     now = _now()
-    books = _applicable(_returnable(payload, db, current_user), db, out=True)
+    returnable = _returnable(payload, db, current_user)
+    books = _applicable(returnable, db, out=True)
     if len(books) > 1:
         return _choose(books, db, now)
     if books[0].ownership == OwnershipStatus.LOST:
         return _find(books[0], db, now, current_user)
+    if not lending.is_requested_not_lent(books[0]) and not _on_loan(books, db):
+        return _used_at_return(returnable, db, now, current_user)
     held, _ = _give_back_at_the_desk(books[0], _open_loan_on(books[0], db), db, now)
     return _came_in("done", books[0], held, db, now)
+
+
+def _used_at_return(returnable: list[Book], db: Session, now: datetime, viewer: User) -> DeskResultOut:
+    """A return scan of a copy on the shelf, as `desk_return` says. Commits.
+
+    **Captured as every return is**, so a copy a patron's hold waits for goes
+    to the hold shelf rather than back to its own. **A copy a live pickup
+    holds is no use**: counted, the desk would be told to reshelve the
+    patron's copy, which the first scan of a return answered `held` for.
+    """
+    books = _on_the_shelf(returnable, db)
+    if len(books) > 1:
+        return _choose(books, db, now)
+    if _held_or_just_back(books[0], db, now, viewer):
+        raise _not_out()
+    tallies.count_copy(db, tallies.Measure.USED_HERE, books[0], now)
+    held = lending.capture(db, books[0], now, library_today=circulation.library_today(db, now))
+    db.commit()
+    return _came_in("used", books[0], held, db, now)
+
+
+def _held_or_just_back(book: Book, db: Session, now: datetime, viewer: User) -> bool:
+    """Whether a live pickup holds `book`, or a loan of it came back within `_RESCAN_WINDOW`.
+
+    The loan is read through `Loans.seen_by` the viewer, who saw `book`
+    through the Shelf, so this reads nothing a station may not.
+    """
+    if lending.live_pickups_on(db, [book.id], now):
+        return True
+    return Loans.seen_by(db, viewer.id).back_since(now - _RESCAN_WINDOW).holds_a_loan_of(book.id)
 
 
 def _give_back_at_the_desk(
@@ -1550,7 +1613,7 @@ def record_scan(
 
     | Scanned | Answer |
     |---|---|
-    | another card | `switch`, its holder's id; nothing done |
+    | another card, or a live pickup's slip | `switch`, its patron's id; nothing done |
     | a copy out to this patron | `returned` (or `held`), with the fee it charged |
     | a copy on the shelf, or put aside for this patron | `lent`, the pickup collected |
     | a copy out to anybody else | 409 `lent_to_another`, nothing credited to the wrong person (Q135) |
@@ -1566,31 +1629,153 @@ def record_scan(
     is a payment on the patron's ledger like any other. The copy is read
     through the viewer's Shelf, so a private copy is the 404 an absent one is.
     """
-    # Before anything is read, so a member's refusal says nothing about the
-    # patron or the copy.
-    if payload.acknowledge_held_for_another and not current_user.is_admin:
-        raise HTTPException(status_code=403, detail="Only an admin may lend a copy held for another reader.")
+    _refuse_a_members_override(payload, current_user)
     patron = db.get(Patron, patron_id)
     if patron is None:
         raise HTTPException(status_code=404, detail="Patron not found")
     switch_to = _card_scanned(payload, db)
     if switch_to is not None:
         return RecordScanOut(outcome="switch", copies=[], patron_id=switch_to)
-    now = _now()
-    theirs, free = _whose(_found_on_the_record(payload, Shelf.seen_by(db, current_user.id)), patron.id, db)
+    return _scanned_on_the_record(patron.id, payload, db, response, current_user, _now())
+
+
+def _refuse_a_members_override(payload: RecordScanIn, current_user: User) -> None:
+    """A 403 for a member's lend past another reader's pickup, which is an admin's alone (Q106).
+
+    Called before anything is read, so the refusal says nothing about the
+    patron or the copy.
+    """
+    if payload.acknowledge_held_for_another and not current_user.is_admin:
+        raise HTTPException(status_code=403, detail="Only an admin may lend a copy held for another reader.")
+
+
+def _scanned_on_the_record(
+    patron_id: int, payload: RecordScanIn, db: Session, response: Response, current_user: User, now: datetime
+) -> RecordScanOut:
+    """A copy scanned for this patron, on their record or on a device holding them: returned or lent."""
+    theirs, free = _whose(_found_on_the_record(payload, Shelf.seen_by(db, current_user.id)), patron_id, db)
     if theirs:
-        return _returned_on_the_record(theirs, patron.id, db, now)
+        return _returned_on_the_record(theirs, patron_id, db, now)
     if not free:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail={"message": "On loan to another patron: return it at the desk.", "code": LENT_TO_ANOTHER},
         )
-    return _lent_on_the_record(free, patron.id, payload, db, response, current_user, now)
+    return _lent_on_the_record(free, patron_id, payload, db, response, current_user, now)
+
+
+#: The `detail.code` on the 404 of a held scan whose hold is over, so the
+#: device lets go of the patron rather than words a missing copy.
+HOLD_ENDED: Final = "hold_ended"
+
+
+@router.post("/desk/patrons/{patron_id}/hold", response_model=DeskHoldCodeOut)
+@refuses(403, 404)
+def mint_hold_code(
+    patron_id: RowId, db: DbSession, current_user: Annotated[User, Depends(_desk_lender)]
+) -> DeskHoldCodeOut:
+    """A desk hold code for this patron (ticket 825 phase 9, Q137), for their record to show as a QR code.
+
+    **Whoever may use the record's desk** (`_desk_lender`), in their own
+    session: no station mark, since the record is not a station's. The first
+    phone or station to send the code (`POST /desk/hold`) before
+    `expires_at`, ten minutes from now, holds the patron. A newer code for this
+    patron cancels this one if it is still unspent. The code is in this answer
+    and nowhere else: the server keeps its digest.
+    """
+    if db.get(Patron, patron_id) is None:
+        raise HTTPException(status_code=404, detail="Patron not found")
+    code, expires_at = desk_holds.mint(db, patron_id, _now())
+    db.commit()
+    return DeskHoldCodeOut(code=code, expires_at=expires_at)
+
+
+@router.post("/desk/hold", response_model=DeskHoldOut)
+@refuses(403, 404)
+@station_route
+def spend_hold_code(
+    payload: DeskHoldIn, db: DbSession, current_user: Annotated[User, Depends(_desk_lender)]
+) -> DeskHoldOut:
+    """Spend a desk hold code read off a patron's record: this device now holds that patron (Q137).
+
+    **Once**: the first device to send the code gets the hold secret, and the
+    code is spent. The hold ends at `expires_at`, ten minutes from now, unless
+    a scan under it starts the ten minutes again (Q347). A code never made,
+    spent already or past its ten minutes is the same 404, so a refusal tells
+    a guesser nothing. The answer names nobody, since a station's screen faces
+    the queue.
+    """
+    spent = desk_holds.spend(db, payload.code, _now())
+    if spent is None:
+        raise HTTPException(status_code=404, detail="No such code, or it was used or has run out.")
+    db.commit()
+    hold, expires_at = spent
+    return DeskHoldOut(hold=hold, expires_at=expires_at)
+
+
+@router.post(
+    "/desk/held",
+    response_model=RecordScanOut,
+    responses={
+        status.HTTP_202_ACCEPTED: {
+            "model": RecordScanOut,
+            "description": "A member's lend of a copy on an approval shelf, filed for an admin to answer.",
+        }
+    },
+)
+@refuses(403, 404)
+@station_route
+def held_scan(
+    payload: HeldScanIn,
+    db: DbSession,
+    response: Response,
+    current_user: Annotated[User, Depends(_desk_lender)],
+) -> RecordScanOut:
+    """A scan on a phone or station holding a patron by a spent desk hold code (Q137).
+
+    **What the record's desk does** (`record_scan`): a copy out to the patron
+    is returned, one on the shelf lent to them, with each of its refusals,
+    read through this device's Shelf, so a station meets a station's, and a
+    member's phone answers a return's fee once as the record does (Q348).
+    Two differences, both for a screen that may face the queue: a card
+    answers `switch` with no `patron_id`, so the device lets go and holds
+    that card as the desk does; and a station sends no `fee`, since the
+    counter's own desk shows no money. An admin's lend past another reader's
+    pickup is refused at a station, as passing a limit is. A hold that is
+    over, or never was, is a 409 coded `hold_ended`. **Every other scan keeps
+    the hold ten more minutes** (Q347), a refused one too, so the extension
+    is committed before the scan is read.
+    """
+    _refuse_a_members_override(payload, current_user)
+    at_a_station = joined_station(db) is not None
+    if payload.acknowledge_held_for_another and at_a_station:
+        raise HTTPException(status_code=403, detail="Only an admin may lend a copy held for another reader.")
+    now = _now()
+    patron_id = desk_holds.held(db, payload.hold, now)
+    if patron_id is None:
+        raise HTTPException(
+            status_code=409, detail={"message": "This device no longer holds a patron.", "code": HOLD_ENDED}
+        )
+    db.commit()
+    if payload.scanned is not None and accession.classify(payload.scanned) == "card":
+        return RecordScanOut(outcome="switch", copies=[])
+    answer = _scanned_on_the_record(patron_id, payload, db, response, current_user, now)
+    return answer.model_copy(update={"fee": None}) if at_a_station else answer
 
 
 def _card_scanned(payload: RecordScanIn, db: Session) -> int | None:
-    """The holder of the card the record's scan read, or None where it read no card."""
-    if payload.scanned is None or accession.classify(payload.scanned) != "card":
+    """The patron the record's scan names, a card or a live pickup's slip, or None where it names neither.
+
+    A slip's pickup code is read first, and only a live one names anybody
+    (`lending.patron_of_pickup_code`), so a closed pickup's code falls through
+    to the copy lookup and reads as unknown, as any code naming no copy does.
+    """
+    if payload.scanned is None:
+        return None
+    coded = lending.patron_of_pickup_code(db, payload.scanned)
+    if coded is not None:
+        return coded
+    if accession.classify(payload.scanned) != "card":
         return None
     return _card_holder(payload.scanned, db)
 
@@ -1624,7 +1809,11 @@ def _returned_on_the_record(books: list[Book], patron_id: int, db: Session, now:
     if fee is not None:
         owed = fees.total_owed(fees.balance(db, patron_id))
         accrued = AccruedFeeOut(
-            fee_id=fee.id, amount_minor=fee.amount_minor, owed_minor=owed, currency=fee.currency
+            fee_id=fee.id,
+            patron_id=patron_id,
+            amount_minor=fee.amount_minor,
+            owed_minor=owed,
+            currency=fee.currency,
         )
     if held is None:
         return RecordScanOut(outcome="returned", copies=copies, fee=accrued)
@@ -1770,21 +1959,29 @@ def desk_use(payload: DeskScanIn, db: DbSession, current_user: CurrentUser) -> D
     both as `_scanned` says: a return scan finds a lost one. **A digital copy
     is the 404 an absent one is**, picked by id as a scan already answers
     (`circulation.copies`): a file is asked for, never read at a table.
+    A return scan of a copy that is not out records the same use (ticket 860),
+    save the 409 exceptions `desk_return` names.
     """
     now = _now()
-    scanned = _scanned(payload, db, current_user)
-    physical = [book for book in scanned if not lending.is_requested_not_lent(book)]
-    books = _applicable(_or_not_found(physical), db, out=False)
+    books = _on_the_shelf(_scanned(payload, db, current_user), db)
     if len(books) > 1:
         return _choose(books, db, now)
-    if _on_loan(books, db):
+    tallies.count_copy(db, tallies.Measure.USED_HERE, books[0], now)
+    db.commit()
+    return DeskResultOut(outcome="used", copies=serialisation.desk_copies(books, db, now))
+
+
+def _on_the_shelf(scanned: list[Book], db: Session) -> list[Book]:
+    """The physical copies of `scanned` a use applies to, as `desk_use` says:
+    several for a pick, else one; a 409 `already_out` for one on loan."""
+    physical = [book for book in scanned if not lending.is_requested_not_lent(book)]
+    books = _applicable(_or_not_found(physical), db, out=False)
+    if len(books) == 1 and _on_loan(books, db):
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail={"message": "Book is already loaned out", "code": ALREADY_OUT},
         )
-    tallies.count_copy(db, tallies.Measure.USED_HERE, books[0], now)
-    db.commit()
-    return DeskResultOut(outcome="used", copies=serialisation.desk_copies(books, db, now))
+    return books
 
 
 def _card_holder(card_number: str, db: Session) -> int:
@@ -2575,11 +2772,22 @@ def prune_loans(db: DbSession, current_user: AdminUser) -> PruneOut:
     removed = circulation.prune(db, at)
     patron_access.purge(db, at)
     tallies.forget_search_terms(db, at)
+    # The copies past their New shelf's days move on here as on the ticker
+    # (ticket 869), so a cron deployment empties one too. Outside the docstring
+    # for the reason the print jobs below give.
+    ageing.move_aged(db, at)
     # The print jobs past their week (Q129) go here as on the ticker, so a cron
     # deployment keeps no sent job, with its pickup and patron ids, for ever.
     # Outside the docstring, which the committed API schema carries.
     printing.purge(db, at)
     db.commit()
+    # And the print ticker's pass, so batches are released and an outage told
+    # there too; without it a batched job waits for ever. Awaited on the loop
+    # from this worker thread, as the ticker awaits it; it never raises, so a
+    # race with the ticker cannot answer 500 for the prune committed above.
+    anyio.from_thread.run(
+        notifications.run_print_pass, db, at, print_doors.release_due, print_doors.stranded_count
+    )
     return PruneOut(removed=removed)
 
 

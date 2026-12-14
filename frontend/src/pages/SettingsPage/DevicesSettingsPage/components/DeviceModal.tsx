@@ -12,7 +12,7 @@ import { Button, ErrorState, Modal } from "../../../../components";
 import { useTranslation, type Translate } from "../../../../i18n";
 import { timeAgo } from "../../../../lib/date";
 import type { UseDeviceRegisterResult } from "../hooks";
-import { judgedAt, printerLoad } from "../types";
+import { judgedAt, PAPER_NAMES, printerLoad } from "../types";
 
 interface DeviceModalProps {
   station: StationOut;
@@ -259,7 +259,6 @@ function DeclareForm({
   const typed = name.trim();
   const declare = (event: FormEvent) => {
     event.preventDefault();
-    if (typed === "") return;
     onDeclare({ name: typed, ...loaded(load) });
   };
   return (
@@ -289,7 +288,7 @@ function DeclareForm({
       >
         {Object.values(PaperSize).map((size) => (
           <option key={size} value={`paper:${size}`}>
-            {t("settings.devicesPaper", { size: size.toUpperCase() })}
+            {t("settings.devicesPaper", { size: PAPER_NAMES[size] })}
           </option>
         ))}
         {stocks.map((stock) => (

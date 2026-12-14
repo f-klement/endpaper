@@ -1230,6 +1230,86 @@ class TestCardFeesDue:
         assert self._due(db, lapsed) == [False]
 
 
+class TestRenewFree:
+    """Ticket 877: staff renew a patron no card fee is charged to in one action."""
+
+    def _renew(self, db, patron: Patron, seen: date | None = None) -> date | None:
+        """Renew from `seen`, else from the end the patron has, which every caller sets."""
+        assert patron.expires_on is not None
+        fees.renew_free(db, patron, seen or patron.expires_on, NOW)
+        db.commit()
+        return patron.expires_on
+
+    def test_an_end_ahead_moves_a_year_on_from_itself(self, db, desk):
+        _card_rule(db, desk, None)
+        patron = _registered_until(db, TODAY + timedelta(days=10))
+        assert self._renew(db, patron) == date(2027, 3, 11)
+
+    def test_a_lapsed_end_moves_a_year_on_from_the_librarys_today(self, db, desk):
+        patron = _registered_until(db, date(2025, 1, 1))
+        fees.renew_free(db, patron, date(2025, 1, 1), LATE_ON_28_FEBRUARY)
+        assert patron.expires_on == date(2027, 3, 1)
+
+    def test_a_patron_a_card_fee_is_charged_to_is_refused(self, db, desk):
+        _card_rule(db, desk, 2000)
+        patron = _registered_until(db, TODAY)
+        with pytest.raises(fees.Conflict) as refused:
+            self._renew(db, patron)
+        assert refused.value.code == "card_fee_charges"
+
+    def test_the_no_fees_mark_renews_free_under_a_charging_rule(self, db, desk):
+        _card_rule(db, desk, 2000)
+        patron = _registered_until(db, TODAY)
+        patron.fee_exempt = True
+        db.commit()
+        assert self._renew(db, patron) == date(2027, 3, 1)
+
+    def test_an_end_that_moved_since_it_was_read_is_refused(self, db, desk):
+        """A second click sends the end the first one moved away from."""
+        patron = _registered_until(db, TODAY)
+        self._renew(db, patron)
+        with pytest.raises(fees.Conflict) as refused:
+            self._renew(db, patron, seen=TODAY)
+        assert (refused.value.code, patron.expires_on) == ("registration_moved", date(2027, 3, 1))
+
+    def test_a_registration_with_no_end_is_refused(self, db, desk):
+        patron = _registered_until(db, None)
+        with pytest.raises(fees.Conflict) as refused:
+            fees.renew_free(db, patron, TODAY, NOW)
+        assert refused.value.code == "no_expiry"
+
+    def test_while_fees_are_not_in_force_every_end_renews_free(self, db, desk):
+        _card_rule(db, desk, 2000)
+        ending, endless = _registered_until(db, TODAY), _registered_until(db, None, "C2")
+        settings_store.set_value(db, SettingKey.FEES_ENABLED, "false")
+        refused = [fees.free_renewal_refused(db, patron, NOW) for patron in (ending, endless)]
+        assert [None if conflict is None else conflict.code for conflict in refused] == [None, "no_expiry"]
+
+    def test_it_renews_from_30_days_before_the_end_and_not_at_31(self, db, desk):
+        at_30 = _registered_until(db, TODAY + timedelta(days=30))
+        at_31 = _registered_until(db, TODAY + timedelta(days=31), "C2")
+        assert self._renew(db, at_30) == date(2027, 3, 31)
+        with pytest.raises(fees.Conflict) as refused:
+            self._renew(db, at_31)
+        assert (refused.value.code, at_31.expires_on) == ("not_due", TODAY + timedelta(days=31))
+
+    def test_the_30_days_count_from_the_librarys_date_not_utcs(self, db, desk):
+        at_30 = _registered_until(db, TODAY + timedelta(days=30))
+        fees.renew_free(db, at_30, TODAY + timedelta(days=30), LATE_ON_28_FEBRUARY)
+        assert at_30.expires_on == date(2027, 3, 31)
+
+    def test_an_unsettled_card_fee_refuses_it_though_the_patron_is_now_free(self, db, desk):
+        """Its payment moves the end a year as well, so a free renewal beside it would give two."""
+        _card_rule(db, desk, 2000)
+        patron = _registered_until(db, TODAY)
+        _card_fee(db, desk, patron)
+        patron.fee_exempt = True
+        db.commit()
+        with pytest.raises(fees.Conflict) as refused:
+            self._renew(db, patron)
+        assert (refused.value.code, patron.expires_on) == ("card_fee_open", TODAY)
+
+
 class TestRetireEndsTheCardFeeRule:
     def test_retiring_supersedes_the_categorys_card_fee_rule(self, db, desk):
         category = _category(db)

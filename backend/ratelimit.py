@@ -142,6 +142,21 @@ PATRON_RESET_REQUEST_LIMIT = RateLimit(max_attempts=300, window_seconds=3600)
 # it over more than an hour.
 PATRON_REQUEST_LIMIT = RateLimit(max_attempts=20, window_seconds=3600)
 
+# A signed in patron keeping titles on their own private list (ticket 886),
+# every add counted, an idempotent one too, keyed on the patron for the join's
+# reason. `models.PATRON_LIST_MAX` bounds what is stored, not how often: without
+# this a session could keep and remove in a loop, a commit each. Removals are
+# not counted, since each needs an add first. **Its own table, not the
+# request limit's**: keeping a title takes nothing off the shelf, so a patron
+# browsing may keep many more than twenty an hour without losing an ask.
+PATRON_LIST_LIMIT = RateLimit(max_attempts=120, window_seconds=3600)
+
+# A signed in patron reporting a problem with a record (ticket 887), every
+# report counted, sent or refused. **Keyed on the patron**, for the join's
+# reason. Each report is a row staff must read and clear by hand, so five an
+# hour bounds how fast one session can fill the Maintain page's list.
+RECORD_REPORT_LIMIT = RateLimit(max_attempts=5, window_seconds=3600)
+
 # A card number typed at a Lectern to ask for a title (Q131), every ask counted
 # before any lookup, so the count says nothing about the card. Four counters,
 # the three of section 6 of the third design of ticket 825 and the owner's cap
@@ -759,6 +774,10 @@ patron_sign_in_failure_limiter = SlidingWindowLimiter(PATRON_SIGN_IN_FAILURE_LIM
 patron_reset_request_limiter = SlidingWindowLimiter(PATRON_RESET_REQUEST_LIMIT)
 # A signed in patron's asks, keyed `patron:<id>`.
 patron_request_limiter = SlidingWindowLimiter(PATRON_REQUEST_LIMIT)
+# A signed in patron's list adds, keyed `patron:<id>`.
+patron_list_limiter = SlidingWindowLimiter(PATRON_LIST_LIMIT)
+# A signed in patron's reports of a problem with a record, keyed `patron:<id>`.
+record_report_limiter = SlidingWindowLimiter(RECORD_REPORT_LIMIT)
 # A Lectern's typed card asks, keyed `lectern:<id>`.
 lectern_request_limiter = SlidingWindowLimiter(LECTERN_REQUEST_LIMIT)
 # The same asks per number typed, keyed by `typed_card_key`.

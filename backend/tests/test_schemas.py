@@ -147,6 +147,7 @@ class TestBookOut:
         viewer = ViewerFields(
             active_loan=None,
             collection_name=None,
+            call_number_prefix=None,
             copy_count=1,
             discuss_with=[],
             my_status=ReadStatus.READ,

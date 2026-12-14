@@ -5,15 +5,24 @@ import {
   type CollectionOut,
 } from "../../../api/generated/model";
 import { useTranslation, type MessageKey } from "../../../i18n";
+import MoveRule, { type MoveRuleProps } from "./MoveRule";
 
 interface CollectionCardProps {
   collection: CollectionOut;
   isBusy: boolean;
   onRename: (collection: CollectionOut, name: string) => void;
+  onSetPrefix: (collection: CollectionOut, prefix: string | null) => void;
   onDelete: (collection: CollectionOut) => void;
   /** Absent for a member, who may not mark a shelf. */
   onSetAccess?: (collection: CollectionOut, access: CollectionAccess) => void;
+  /** Absent for a member, who may not name where its copies move. */
+  onSetMoves?: MoveRuleProps["onSetMoves"];
+  /** Every collection listed, for the move rule's destination picker. */
+  collections?: readonly CollectionOut[];
 }
+
+/** The default of `collections`, one reference across renders. */
+const NO_COLLECTIONS: readonly CollectionOut[] = [];
 
 const ACTION =
   "text-paper-600 hover:underline disabled:opacity-40 dark:text-paper-400";
@@ -41,8 +50,11 @@ export default function CollectionCard({
   collection,
   isBusy,
   onRename,
+  onSetPrefix,
   onDelete,
   onSetAccess,
+  onSetMoves,
+  collections = NO_COLLECTIONS,
 }: CollectionCardProps) {
   const { t } = useTranslation();
 
@@ -55,6 +67,13 @@ export default function CollectionCard({
         {t("collections.bookCount", { count: collection.book_count ?? 0 })}
       </p>
       <AccessMark access={collection.access} />
+      {collection.call_number_prefix && (
+        <p className="text-xs text-paper-600 mt-1 dark:text-paper-400">
+          {t("collections.prefixShown", {
+            prefix: collection.call_number_prefix,
+          })}
+        </p>
+      )}
 
       <div className="flex flex-wrap gap-3 mt-3 text-xs">
         <Link
@@ -67,6 +86,11 @@ export default function CollectionCard({
           collection={collection}
           isBusy={isBusy}
           onRename={onRename}
+        />
+        <PrefixButton
+          collection={collection}
+          isBusy={isBusy}
+          onSetPrefix={onSetPrefix}
         />
         {onSetAccess && (
           <AccessButtons
@@ -81,6 +105,14 @@ export default function CollectionCard({
           onDelete={onDelete}
         />
       </div>
+      {onSetMoves && (
+        <MoveRule
+          collection={collection}
+          collections={collections}
+          isBusy={isBusy}
+          onSetMoves={onSetMoves}
+        />
+      )}
     </div>
   );
 }
@@ -151,6 +183,37 @@ function RenameButton({
       className={ACTION}
     >
       {t("collections.rename")}
+    </button>
+  );
+}
+
+/**
+ * Sets the call number prefix every copy filed here prints before its call
+ * number. Unlike a rename, a blank answer is sent: it clears the prefix.
+ */
+function PrefixButton({
+  collection,
+  isBusy,
+  onSetPrefix,
+}: Pick<CollectionCardProps, "collection" | "isBusy" | "onSetPrefix">) {
+  const { t } = useTranslation();
+  return (
+    <button
+      type="button"
+      disabled={isBusy}
+      onClick={() => {
+        const prefix = prompt(
+          t("collections.prefixPrompt"),
+          collection.call_number_prefix ?? "",
+        );
+        // null is cancel, which changes nothing.
+        if (prefix !== null) {
+          onSetPrefix(collection, prefix.trim() || null);
+        }
+      }}
+      className={ACTION}
+    >
+      {t("collections.prefix")}
     </button>
   );
 }

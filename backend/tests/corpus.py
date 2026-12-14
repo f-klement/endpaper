@@ -27,7 +27,14 @@ calls, because such a test judges files it does not live in, so a run choosing
 tests by what a change touched adds it when the change touched a path one of
 them holds. `test_corpus.py` holds each declaration to what its module
 calls, and the run makes that choice by asking `HOLDS` and `tree_guards`
-here.
+here. **A guard pinning a register or inventory that a builder edits by hand
+beside the code is named in `STRUCTURAL_GUARDS`**, a module level tuple
+read by the same reader: `COVERAGE.md`, the data model document, the patron
+table list, a reader classification. The structural run (the suite runner's
+`backend --structural` mode) takes those alone, as a quick light check, so a test
+may sit in both declarations: `TREE_GUARDS` says what it reads, for reach,
+`STRUCTURAL_GUARDS` that a builder runs it before each commit. A guard in
+neither is left to the tree guard modes and the merged gate.
 """
 
 from __future__ import annotations
@@ -138,8 +145,8 @@ def _held(root: Path, walked: list[Path], holds: Callable[[PurePath], bool]) -> 
     return [path for path in walked if holds(path.relative_to(root))]
 
 
-def tree_guards(source: str) -> Any:
-    """The value a test module's source binds to `TREE_GUARDS` at module level, or None."""
+def tree_guards(source: str, binding: str = "TREE_GUARDS") -> Any:
+    """The value a test module's source binds to `binding` at module level, or None."""
     for statement in ast.parse(source).body:
         if isinstance(statement, ast.Assign):
             targets, value = statement.targets, statement.value
@@ -147,7 +154,7 @@ def tree_guards(source: str) -> Any:
             targets, value = [statement.target], statement.value
         else:
             continue
-        if any(isinstance(target, ast.Name) and target.id == "TREE_GUARDS" for target in targets):
+        if any(isinstance(target, ast.Name) and target.id == binding for target in targets):
             return ast.literal_eval(value)
     return None
 

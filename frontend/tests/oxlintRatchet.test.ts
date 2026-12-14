@@ -21,6 +21,8 @@ import { basename, join, resolve, sep } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 
 /**
+ * @structural-guard
+ *
  * The oxlint ratchet keeps its own suppression list honest.
  *
  * `bun run lint` already refuses a finding from any rule that is ON. What

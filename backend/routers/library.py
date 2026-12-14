@@ -89,9 +89,11 @@ def set_library_profile(payload: LibraryProfileIn, db: DbSession, admin: AdminUs
     install stores hours it cannot read.
 
     **422** for a zone this server does not hold, a span closing before it
-    opens, a third span in a day, two spans overlapping, a time past `23:59`
-    and more than `EXCEPTIONS_MAX` exceptions.
-    Exceptions older than `EXCEPTIONS_KEPT_DAYS` are dropped
+    opens, a third span in a day, two spans overlapping, a time past `23:59`,
+    more than `EXCEPTIONS_MAX` exceptions, more than `CLOSURES_MAX` closures
+    and a closure ending before it starts or spanning `CLOSURE_DAYS_MAX` days.
+    Exceptions older than `EXCEPTIONS_KEPT_DAYS`, and closures that do not repeat
+    ending before then, are dropped
     (`OpeningHours.kept_from`), but they count toward the ceiling first: the
     editor never sends one, since every read leaves them out. A past one within
     it is kept, so an overdue fee still skips the day the library was closed.

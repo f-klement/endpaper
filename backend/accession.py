@@ -59,9 +59,29 @@ unreadable rather than resolve to a copy. The one writer that
 puts a label's shape there is a merge, which keeps a dropped copy's number on
 the copy kept (`folding._keep_a_dropped_number`); that number is minted, so it
 names nothing else for life.
+
+## A pickup code: eight characters, a letter first, a Luhn mod 32 check
+
+What a pickup slip's second barcode carries (ticket 825, Q113): not the card
+number, which a visitor types at a Lectern to request in that name, but a
+random value drawn for one pickup, which opens nothing without a member's
+session and names nobody once the pickup closes
+(`lending.patron_of_pickup_code`).
+`models.Pickup.code` draws it. The alphabet is the digits and the letters but
+`I` and `O`, which read as `1` and `0`, and `Y` and `Z`, which a keyboard
+wedge on a German layout swaps; thirty two characters, so the Luhn mod N
+check refuses every single character error and every adjacent transposition
+but one pair. A letter first, so no code is a copy's, a card's or an ISBN's.
+
+**Not a `Reading`**: a library's existing numbers are letters and digits too,
+and `classify` reading this shape would refuse every one of them a library
+already stamped in it (`existing_number`). So the doors that take a pickup
+code ask `is_pickup_code` first and, where no live pickup carries it, read
+the code as they read any other.
 """
 
 import re
+import secrets
 from typing import Final, Literal
 
 import isbn
@@ -145,6 +165,16 @@ TYPED_CODE_PATTERN: Final = r"^[0-9A-Za-z]+(?:[./-][0-9A-Za-z]+)*$"
 EXISTING_NUMBER_MAX: Final = 32
 
 _TYPED_SHAPE: Final = re.compile(TYPED_CODE_PATTERN, re.ASCII)
+
+#: The characters a pickup code is drawn from: see the module docstring.
+PICKUP_ALPHABET: Final = "0123456789ABCDEFGHJKLMNPQRSTUVWX"
+#: The letters a pickup code may start with.
+_PICKUP_LEADS: Final = "".join(character for character in PICKUP_ALPHABET if character.isalpha())
+#: The width of `pickups.code`: a lead letter, six drawn characters, the check.
+PICKUP_CODE_LENGTH: Final = 8
+_PICKUP_SHAPE: Final = re.compile(
+    rf"[{_PICKUP_LEADS}][{PICKUP_ALPHABET}]{{{PICKUP_CODE_LENGTH - 1}}}", re.ASCII
+)
 #: An ISBN's shape whatever its check, read after `isbn.normalise`: ten
 #: characters ending in a digit or `X`, or thirteen digits under a Bookland
 #: prefix, the two `isbn.parse` checks.
@@ -216,6 +246,30 @@ def is_mistyped_card(text: str) -> bool:
     """
     stripped = without_wedge_noise(text)
     return _CARD_SHAPE.fullmatch(stripped) is not None and _damm(stripped) != 0
+
+
+def _luhn_32(body: str) -> int:
+    """The Luhn mod 32 sum of `body`, whose last character is the check: zero when sound."""
+    total = 0
+    for position, character in enumerate(reversed(body)):
+        value = PICKUP_ALPHABET.index(character) * (2 if position % 2 else 1)
+        total += value // len(PICKUP_ALPHABET) + value % len(PICKUP_ALPHABET)
+    return total % len(PICKUP_ALPHABET)
+
+
+def pickup_code() -> str:
+    """A fresh pickup code: a random lead letter, six random characters, then the check."""
+    body = secrets.choice(_PICKUP_LEADS) + "".join(
+        secrets.choice(PICKUP_ALPHABET) for _ in range(PICKUP_CODE_LENGTH - 2)
+    )
+    check = (len(PICKUP_ALPHABET) - _luhn_32(body + PICKUP_ALPHABET[0])) % len(PICKUP_ALPHABET)
+    return body + PICKUP_ALPHABET[check]
+
+
+def is_pickup_code(text: str) -> bool:
+    """Whether `text`, wedge noise dropped and upper cased, has a pickup code's shape and a sound check."""
+    code = without_wedge_noise(text).upper()
+    return _PICKUP_SHAPE.fullmatch(code) is not None and _luhn_32(code) == 0
 
 
 def without_wedge_noise(text: str) -> str:

@@ -1192,6 +1192,8 @@ export const en = {
   "libraryStats.weeding.condition": "Condition",
   "libraryStats.partialStocktake":
     "May be short: a stocktake was closed before this was counted.",
+  "libraryStats.partialOpeningHours":
+    "May be short: printer downtime counts only while the library's opening hours and time zone are set.",
   "libraryStats.tabsLabel": "Statistics",
   "libraryStats.tab.overview": "Overview",
   "libraryStats.tab.collection": "Collection",
@@ -1273,6 +1275,23 @@ export const en = {
   "libraryStats.part.lcpExpired": "Expired",
   "libraryStats.part.lcpRevokedByEndpaper": "Revoked by Endpaper",
   "libraryStats.part.lcpUnknown": "No longer held by the server",
+  "libraryStats.metric.deviceUptime": "Devices online",
+  "libraryStats.metric.lecternUse": "Sign ins at a Lectern",
+  "libraryStats.metric.printVolume": "Print jobs sent",
+  "libraryStats.metric.printerOffline": "Printers offline while open",
+  "libraryStats.metric.visitorDevices": "Lecterns joined",
+  "libraryStats.part.lecternSearches": "Searches",
+  "libraryStats.part.lecternRequests": "Requests",
+  "libraryStats.part.printedByHand": "Sent by hand",
+  "libraryStats.part.printLapsed": "Taken by a printer, not printed in time",
+  "libraryStats.part.printWait": "Mean wait in the queue",
+  "libraryStats.part.passesEnded": "Passes ended",
+  "libraryStats.uptime.title": "Lecterns online by day",
+  "libraryStats.uptime.caption":
+    "Each joined Lectern's share of the day online, from {first}. The darker the cell, the longer it was online.",
+  "libraryStats.uptime.none":
+    "No Lectern was joined in the whole months of the period.",
+  "libraryStats.uptime.device": "Lectern",
   "libraryStats.busy.title": "Busy times at the desk",
   "libraryStats.busy.caption":
     "Loans, returns and renewals by weekday and hour. The usual opening hours are outlined.",
@@ -2044,6 +2063,7 @@ export const en = {
   "visit.copiesIn": "{in} of {copies} in",
   "visit.noCopies": "No copy on the shelves",
   "visit.places": "Shelf: {places}",
+  "visit.callNumbers": "Call number: {numbers}",
   "visit.closedTitle": "No catalogue here",
   "visit.closedHint":
     "The catalogue in the building answers only while library mode is on.",
@@ -2141,6 +2161,7 @@ export const en = {
   "settings.overdueSenderPickupReady": "Ready to collect email",
   "settings.overdueSenderPickupLapsing": "Goes back soon email",
   "settings.overdueSenderDueSoon": "Due soon email",
+  "settings.overdueSenderExpiry": "Registration ends email",
   "settings.overdueNotSentNoAddress":
     "Nothing was sent: a patron with an overdue loan has no usable email address. Add one to their record, or switch the patron email off.",
   "settings.overdueRowNoAddress": "a patron has no usable email address.",
@@ -2167,11 +2188,20 @@ export const en = {
   "settings.dueSoonDays": "Days before the due date to email the patron",
   "settings.dueSoonDaysHint":
     "A loan already overdue is left to the overdue email. A loan lent for fewer days than this is told within an hour of checkout.",
+  "settings.expiryMailEnable":
+    "Email each patron before their registration ends",
+  "settings.expiryMailHint":
+    "One message to each patron, at the address on their record, 30 days before their registration ends. A patron with no address on record is passed over. Each end is named once; a renewal names the new end when it nears. It uses the mail server above. Library mode does not turn this on.",
   "settings.daysSave": "Save days",
   "settings.holds.title": "Holds",
   "settings.holds.pauseMaxDays": "Longest pause of a hold, in days",
   "settings.holds.pauseMaxDaysHint":
     "A patron, or an admin for them, may pause a hold this many days ahead at most. A paused hold keeps its place in line, so a long pause holds up everyone behind it.",
+  "settings.reshelving.title": "Returns",
+  "settings.reshelving.hours": "Hours a returned copy is being reshelved",
+  "settings.reshelving.hoursHint":
+    "For this many hours after a return the desk shows the copy as being reshelved rather than on the shelf. It can still be lent and put aside for a hold. 0 shows a returned copy on the shelf at once.",
+  "settings.reshelving.save": "Save hours",
 
   // ── In app reminders, and whether a channel is working ──────────────────
   //
@@ -2385,6 +2415,10 @@ export const en = {
   "collections.creating": "Adding...",
   "collections.rename": "Rename",
   "collections.renamePrompt": "What should this collection be called?",
+  "collections.prefix": "Call number prefix",
+  "collections.prefixPrompt":
+    "Which prefix should every call number on this shelf start with? Leave it empty for none.",
+  "collections.prefixShown": "Call numbers start with {prefix}",
   "collections.delete": "Delete",
   "collections.deleteConfirm":
     'Delete "{name}"? The {count} books in it stay in the library, with no collection.',
@@ -2405,6 +2439,25 @@ export const en = {
     'Show "{name}" to every member? Every copy on it that is not private becomes visible to them.',
   "collections.couldNotLoad": "Could not load the collections.",
   "collections.saving": "Filing...",
+  "collections.movesTo":
+    "Copies move to {name} {count} days after they were added",
+  "collections.movesToHidden": "another collection",
+  "collections.setMoves": "Move copies on by themselves",
+  "collections.stopMoves": "Stop moving copies on",
+  "collections.movesAfterDays": "Days after adding",
+  "collections.movesToCollection": "Move to",
+  "collections.refusedMovesToItself":
+    "A collection cannot move its copies to itself.",
+  "collections.refusedMovesToRestricted":
+    "Copies cannot move by themselves to a collection only admins see.",
+  "collections.refusedMovesInALoop":
+    "That collection's copies move back here, so the same copies would go round for ever.",
+  "collections.refusedMovedTo":
+    "Another collection's copies move to this one. Stop that move first.",
+  "collections.refusedMovesFromRestricted":
+    "Copies cannot move by themselves out of a collection only admins see.",
+  "collections.refusedMovesOn":
+    "This collection's copies move on by themselves. Stop that move first.",
 
   // ── Patrons ─────────────────────────────────────────────────────────────
   // A library's word for the people who borrow from it. Never "customer" or
@@ -2469,6 +2522,20 @@ export const en = {
   "patrons.expiredOn": "Registration expired on {date}",
   "patrons.validUntil": "Registered until {date}",
   "patrons.noExpiry": "No expiry date",
+  // The batch edit of the patrons selected (ticket 882). No plural engine, so
+  // each count rides after a colon or in brackets.
+  "patrons.batch.open": "Change category or expiry",
+  "patrons.batch.title": "Change the selected patrons ({count})",
+  "patrons.batch.explain":
+    "Each change applies to every patron selected. A field left as it is changes nothing.",
+  "patrons.batch.keep": "Leave as it is",
+  "patrons.batch.setExpiry": "Set a new date",
+  "patrons.batch.newExpiry": "New expiry date",
+  "patrons.batch.apply": "Apply",
+  "patrons.batch.applying": "Applying...",
+  "patrons.batch.couldNotApply": "Could not change the patrons.",
+  "patrons.batch.done":
+    "Changed: {updated}. Already so: {unchanged}. No longer registered: {skipped}.",
   // A member at the desk (Q138): the name, the whole card or its last four,
   // never an email or a card prefix, and a row shows the card's tail alone.
   "patrons.desk.explain":
@@ -2490,8 +2557,8 @@ export const en = {
   // why. No plural engine, so each count rides after a colon or in brackets.
   "cards.title": "Print library cards",
   "cards.print": "Print card",
-  "cards.select": "Select {name} for printing a card",
-  "cards.selected": "Selected for cards: {count}",
+  "cards.select": "Select {name}",
+  "cards.selected": "Selected: {count}",
   "cards.printSelected": "Print their cards",
   "cards.clearSelection": "Clear the selection",
   "cards.planning": "Laying out the cards...",
@@ -2654,6 +2721,24 @@ export const en = {
   "patronReceipt.method": "Paid by: {method}",
   "patronReceipt.voided": "Voided on {date}",
   "patronReceipt.print": "Print",
+  // Paying for another patron at the desk (Q160 to Q162). The view faces the
+  // person paying, so it holds the total and nothing that names a loan.
+  "payForAnother.open": "Pay for this patron",
+  "payForAnother.title": "Pay for this patron",
+  "payForAnother.explain":
+    "Shown to the person paying: the total alone, with no titles, dates or card.",
+  "payForAnother.lateItems": "Late items: {count}",
+  "payForAnother.named": "The person paying asks to be named",
+  "payForAnother.payerName": "Name of the person paying",
+  "payForAnother.nameNeeded": "A name is needed, or untick the box.",
+  "payForAnother.back": "Back to the record",
+  "payForAnother.paidFor": "Paid for {payee}",
+  "payForAnother.from": "From {payer}",
+  // On the patron's own card and the staff record: the day, the amount, and
+  // the payer only where they agreed to be named.
+  "paidByOthers.title": "Paid by others at the desk",
+  "paidByOthers.line": "{date}: {amount} paid at the desk by another person",
+  "paidByOthers.lineNamed": "{date}: {amount} paid at the desk by {payer}",
   // The slip the desk prints and hands over. It names no library: there is
   // no library name setting yet.
   "patronSlip.dialogTitle": "Invite slip",
@@ -2861,6 +2946,15 @@ export const en = {
   "patron.waiting.leaving": "Leaving...",
   "patron.waiting.couldNotLeave":
     "Could not leave the queue. Please try again.",
+  "patron.list.title": "My list",
+  "patron.list.none":
+    "No titles on your list yet. Add one from its record in the catalogue.",
+  "patron.list.couldNotLoad": "Could not load your list.",
+  "patron.list.kept": "Kept since {date}",
+  "patron.list.remove": "Remove",
+  "patron.list.removeTitle": "Remove {title} from your list",
+  "patron.list.removing": "Removing...",
+  "patron.list.couldNotRemove": "Could not remove the title. Please try again.",
 
   // ââ A patron who forgot their password ââââââââââââââââââââââââââââââââââ
   // One answer to every request, as the server gives one whatever matched.
@@ -2924,6 +3018,15 @@ export const en = {
   "patronRecord.due": "Due {date}",
   "patronRecord.overdue": "Overdue",
   "patronRecord.refusedRequests": "Typed at a Lectern, not filed",
+  "patronRecord.messages": "Mail sent to the patron",
+  "patronRecord.messageLine": "{date} {time}: {what}",
+  "patronRecord.messageKind.contactChanged": "Contact details changed",
+  "patronRecord.messageKind.emailChanged": "Email address changed",
+  "patronRecord.messageKind.emailCode": "Code for a new email address",
+  "patronRecord.messageKind.typedRequest": "Request typed at a Lectern",
+  "patronRecord.messageKind.overdueLetter": "Overdue notice by letter",
+  "patronRecord.messagesMore":
+    "Only the latest {count} mails are listed. More are kept.",
   "patronRecord.history": "Ended loans",
   "patronRecord.noHistory": "No ended loans are kept.",
   "patronRecord.returned": "Out {out}, back {back}",
@@ -2936,8 +3039,22 @@ export const en = {
   "patronRecord.export": "Export for an access request",
   "patronRecord.exporting": "Exporting...",
   "patronRecord.exportExplain":
-    "Contact, account, sign ins, loans, fees, payments, requests and staff notes, as one JSON file that also says what it leaves out and why.",
+    "Contact, account, sign ins, loans, fees, payments, requests, mail sent and staff notes, as one JSON file that also says what it leaves out and why.",
   "patronRecord.couldNotExport": "Could not export the record.",
+  // Ticket 877: a registration no card fee is charged for, renewed for a year.
+  "patronRecord.renew": "Renew for a year",
+  "patronRecord.renewing": "Renewing...",
+  "patronRecord.couldNotRenew": "Could not renew the registration.",
+  "patronRecord.renewRefused.noExpiry":
+    "This registration has no end to renew.",
+  "patronRecord.renewRefused.cardFeeCharges":
+    "This patron renews by paying the yearly card fee.",
+  "patronRecord.renewRefused.cardFeeOpen":
+    "This patron's card fee is charged and not yet settled. Paying it renews the registration.",
+  "patronRecord.renewRefused.notDue":
+    "This registration is renewed from 30 days before it ends.",
+  "patronRecord.renewRefused.moved":
+    "The registration end changed meanwhile. The record now shows the new one.",
   // Ticket 825 phase 8: the desk on the record, and the fee a return charged (Q136, Q321).
   "recordDesk.title": "Desk",
   "recordDesk.scan": "Scan a copy or a library card",
@@ -2958,6 +3075,13 @@ export const en = {
     "This return charged {amount}. Owed in all now: {owed}.",
   "recordDesk.fee.collected": "Collected now",
   "recordDesk.fee.leaveOpen": "Leave open",
+  // Ticket 825 phase 9: the record hands the patron to a phone or station (Q137).
+  "recordDesk.phone.open": "Scan with a phone",
+  "recordDesk.phone.title": "Scan with a phone",
+  "recordDesk.phone.qr": "Hold code for this patron",
+  "recordDesk.phone.worksOnce":
+    "Scan this code at the desk on a phone or station. It works once, until {time}.",
+  "recordDesk.phone.failed": "The code could not be made. Try again.",
   // Q133: the label stops anybody writing what they would not show.
   "patronNotes.title": "Staff notes",
   "patronNotes.mayAsk": "The patron may ask to read this.",
@@ -3384,6 +3508,8 @@ export const en = {
   "copy.acquisition.other": "Other",
   "copy.save": "Save copy details",
   "copy.purchaseSourcePlaceholder": "The Oxfam on the high street",
+  "copy.callNumber": "This copy's own call number",
+  "copy.callNumberPlaceholder": "Leave empty to use the title's",
   "copy.existingNumber": "Existing number",
   "copy.existingNumberHint":
     "The number already stamped or written in this copy, if it has one. A scan finds the copy by it.",
@@ -3431,6 +3557,9 @@ export const en = {
   "labels.assignFailed": "The accession numbers could not be given.",
   "labels.download": "Download the PDF",
   "labels.printFailed": "The PDF could not be made.",
+  "labels.sendToPrinter": "Send to the label printer",
+  "labels.sentToPrinter": "Queued for the printer: {count}.",
+  "labels.sendFailed": "The job could not be queued.",
   "labels.planFailed": "The sheet could not be laid out.",
   "labels.sheetsFailed": "The label sheets could not be loaded.",
   "labels.tooMany": "Too many requests. Try again in {seconds} seconds.",
@@ -3503,6 +3632,16 @@ export const en = {
   "libraryProfile.exceptionDate": "Date",
   "libraryProfile.addException": "Add a date",
   "libraryProfile.removeException": "Remove this date",
+  "libraryProfile.closuresTitle": "Closed periods and yearly closures",
+  "libraryProfile.closuresExplain":
+    "The library is closed from the first day to the last; leave the last empty for one day. A closure kept every year closes on the same dates each year from its first year on. A date listed above opens or shortens a day inside one.",
+  "libraryProfile.closureFirst": "From",
+  "libraryProfile.closureLast": "To",
+  "libraryProfile.closureYearly": "Every year",
+  "libraryProfile.addClosure": "Add a closure",
+  "libraryProfile.removeClosure": "Remove this closure",
+  "libraryProfile.faultClosureEndsFirst": "This closure ends before it starts.",
+  "libraryProfile.faultClosureTooLong": "A closure spans at most 366 days.",
   "libraryProfile.preview": "As a Lectern shows it: {line}",
   "libraryProfile.faultClosesFirst": "A span here closes before it opens.",
   "libraryProfile.faultOverlap": "Two spans here overlap.",
@@ -4140,6 +4279,7 @@ export const en = {
   "public.fact.format": "Format",
   "public.fact.series": "Series",
   "public.fact.location": "Location",
+  "public.fact.callNumber": "Call number",
   "public.availability.on_shelf": "On the shelf",
   "public.availability.on_loan": "On loan",
   "public.availability.not_for_loan": "Not for loan",
@@ -4170,6 +4310,18 @@ export const en = {
     "No copy of this title can be put aside just now.",
   "public.request.refused.other":
     "The request did not go through. Please try again.",
+  "public.list.add": "Add to my list",
+  "public.list.added": "On your list.",
+  "public.list.remove": "Remove from my list",
+  "public.list.removed": "Removed from your list.",
+  "public.list.refused.list_full":
+    "Your list is full. Remove a title to keep another.",
+  "public.list.refused.other": "Your list did not change. Please try again.",
+  "public.report.open": "Report a problem with this record",
+  "public.report.label": "What is wrong with this record?",
+  "public.report.send": "Send",
+  "public.report.thanks": "Thank you, the library has been told.",
+  "public.report.failed": "The report did not go through. Please try again.",
   "origin.label": "Record source",
   "origin.unknown": "Unknown",
   "origin.manual": "Typed by hand",
@@ -4562,6 +4714,7 @@ export const en = {
   "desk.choose": "This code names several copies. Pick the one in hand.",
   "desk.pick": "This one",
   "desk.in": "On the shelf",
+  "desk.reshelving": "Being reshelved",
   "desk.out": "Out",
   "desk.overdue": "Overdue",
   "desk.failed": "The desk could not do that. Try again.",
@@ -4625,6 +4778,13 @@ export const en = {
     "Type an amount above zero, with no more decimals than the currency has.",
   "desk.fees.pay": "Take payment",
   "desk.fees.cancel": "Cancel",
+  // Ticket 825 phase 9: a phone or station holding a patron by a code off their record (Q137, Q347).
+  "desk.hold.holding": "Holding the patron from their record until {time}.",
+  "desk.hold.letGo": "Let go",
+  "desk.hold.ended":
+    "The hold has ended. Show a new code on the patron's record.",
+  "desk.hold.refused":
+    "This code was used, has run out, or was never made. Show a new one on the patron's record.",
   "desk.pickups": "Pickups",
   "desk.pickupsWaiting": "Pickups: {count} waiting",
   "pickups.title": "Pickups",
@@ -4673,6 +4833,7 @@ export const en = {
   "print.role.spineLabel": "Spine labels",
   "print.role.itemLabel": "Item labels",
   "print.role.libraryCard": "Library cards",
+  "print.role.overdueNotice": "Overdue notices",
   "print.queue.title": "Print queue",
   "print.queue.loadFailed": "Could not load the print queue.",
   "print.queue.markFailed": "Could not mark that job printed. Try again.",
@@ -4683,7 +4844,40 @@ export const en = {
   "print.queue.queuedAt": "Queued {date}, {time}",
   "print.queue.due": "Waiting for a printer",
   "print.queue.claimed": "A printer has taken it",
+  "print.queue.waiting": "Held to print with others on one sheet",
+  "print.queue.strandedOne": "One waiting, no printer online for {role}",
+  "print.queue.stranded": "{count} waiting, no printer online for {role}",
   "print.queue.markPrinted": "Mark as printed",
+  // The pickup slip (phase 15): its format and layout in Settings, Devices,
+  // and the slips of the queue printed as one PDF.
+  "print.slip.print": "Print slips",
+  "print.slip.until": "Ready until",
+  "print.slip.faceDown":
+    "A printer that lays sheets face down puts the first at the bottom: turn the stack over before cutting.",
+  "print.slip.printFailed": "Could not make the slips. Try again.",
+  "print.slip.markPrinted": "Mark these slips printed",
+  "print.slip.markFailed": "Could not mark the slips printed. Try again.",
+  "print.notice.print": "Print letters",
+  "print.notice.printFailed": "Could not make the letters. Try again.",
+  "print.slip.oldestOnly":
+    "Prints the oldest {max} of {total} slip jobs. Mark them printed, then print again for the rest.",
+  "print.slip.format": "Slip format",
+  "print.slip.layout": "Slip layout",
+  "print.slip.automatic": "Queue a slip for every pickup filed",
+  "print.slip.format.a4One": "A4, one slip a page",
+  "print.slip.format.a4TwoAcross": "A4 cut once across, two A5 slips",
+  "print.slip.format.a4TwoStrips": "A4 cut once lengthwise, two strips",
+  "print.slip.format.a4FourStrips": "A4 cut into four long strips",
+  "print.slip.format.a4Four": "A4 cut once each way, four A6 slips",
+  "print.slip.format.a4Eight": "A4 cut into eight short strips",
+  "print.slip.format.a5TwoStrips": "A5 cut once lengthwise, two strips",
+  "print.slip.format.a5Four": "A5 cut once each way, four strips",
+  "print.slip.format.roll80": "80 mm roll, one slip at a time",
+  "print.slip.format.roll58": "58 mm roll, one slip at a time",
+  "print.slip.layout.tail": "Tail: the patron at the bottom",
+  "print.slip.layout.flag": "Flag: the surname turned along the tail",
+  "print.slip.layout.bothEnds": "Both ends: the patron at the top as well",
+  "print.slip.layout.card": "Card: the copy left, the patron right",
   "print.roles.title": "Print roles",
   "print.roles.hint":
     "Each role prints on one paper size or label stock. Give it to one printer or several; whichever takes a job first prints it.",
@@ -4696,6 +4890,17 @@ export const en = {
   "print.roles.waitingNoneOnline": "{count} waiting, no printer online.",
   "print.roles.layout": "{role} print on",
   "print.roles.layoutNone": "Not chosen yet",
+  "print.automatic.title": "Printing without asking",
+  "print.automatic.labels": "Queue labels when a copy is numbered",
+  "print.automatic.labelsHint":
+    "A spine label and an item label join the queue when a copy is given its accession number.",
+  "print.automatic.card": "Queue a card when a card number is issued",
+  "print.automatic.cardHint":
+    "A library card joins the queue when a patron is given a new card number, at registration or as a replacement.",
+  "print.automatic.notices":
+    "Queue a letter for an overdue patron without email",
+  "print.automatic.noticesHint":
+    "A patron the overdue notice cannot reach by email gets a letter for a window envelope in the queue instead, for an admin to print. Only while Email to each patron is on, and only for a patron with a postal address on their record.",
   "print.roles.layOutFirst":
     "Choose what this role prints on before giving it a printer.",
   "print.roles.holder": "{printer} at {station}",
@@ -4706,11 +4911,22 @@ export const en = {
   "print.roles.holderPick": "A printer for {role}",
   "print.roles.give": "Give the role",
   "print.roles.refused.wrongKind":
-    "A pickup slip is laid out on a paper size, and every other role on a label stock.",
+    "A pickup slip is laid out as a slip format, and every other role on a label stock.",
+  "print.roles.refused.layoutNotOffered":
+    "This slip format does not take that layout: a strip takes Tail, Flag or Both ends, and a wider slip takes Card.",
   "print.roles.refused.holdersDiffer":
     "A printer holding this role is loaded with something else. Move or remove it first.",
   "print.roles.refused.stockMismatch":
     "This printer is loaded with something other than what this role prints on.",
+  "print.roles.timing.when": "{role} go to the printer",
+  "print.roles.timing.atOnce": "At once",
+  "print.roles.timing.batched": "In batches",
+  "print.roles.timing.atOnceWastes":
+    "At once prints one on a sheet of {count} places, and the rest of the sheet is wasted.",
+  "print.roles.timing.sheets": "Sheets per batch",
+  "print.roles.timing.waitOpen": "Minutes to wait while open",
+  "print.roles.timing.waitClosed": "Hours to wait while closed",
+  "print.roles.timing.save": "Save the timing of {role}",
   "scanModes.label": "What a scan does here",
   "scanModes.acquire": "Acquire",
   "scanModes.circulate": "Desk",
@@ -4796,6 +5012,11 @@ export const en = {
   "maintain.lookUpInstead": "Look this ISBN up to add it",
   "maintain.choose": "This code names several copies. Pick the one to correct.",
   "maintain.failed": "The record could not be opened. Try again.",
+  "maintain.reports.title": "Reported by patrons",
+  "maintain.reports.done": "Done",
+  "maintain.reports.failed": "The reports could not be loaded.",
+  "maintain.reports.doneFailed":
+    "The report could not be marked done. Try again.",
   "maintain.backToScanning": "Back to scanning",
   "maintain.thisCopy": "This copy",
   "maintain.markDamaged": "Mark damaged",
@@ -5177,6 +5398,8 @@ export const en = {
   "mailTexts.role.fee": "Fee",
   "mailTexts.role.closing": "Closing paragraph",
   "mailTexts.role.body": "Body",
+  "mailTexts.role.bodyNamed": "Body naming the payer",
+  "mailTexts.role.record": "Where it is recorded",
   "mailTexts.role.text": "Text",
   "mailTexts.role.whereLink": "Where, with a link",
   "mailTexts.role.whereNoLink": "Where, without a link",
@@ -5195,7 +5418,9 @@ export const en = {
   "mailTexts.message.ready": "Ready to collect",
   "mailTexts.message.lapsing": "Collect soon",
   "mailTexts.message.dueSoon": "Due back soon",
+  "mailTexts.message.expiry": "Registration ends soon",
   "mailTexts.message.fileLoan": "File loan link",
+  "mailTexts.message.paidForYou": "Paid by another person",
   "mailTexts.message.verify": "Address check",
   "mailTexts.message.invite": "Account invitation",
   "mailTexts.message.reset": "Password reset",
@@ -5204,6 +5429,7 @@ export const en = {
   "mailTexts.message.deskCounts": "Desk counts",
   "mailTexts.message.patronSignIn": "Failed patron sign ins",
   "mailTexts.message.patronResets": "Password resets at their limit",
+  "mailTexts.message.printOutage": "Print jobs with no printer online",
   "mailTexts.refusal.brace":
     "A brace is unmatched. Two braces in a row write one.",
   "mailTexts.refusal.unknownPlaceholder":

@@ -88,6 +88,12 @@ export default function LendingSettingsPage() {
               onSave={state.save}
             />
 
+            <ReshelvingSetting
+              settings={settings}
+              isSaving={state.isSaving}
+              onSave={state.save}
+            />
+
             <LoanTermsSetting />
 
             <ShelfTermsSetting />
@@ -133,6 +139,43 @@ function HoldPauseSetting({
         max={HOLD_PAUSE_MAX_DAYS}
         isSaving={isSaving}
         onSave={(days) => onSave({ hold_pause_max_days: days })}
+      />
+    </SettingsSection>
+  );
+}
+
+/** The server's `MAX_RESHELVING_HOURS`. */
+const RESHELVING_MAX_HOURS = 168;
+
+/**
+ * How many hours a returned copy shows at the desk as being reshelved
+ * (ticket 859), 0 for off, in library mode only: a household has no cart.
+ */
+function ReshelvingSetting({
+  settings,
+  isSaving,
+  onSave,
+}: {
+  settings: SettingsOut;
+  isSaving: boolean;
+  onSave: (patch: SettingsUpdate) => void;
+}) {
+  const { t } = useTranslation();
+  const libraryMode = useLibraryMode();
+  if (!libraryMode) return null;
+  return (
+    <SettingsSection title={t("settings.reshelving.title")} icon="handshake">
+      <DaysField
+        id="reshelving-hours"
+        label="settings.reshelving.hours"
+        hint="settings.reshelving.hoursHint"
+        saveLabel="settings.reshelving.save"
+        stored={settings.reshelving_hours}
+        fallback={0}
+        min={0}
+        max={RESHELVING_MAX_HOURS}
+        isSaving={isSaving}
+        onSave={(hours) => onSave({ reshelving_hours: hours })}
       />
     </SettingsSection>
   );

@@ -17,6 +17,8 @@ const UNREADABLE = "not a code";
 const CARD = "41234567895";
 /** A copy's existing number, stamped in before the app. */
 const EXISTING = "K-1987/4";
+/** A desk hold code, in the shape `backend/desk_holds.py` mints. */
+const HOLD = "HOLD0123456789ABCDEFGHJK";
 
 describe("routeScan", () => {
   it("looks an ISBN up in acquisition, in its canonical form", () => {
@@ -52,6 +54,20 @@ describe("routeScan", () => {
     expect(routeScan("circulate", `${CARD}\n`)).toEqual({
       to: "card",
       card: CARD,
+    });
+  });
+
+  it("hands the desk a hold code off a patron's record as a hold, whatever its case", () => {
+    expect(routeScan("circulate", ` ${HOLD.toLowerCase()}\n`)).toEqual({
+      to: "hold",
+      code: HOLD,
+    });
+  });
+
+  it("hands the desk a hold code one symbol short as read", () => {
+    expect(routeScan("circulate", HOLD.slice(0, -1))).toEqual({
+      to: "desk",
+      scanned: HOLD.slice(0, -1),
     });
   });
 

@@ -6,6 +6,7 @@
  * moment it means and a test passes a fixed one.
  */
 import type {
+  Closure,
   DatedHours,
   Locale,
   OpeningHours,
@@ -43,7 +44,8 @@ export function weekdayOf(when: Date): Weekday {
 
 /**
  * The spans the library is open on the day `when` falls on: the dated
- * exception for that day where there is one, the weekday's otherwise. Empty
+ * exception for that day where there is one, else none where a closure
+ * closes it, else the weekday's, the order `OpeningHours.spans_on` reads. Empty
  * means closed; `null` means no table was entered.
  */
 export function hoursOn(
@@ -54,7 +56,84 @@ export function hoursOn(
   const day = localDay(when);
   const exception = hours.exceptions?.find((each) => each.on === day);
   if (exception) return exception.spans ?? [];
+  if (hours.closures?.some((closure) => closureCloses(closure, day))) return [];
   return hours.week[weekdayOf(when)] ?? [];
+}
+
+/** The most days one closure spans, as the server's `CLOSURE_DAYS_MAX`. */
+const CLOSURE_DAYS_MAX = 366;
+
+/** Days since the epoch of a `YYYY-MM-DD`, read as a calendar date. */
+function dayNumber(day: string): number {
+  const [year = 0, month = 1, date = 1] = day.split("-").map(Number);
+  return Date.UTC(year, month - 1, date) / 86_400_000;
+}
+
+/** How many days after its first a closure's first turn ends. */
+function closureLength(closure: Closure): number {
+  return dayNumber(closure.last || closure.first) - dayNumber(closure.first);
+}
+
+/**
+ * Whether `closure` closes `day`, a `YYYY-MM-DD`, as the server's
+ * `Closure.closes` reads it: once from `first` to `last`, or where `yearly`
+ * on those dates every year from `first`'s year on, a turn from the year
+ * before reaching over New Year. A yearly one from 29 February closes only in
+ * a leap year.
+ */
+export function closureCloses(closure: Closure, day: string): boolean {
+  if (!closure.first || !day) return false;
+  const last = closure.last || closure.first;
+  if (!closure.yearly) return isBetween(day, closure.first, last);
+  const year = Number(day.slice(0, 4));
+  const since = Number(closure.first.slice(0, 4));
+  const over = Number(last.slice(0, 4)) - since;
+  return [year - 1, year].some((turn) => {
+    const start = `${turn}${closure.first.slice(4)}`;
+    return (
+      turn >= since &&
+      sameDateIn(closure.first, turn) === start &&
+      isBetween(day, start, sameDateIn(last, turn + over))
+    );
+  });
+}
+
+function isBetween(day: string, first: string, last: string): boolean {
+  return (
+    dayNumber(first) <= dayNumber(day) && dayNumber(day) <= dayNumber(last)
+  );
+}
+
+/**
+ * `day`'s month and day in `year`, 28 February for 29 February where `year`
+ * is not a leap year. A turn ends on `last` moved by whole years, never on
+ * `first` plus a count of days, which would shift a run over the end of
+ * February by a day in every year of the other kind.
+ */
+function sameDateIn(day: string, year: number): string {
+  const monthDay = day.slice(4);
+  return monthDay === "-02-29" && !isLeapYear(year)
+    ? `${year}-02-28`
+    : `${year}${monthDay}`;
+}
+
+function isLeapYear(year: number): boolean {
+  return year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+}
+
+/** What is wrong with a closure, as its row names it. */
+export type ClosureFault = "endsFirst" | "tooLong";
+
+/**
+ * Why the server would refuse a closure: a last day before its first, or a
+ * run longer than `CLOSURE_DAYS_MAX`. `null` where it would not, and while a
+ * day is not yet typed, since the first is `required` and the last optional.
+ */
+export function closureFault(closure: Closure): ClosureFault | null {
+  if (!closure.first || !closure.last) return null;
+  const length = closureLength(closure);
+  if (length < 0) return "endsFirst";
+  return length >= CLOSURE_DAYS_MAX ? "tooLong" : null;
 }
 
 /**
@@ -129,6 +208,7 @@ export function refusesTable(hours: OpeningHours | null): boolean {
   ];
   return (
     days.some((spans) => spanFault(spans) !== null) ||
-    repeatedDays(exceptions).size > 0
+    repeatedDays(exceptions).size > 0 ||
+    (hours.closures ?? []).some((closure) => closureFault(closure) !== null)
   );
 }

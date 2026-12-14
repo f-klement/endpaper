@@ -2,6 +2,7 @@ import { useState } from "react";
 
 import {
   ContactNotice,
+  type PatronBatchOut,
   type PatronOut,
   type PatronRegisteredOut,
   type PatronUpdatedOut,
@@ -17,6 +18,7 @@ import {
   type UsePatronSearchResult,
 } from "../hooks";
 import { BLANK_DRAFT, draftOf, patronFullName, patronListName } from "../types";
+import BatchEditDialog from "./components/BatchEditDialog";
 import CardDialog from "./components/CardDialog";
 import DeskSearch from "./components/DeskSearch";
 import InviteSlip from "./components/InviteSlip";
@@ -131,6 +133,8 @@ function Register() {
   const [issued, setIssued] = useState<Issued | null>(null);
   const [record, setRecord] = useState<PatronOut | null>(null);
   const [saved, setSaved] = useState<PatronUpdatedOut | null>(null);
+  const [batching, setBatching] = useState(false);
+  const [batched, setBatched] = useState<PatronBatchOut | null>(null);
   const search = usePatronSearch(term);
   const writes = usePatronWrites();
   const account = usePatronAccount();
@@ -187,9 +191,12 @@ function Register() {
 
       <ContactNoticeLine saved={saved} onDismiss={() => setSaved(null)} />
 
+      <BatchDoneLine done={batched} onDismiss={() => setBatched(null)} />
+
       <SelectionBar
         count={selected.size}
         onPrint={() => setPrinting([...selected])}
+        onEdit={() => setBatching(true)}
         onClear={() => setSelected(new Set())}
       />
 
@@ -223,6 +230,17 @@ function Register() {
 
       {printing !== null && (
         <CardDialog patronIds={printing} onClose={() => setPrinting(null)} />
+      )}
+
+      {batching && (
+        <BatchEditDialog
+          patronIds={[...selected]}
+          onDone={(done) => {
+            setBatching(false);
+            setBatched(done);
+          }}
+          onClose={() => setBatching(false)}
+        />
       )}
 
       {account.slip !== null && (
@@ -331,14 +349,45 @@ function ContactNoticeLine({
   );
 }
 
-/** How many patrons are ticked, with the sheet for them all; nothing while none is. */
+/**
+ * What the last batch edit did, so an admin sees a patron it skipped or
+ * found already so; nothing before one.
+ */
+function BatchDoneLine({
+  done,
+  onDismiss,
+}: {
+  done: PatronBatchOut | null;
+  onDismiss: () => void;
+}) {
+  const { t } = useTranslation();
+  if (done === null) return null;
+  return (
+    <div
+      role="status"
+      className="mb-4 flex flex-wrap items-center gap-3 rounded-xl border border-paper-200 p-3 text-sm dark:border-paper-700"
+    >
+      <p className="grow">{t("patrons.batch.done", { ...done })}</p>
+      <Button size="sm" variant="secondary" onClick={onDismiss}>
+        {t("common.close")}
+      </Button>
+    </div>
+  );
+}
+
+/**
+ * How many patrons are ticked, with the sheet for them all and the batch edit
+ * of their category and expiry; nothing while none is.
+ */
 function SelectionBar({
   count,
   onPrint,
+  onEdit,
   onClear,
 }: {
   count: number;
   onPrint: () => void;
+  onEdit: () => void;
   onClear: () => void;
 }) {
   const { t } = useTranslation();
@@ -348,6 +397,9 @@ function SelectionBar({
       <span className="grow">{t("cards.selected", { count })}</span>
       <Button size="sm" onClick={onPrint}>
         {t("cards.printSelected")}
+      </Button>
+      <Button size="sm" variant="secondary" onClick={onEdit}>
+        {t("patrons.batch.open")}
       </Button>
       <Button size="sm" variant="secondary" onClick={onClear}>
         {t("cards.clearSelection")}

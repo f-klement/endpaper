@@ -4,9 +4,11 @@ import { Link } from "react-router-dom";
 import {
   LabelKind,
   LabelRefusal,
+  PrintRole,
   type ClassificationSchemeOut,
   type LabelPlanOut,
   type LabelStockOut,
+  type PrintSendIn,
   type PrinterProfileOut,
 } from "../../api/generated/model";
 import { Button, Modal } from "../../components";
@@ -29,6 +31,7 @@ import SheetPickers, {
   type Sheet,
   type SheetForm,
 } from "./SheetPickers";
+import SendToLabelPrinter from "./SendToLabelPrinter";
 
 interface LabelDialogProps {
   /** The copies to label, in no particular order: the server sorts them. */
@@ -108,7 +111,7 @@ export default function LabelDialog({ bookIds, onClose }: LabelDialogProps) {
       />
       <OptionToggles form={form} onChange={set} />
       <PlanPanel print={print} sheets={sheets} />
-      <DownloadAction print={print} />
+      <DownloadAction print={print} job={sendOf(form.kind, print)} />
       <ConfirmPrinted print={print} />
     </Modal>
   );
@@ -391,8 +394,32 @@ function RefusedList({
   );
 }
 
-/** Download the PDF, and what became of the last try. */
-function DownloadAction({ print }: { print: UseLabelPrintResult }) {
+/**
+ * The copies the plan shown places, as one job of their kind's role; null
+ * while the plan is not the one for the choices, or places nothing. The role
+ * prints on its own stock, so the sheet chosen here does not travel with it.
+ */
+function sendOf(
+  kind: LabelKind,
+  print: UseLabelPrintResult,
+): PrintSendIn | null {
+  const placed = print.isPlanning ? [] : (print.plan?.labels ?? []);
+  if (placed.length === 0) return null;
+  return {
+    role:
+      kind === LabelKind.spine ? PrintRole.spine_label : PrintRole.item_label,
+    book_ids: [...new Set(placed.map((label) => label.book_id))],
+  };
+}
+
+/** Download the PDF or send the job to the queue, and what became of the last try. */
+function DownloadAction({
+  print,
+  job,
+}: {
+  print: UseLabelPrintResult;
+  job: PrintSendIn | null;
+}) {
   const { t } = useTranslation();
   const ready =
     !print.isPlanning &&
@@ -408,6 +435,7 @@ function DownloadAction({ print }: { print: UseLabelPrintResult }) {
         >
           {t("labels.download")}
         </Button>
+        <SendToLabelPrinter job={job} />
       </div>
       {print.fileError != null && (
         <p

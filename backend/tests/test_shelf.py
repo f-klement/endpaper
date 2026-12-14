@@ -143,10 +143,11 @@ caught would prove nothing about the new one. What is *still* not caught:
   digest, and now this. **The count of those functions is not repeated here**,
   and this line said two against a `shelf.py` that names three: the list is
   what this sentence is for, the number has one home, and a copy of it reds on
-  nothing. Ten functions do it. `Loans.open_on` takes Book ids and no viewer
+  nothing. `Loans.open_on` takes Book ids and no viewer
   because every caller resolved its Books through the Shelf or through
   `dependencies.py` first; `unavailable_on` and `live_pickups_on` read, and
-  `store_lapses` writes, pickups by ids for the same reason.
+  `store_lapses` writes, pickups by ids for the same reason, and
+  `reshelving_on` reads returned loans by ids for it too.
   `open_loans_held_by` and `count_closed_before` read
   the whole table through the private `_whole_table`, and
   `prune_closed_before` and `count_out` delete through `_delete_counting`, for
@@ -344,6 +345,7 @@ from models import (
     Loan,
     LoanRequest,
     Patron,
+    PatronListEntry,
     Pickup,
     Tag,
     User,
@@ -366,6 +368,7 @@ from shelf import (
     rereading_filtered_rows,
     titles_awaited_by,
     titles_lent_or_held_for,
+    titles_listed_by,
 )
 from tests.bindings import SourceNames, assignments
 from tests.corpus import application_sources
@@ -383,6 +386,9 @@ TREE_GUARDS = {
     "TestTheSerialisersThatMayBuildAnOutboundPayload": ("application_sources",),
     "TestTheShelfIsTheOnlyWayIn": ("application_sources",),
 }
+
+#: The guards here a builder runs before each commit, the structural run (`corpus.py`).
+STRUCTURAL_GUARDS = ("TestTheShelfIsTheOnlyWayIn",)
 
 BACKEND = Path(__file__).resolve().parent.parent
 
@@ -444,7 +450,7 @@ INDIRECT_READERS = {"backup.py"}
 #: red and no record. An inclusion list is one of the four tells this repository
 #: names; `_parameterised_reads` states the rule and this states the classification.
 #:
-#: Nine, and they are nine different things, which is why a person says which:
+#: Ten, and they are ten different things, which is why a person says which:
 #:
 #: * `analytics.py` hands `query` DEV1's sums, each a `case` over a clause
 #:   `_device_steps` builds from `Station` columns alone and passes back as a
@@ -494,6 +500,13 @@ INDIRECT_READERS = {"backup.py"}
 #:   `fee_settlements`, `receipts`, `fee_rules` or `card_fee_rules`, none of
 #:   them book owned, and a fee names its loan by id only: the bill asks
 #:   `Loans.seen_by` and the Shelf for anything about a Book.
+#: * `printing.py` hands `select` a print job item's copy in `_item_copies`,
+#:   bound a line above: the item's own `book_id`, or for a viewer and for
+#:   the print counts that id coalesced with its pickup's, through an
+#:   `aliased(Pickup)` bound above it. The tables are fixed at import; only the
+#:   choice is runtime. It hands ids to two private callers alone: `_items_of`
+#:   asks `Shelf.seen_by` of every copy id it counts as the viewer's, and
+#:   `_how_each_counts` asks `shelf.private_among` and the public Shelf.
 #:
 #: `test_a_parameterised_reader_is_genuinely_invisible_to_this_pass` is what
 #: stops an entry outliving the gap it describes.
@@ -505,6 +518,7 @@ PARAMETERISED_READERS = frozenset(
         "folding.py",
         "harvest.py",
         "lending.py",
+        "printing.py",
         "serialisation.py",
         "shelf.py",
         "targets.py",
@@ -553,6 +567,7 @@ BOOK_CHILDREN = frozenset(
         "quotes",
         "reading_progress",
         "readwise_books",
+        "record_reports",
         "user_books",
     }
 )
@@ -614,7 +629,15 @@ BOOK_OWNED_TABLES = frozenset(
 
 #: Every child of `instances`, pinned for `BOOK_CHILDREN`'s reason.
 INSTANCE_CHILDREN = frozenset(
-    {"book_identifiers", "books", "classifications", "holds", "online_links", "pending_headings"}
+    {
+        "book_identifiers",
+        "books",
+        "classifications",
+        "holds",
+        "online_links",
+        "patron_list_entries",
+        "pending_headings",
+    }
 )
 
 #: The tables whose rows describe an item and have no viewer of their own: the
@@ -624,8 +647,11 @@ INSTANCE_CHILDREN = frozenset(
 #: table that does not go through `Shelf` publishes every private item's
 #: description (`models.Instance`). **Not `holds`**, which describes nothing:
 #: a patron waiting, read only through `lending`, whose doors resolve the
-#: title from a copy through the Shelf (`models.Hold`).
-DESCRIBING_TABLES = frozenset({"instances"} | (INSTANCE_CHILDREN - {"books", "holds"}))
+#: title from a copy through the Shelf (`models.Hold`). **Nor
+#: `patron_list_entries`**, for the same reason: a patron's own kept title,
+#: added through a public copy and titled only through the public shelf
+#: (`shelf.titles_listed_by`).
+DESCRIBING_TABLES = frozenset({"instances"} | (INSTANCE_CHILDREN - {"books", "holds", "patron_list_entries"}))
 
 
 def _book_owned_entities() -> tuple[frozenset[str], frozenset[str]]:
@@ -799,6 +825,9 @@ ARCHIVE_TABLES_DECLARATION: Final = (
     'reason `quotes` is: an older archive # restores with no copy put aside. ("pickups", Pickup), '
     "# After the pickups one names, the instances and the patrons. Absent from # `_REQUIRED_TABLES` for "
     'the reason `quotes` is: an older archive # restores with nobody waiting. ("holds", Hold), '
+    "# After the instances and the patrons an entry names. Absent from # `_REQUIRED_TABLES` for the "
+    "reason `quotes` is: an older archive # restores with every list empty. "
+    '("patron_list_entries", PatronListEntry), '
     "# After the patrons a refusal names. Absent from `_REQUIRED_TABLES` for # the reason `quotes` is: "
     'an older archive restores with no refusal kept. ("refused_requests", RefusedRequest), ("notes", '
     "Note), # After notes, which it is shaped after and has no relationship with. # Deliberately absent "
@@ -965,6 +994,16 @@ ARCHIVE_TABLES_DECLARATION: Final = (
     "`_REQUIRED_TABLES`, like every table added after `FORMAT_VERSION` 1. "
     '("print_role_layouts", PrintRoleLayout), ("role_holders", RoleHolder), ("print_jobs", PrintJob), '
     '("print_job_items", PrintJobItem), '
+    "# Desk hold codes (Q137), after `patrons`, whom a row names. Carried # for the table's sake and "
+    "inert: every row ends ten minutes after it # was made, long before an archive is restored. Absent "
+    "from # `_REQUIRED_TABLES`, like every table added after `FORMAT_VERSION` 1. "
+    '("desk_hold_codes", DeskHoldCode), '
+    "# The notices mailed to each patron (ticket 891), after `patrons`, whom # a row names. Absent "
+    "from `_REQUIRED_TABLES`, like every table added # after `FORMAT_VERSION` 1. "
+    '("patron_messages", PatronMessage), '
+    "# Reports of a problem with a record (ticket 887), after `books` and # `patrons`, which a row "
+    "names. Absent from `_REQUIRED_TABLES`, like # every table added after `FORMAT_VERSION` 1. "
+    '("record_reports", RecordReport), '
     '("settings", Setting), ) )'
 )
 
@@ -1550,6 +1589,9 @@ BOOK_OWNED_READERS = {
             "would hold two live ones refuses # the merge: `_carry_pickups`. _Transfer(_table(Pickup.__tab"
             "lename__), _carry_pickups), # A queued label follows the copy that survives, one per "
             "job: `_carry_print_items`. _Transfer(_table(PrintJobItem.__tablename__), _carry_print_items), "
+            "# A report of a problem with a record follows the copy that survives, # since the record "
+            "it is about is the survivor's now; nothing collides. "
+            "_Transfer(_table(RecordReport.__tablename__), _moves_wholesale(RecordReport)), "
             "# Progress carries no uniqueness, so unlik"
             "e the reading records below there # is nothing to resolve: two Members' readings of what turned"
             " out to be one # Book are two histories of one Book. _Transfer(_table(ReadingProgress.__tablena"
@@ -1599,6 +1641,7 @@ BOOK_OWNED_READERS = {
             "_the_cascade`. _Transfer(_table(PendingHeading.__tablename__), _left_to_the_cascade)"
             ", # Before the items follow, while each losing instance still exists. "
             "_Transfer(_table(Hold.__tablename__), _repoint_holds), "
+            "_Transfer(_table(PatronListEntry.__tablename__), _repoint_listed), "
             "_Transfer(_table(Book.__tablename__), _repoint_items), )",
             "a declaration, run once at import: the merge policy per child table of `instances`. It "
             "reads no row. A describing table's carry reads the instance collections of the keeper "
@@ -1681,6 +1724,13 @@ BOOK_OWNED_READERS = {
         ),
         (
             'instance_id: Mapped[int] = mapped_column( Integer, ForeignKey("instances.id", '
+            'name="fk_patron_list_entries_instance_id", ondelete="CASCADE"), nullable=False, '
+            "index=True, )",
+            "the column declaration naming the title a patron keeps on their list, run once at import. "
+            "It reads no row.",
+        ),
+        (
+            'instance_id: Mapped[int] = mapped_column( Integer, ForeignKey("instances.id", '
             'name="fk_classifications_instance_id", ondelete="CASCADE"), nullable=False, '
             "active_history=True, )",
             "the column declaration naming the instance a heading describes, run once at import. It "
@@ -1702,8 +1752,8 @@ BOOK_OWNED_READERS = {
             "the same hook for an update of a heading's scheme or number, registered once at import.",
         ),
         (
-            "if table == Classification.__tablename__ and (state.is_update or state.is_delete or "
-            "state.is_insert): return _a_bulk_heading_write(state)",
+            "if table == Classification.__tablename__ and _a_write(state): "
+            "return _a_bulk_heading_write(state)",
             "compares the table name of a bulk statement somebody else built and runs it; it builds no "
             "query of its own.",
         ),
@@ -2029,12 +2079,13 @@ WHOLE_BOOK_READERS: Final = {
             "statement is issued.",
         ),
         (
-            "_forget_the_spines: cast(Table, Book.__table__)",
+            "_clear_the_spines_by: cast(Table, Book.__table__)",
             "the `books` table object, for one UPDATE clearing the spine stamp of the items of the "
-            "instances a heading write named. It returns no row and hands no Book to anybody.",
+            "instances a heading write named, or filed on a shelf whose prefix changed. It returns no "
+            "row and hands no Book to anybody.",
         ),
         (
-            "_forget_the_spines: identity_key(Book, book_id)",
+            "_clear_the_spines_by: identity_key(Book, book_id)",
             "an identity map lookup for a Book that UPDATE just cleared, to give the object the cleared "
             "stamp as loaded. It issues no SQL and hands the Book to nobody.",
         ),
@@ -2077,8 +2128,9 @@ WHOLE_BOOK_READERS: Final = {
     ],
     "notifications.py": [
         (
-            "due_for_patrons: db.query(Loan).join(Book, Loan.book_id == Book.id)",
-            "the same join, for the patron notice's own selection; `JOIN_CALLERS` again. Private Books "
+            "_patrons_overdue: db.query(Loan).join(Book, Loan.book_id == Book.id)",
+            "the same join, for both patron selections, the mail's and the printed notice's; `JOIN_CALLERS` "
+            "again. Private Books "
             "reach it by design (owner, 2026-11-22): each patron is mailed their own loans.",
         ),
         (
@@ -2269,11 +2321,9 @@ RELATIONSHIP_READERS: Final = {
         (
             "return ( db.query(Loan) .join(Book, Loan.book_id == Book.id) "
             ".options(joinedload(Loan.book), joinedload(Loan.loaned_to_patron)) "
-            ".filter( *overdue_clauses(now), Loan.loaned_to_patron_id.isnot(None), "
-            "Loan.in_building.is_(False), "
-            "_not_chased_since(Loan.patron_notified_at, now, days), ) "
-            ".order_by(Loan.loaned_to_patron_id, Loan.due_at, Loan.id) .all() )",
-            "a loader option on the patron notice's own selection, whose rows the join above chose. It "
+            ".filter(*overdue_clauses(now), Loan.loaned_to_patron_id.isnot(None), "
+            "Loan.in_building.is_(False)) )",
+            "a loader option on both patron selections' common start, whose rows the join above chose. It "
             "says how to load the Book of each loan a patron holds and chooses no row itself.",
         ),
         (
@@ -5094,6 +5144,7 @@ class TestTheShelfIsTheOnlyWayIn:
             "trashed_of_the_library": [],
             "titles_lent_or_held_for": [],
             "titles_awaited_by": [],
+            "aged_in": [],
         }
         for name, source in application_sources().items():
             if name == "shelf.py":
@@ -5121,11 +5172,14 @@ class TestTheShelfIsTheOnlyWayIn:
         # nothing about how many hidden Books carry one crosses the boundary. A
         # second caller is a decision about that boundary rather than an edit.
         assert len(calls["entries_any_book_carries"]) == 1, calls
-        # **One: the retention prune**, which has no viewer and must tell a
+        # **Two. The retention prune**, which has no viewer and must tell a
         # private Book from a public one in the bin as well as on the shelf,
         # since only a private Book's loans are counted nowhere (owner, 2026-11-23). Ids in,
         # the private subset out, so it names nothing the caller did not hold.
-        assert len(calls["private_among"]) == 1, calls
+        # **And the print job counts** (`printing._how_each_counts`), which
+        # count at the event for no viewer and leave out a job holding a
+        # private copy, as a private copy counts nowhere (design principle 2).
+        assert len(calls["private_among"]) == 2, calls
         # **One: a closed stocktake's report in `routers/stocktakes.py`**, which
         # keeps its starter's own copy once it is gone for good and drops it
         # while it stands on a restricted shelf. Ids in, the stored subset out.
@@ -5195,6 +5249,11 @@ class TestTheShelfIsTheOnlyWayIn:
         # **One: the same export**, which titles the patron's own holds by the
         # same reasoning. A second caller is a private title shown elsewhere.
         assert len(calls["titles_awaited_by"]) == 1, calls
+        # **One: `ageing._move_from`**, the ticker's move of a copy off a New
+        # shelf, which moves a member's private copy too. Books out, but only to
+        # write their collection; nothing is served. A second caller is a route
+        # listing other members' private copies.
+        assert len(calls["aged_in"]) == 1, calls
         # **One: `lending.awaited_by`, the patron's own Waiting list**, which
         # reads the holds of the session's patron alone and takes the id from
         # `routers/patron._signed_in`, as `lent_to_patron`'s callers do. The
@@ -5353,6 +5412,42 @@ class TestTheTitlesAPatronWaitedFor:
         db.commit()
 
         assert titles_awaited_by(db, patron.id) == {}
+
+
+class TestTheTitlesAPatronKept:
+    """`titles_listed_by`: the patron's own private list, titled through the public shelf (ticket 886).
+
+    Not a way past a viewer, so it is not among the counted ones in
+    `TestTheShelfIsTheOnlyWayIn`: it enters at `Shelf.seen_by_the_public`.
+    """
+
+    @staticmethod
+    def _kept(db, *books: tuple[Patron, Book]) -> None:
+        for patron, book in books:
+            db.add_all([patron, book])
+        db.flush()
+        at = datetime(2026, 1, 1)
+        for patron, book in books:
+            db.add(PatronListEntry(patron_id=patron.id, instance_id=book.instance_id, added_at=at))
+        db.commit()
+
+    def test_only_this_patrons_own_titles_are_named(self, db, user):
+        patron = Patron(card_number="C1", surname="Lee")
+        other = Patron(card_number="C2", surname="Roe")
+        mine = Book(title="A novel", author="Lee", added_by_user_id=user.id)
+        theirs = Book(title="Their novel", added_by_user_id=user.id)
+        self._kept(db, (patron, mine), (other, theirs))
+
+        assert titles_listed_by(db, patron.id) == {mine.instance_id: ("A novel", "Lee")}
+
+    def test_a_title_with_no_copy_the_public_catalogue_shows_is_not_named(self, db, user):
+        patron = Patron(card_number="C1", surname="Lee")
+        private = Book(title="A diary", added_by_user_id=user.id, is_private=True)
+        trashed = Book(title="A pamphlet", added_by_user_id=user.id, deleted_at=datetime(2026, 1, 2))
+        shown = Book(title="A novel", added_by_user_id=user.id)
+        self._kept(db, (patron, private), (patron, trashed), (patron, shown))
+
+        assert titles_listed_by(db, patron.id) == {shown.instance_id: ("A novel", None)}
 
 
 def _charged(db, book: Book, patron: Patron, lender: User) -> None:

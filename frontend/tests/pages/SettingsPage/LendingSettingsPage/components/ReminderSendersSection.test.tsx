@@ -121,6 +121,14 @@ describe("ReminderSendersSection", () => {
     expect(onSave).toHaveBeenCalledWith({ due_soon_patron_mail_enabled: true });
   });
 
+  it("switches the expiry mail on by its own field", () => {
+    const { onSave } = renderSection();
+    fireEvent.click(
+      screen.getByLabelText("Email each patron before their registration ends"),
+    );
+    expect(onSave).toHaveBeenCalledWith({ expiry_patron_mail_enabled: true });
+  });
+
   it("saves the days before the due date the patron is emailed", () => {
     const { onSave } = renderSection({ due_soon_days: 3 });
     fireEvent.change(

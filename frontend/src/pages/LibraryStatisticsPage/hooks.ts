@@ -18,6 +18,7 @@ import {
   useReadBusyTimes,
   useReadCollections,
   useReadCounter,
+  useReadDeviceUptime,
   useReadFileSaturation,
   useReadMostLent,
   useReadOverview,
@@ -45,6 +46,7 @@ import {
   type StatisticsSaturationOut,
   type StatisticsStocktakesOut,
   type StatisticsSystemOut,
+  type StatisticsUptimeOut,
   type StatisticsVisitsImportOut,
   type StatisticsVisitsYearOut,
   type StatisticsWeedingOut,
@@ -202,6 +204,26 @@ export function useFileSaturation(
 ): UseTableResult<StatisticsSaturationOut> {
   const isAsked = isComplete(choice);
   const query = useReadFileSaturation(spanParams(choice), {
+    query: { enabled: isAsked, placeholderData: keepPreviousData },
+  });
+  return {
+    table: query.data,
+    isAsked,
+    isLoading: isAsked && query.isPending,
+    error: query.error,
+  };
+}
+
+/**
+ * The devices tab's strip: each joined device's share online per day over the
+ * whole months of the chosen period (DEV2). Its route refuses all but an
+ * admin, so only an admin's page mounts a reader of it.
+ */
+export function useDeviceUptime(
+  choice: PeriodChoice,
+): UseTableResult<StatisticsUptimeOut> {
+  const isAsked = isComplete(choice);
+  const query = useReadDeviceUptime(spanParams(choice), {
     query: { enabled: isAsked, placeholderData: keepPreviousData },
   });
   return {

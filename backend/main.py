@@ -25,6 +25,7 @@ from starlette.responses import JSONResponse, Response
 from starlette.routing import BaseRoute
 from starlette.types import Scope
 
+import ageing
 import book_columns
 import kosync as kosync_protocol
 import lcp_licences
@@ -93,6 +94,7 @@ from routers import (
     public,
     reader_apps,
     readwise,
+    record_reports,
     settings,
     sru,
     stations,
@@ -428,6 +430,10 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     are a chore too, since they send, handed in for the same reason: `reports`
     reads `analytics`, which imports `notifications`.
 
+    The print ticker (`notifications.print_ticker`) runs beside it each minute
+    under the same switch, handed `routers.printing.release_due` and
+    `stranded_count`, since the label stocks and the devices are read above it.
+
     Cancelled on shutdown and awaited. Without the await the interpreter can
     exit while the task is between statements, which surfaces as a
     "Task was destroyed but it is pending" on every container stop.
@@ -448,10 +454,19 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     tasks: list[asyncio.Task[None]] = []
     if overdue_ticker_enabled():
         chores = (lcp_licences.poll, reports.tick)
-        purges = (patron_access.purge, snapshots.catch_up, tallies.forget_search_terms, print_queue.purge)
+        purges = (
+            patron_access.purge,
+            snapshots.catch_up,
+            tallies.forget_search_terms,
+            print_queue.purge,
+            ageing.move_aged,
+        )
         ticker = notifications.ticker(*purges, chores=chores)
         tasks.append(asyncio.create_task(ticker))
         logger.info("Overdue reminder ticker started", extra=logs.event("ticker.started", ticker="overdue"))
+        print_ticker = notifications.print_ticker(printing.release_due, printing.stranded_count)
+        tasks.append(asyncio.create_task(print_ticker))
+        logger.info("Print ticker started", extra=logs.event("ticker.started", ticker="print"))
     if readwise_ticker_enabled():
         tasks.append(asyncio.create_task(readwise_pull.ticker()))
         logger.info("Readwise ticker started", extra=logs.event("ticker.started", ticker="readwise"))
@@ -594,6 +609,7 @@ app.include_router(patrons.registration)
 # four rules that apply to it.
 app.include_router(public.router)
 app.include_router(readwise.router)
+app.include_router(record_reports.router)
 # The second router whose routes answer without a session, and it borrows the
 # first one's gate rather than carrying its own: see `routers/sru.py`. Before
 # the SPA mount for the reason `/robots.txt` is, since `/sru` is likewise a path

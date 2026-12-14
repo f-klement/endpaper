@@ -11,27 +11,31 @@ interface DaysFieldProps {
   stored: number | undefined;
   /** What the server stores when nobody has chosen. */
   fallback: number;
-  /** The server's bounds: a count outside them is answered with a 422. */
+  /** The server's bounds: a count outside them is answered with a 422. 1 when not given. */
+  min?: number;
+  /** The server's upper bound. */
   max: number;
   isSaving: boolean;
   onSave: (days: number) => void;
 }
 
 /**
- * A whole count from 1 to `max`, or null for anything the server would refuse.
+ * A whole count from `min` to `max`, or null for anything the server would refuse.
  *
  * The server answers a count outside its bounds with a 422, so the button is
  * withheld rather than offering a save that can only fail. Zero in particular
- * would resend the overdue list on every tick.
+ * would resend the overdue list on every tick, so `min` is 1 unless a field
+ * says otherwise: the reshelving hours take 0 for off.
  */
-function wholeDays(draft: string, max: number): number | null {
+function wholeDays(draft: string, min: number, max: number): number | null {
   const days = Number(draft);
-  return /^\d+$/.test(draft.trim()) && days >= 1 && days <= max ? days : null;
+  return /^\d+$/.test(draft.trim()) && days >= min && days <= max ? days : null;
 }
 
 /**
  * A count of days with its own save: the overdue reminder interval and the
- * patron notices' leads (ticket 845).
+ * patron notices' leads (ticket 845), and one count of hours, the reshelving
+ * time, which is the same field with a different unit in its label.
  *
  * **A draft, not a write per keystroke.** Bound straight to the stored value
  * it would be a controlled field whose value only changes after a round trip,
@@ -45,13 +49,14 @@ export default function DaysField({
   saveLabel,
   stored,
   fallback,
+  min = 1,
   max,
   isSaving,
   onSave,
 }: DaysFieldProps) {
   const { t } = useTranslation();
   const [draft, setDraft] = useState(String(stored ?? fallback));
-  const parsed = wholeDays(draft, max);
+  const parsed = wholeDays(draft, min, max);
   const dirty = draft !== String(stored ?? fallback);
 
   return (
@@ -66,7 +71,7 @@ export default function DaysField({
         <input
           id={id}
           type="number"
-          min={1}
+          min={min}
           max={max}
           value={draft}
           onChange={(event) => setDraft(event.target.value)}

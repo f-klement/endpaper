@@ -102,12 +102,13 @@ from models import (
     Loan,
     LoanRule,
     Patron,
+    PatronMessage,
     Pickup,
     RefusedRequest,
     User,
 )
 from schemas.fees import LOST_AFTER_DAYS_MAX
-from schemas.library import OpeningHours
+from schemas.library import EXCEPTIONS_MAX, OpeningHours
 from shelf import Shelf, held_copies_of
 
 logger = logging.getLogger(__name__)
@@ -1048,22 +1049,25 @@ def _within_term(db: Session, loan: Loan, due: datetime, later: datetime, now: d
 
 def closed_days_due(db: Session, admin: User, now: datetime) -> list[date]:
     """The days from today on that the stored hours close by a dated exception
-    and on which a loan out this admin sees is still due, in date order: what
-    the hours form offers to move (`move_off_closed_days`).
+    or a closure (`OpeningHours.closed_apart_from_the_week`) and on which a
+    loan out this admin sees is still due, in date order: what the hours form
+    offers to move (`move_off_closed_days`).
 
     **Empty wherever no due date moves** (`_calendar`): a household, no hours,
     or no zone chosen, so the form never offers a move that could only answer
     0. A day drops out once its loans have moved, so the offer ends with the
     move. A day closed only by the week is not one: a due date computed since
-    the hours were entered never lands on it.
+    the hours were entered never lands on it. **The earliest `EXCEPTIONS_MAX`
+    only**, the ceiling of the answer and of the move's request, since a long
+    closure may hold more; the rest are offered once those have moved.
     """
     calendar = _calendar(db)
     if calendar is None:
         return []
     hours, zone = calendar
-    today = _local_date(now, zone)
-    ahead = {each.on for each in hours.exceptions if each.on >= today and hours.closed_on(each.on)}
-    return sorted({_local_date(due, zone) for _, due in _due_on(db, admin, ahead, now, zone)})
+    ahead = hours.closed_apart_from_the_week(_local_date(now, zone))
+    days = sorted({_local_date(due, zone) for _, due in _due_on(db, admin, ahead, now, zone)})
+    return days[:EXCEPTIONS_MAX]
 
 
 def _due_on(
@@ -1243,6 +1247,12 @@ def prune(db: Session, now: datetime) -> int:
     db.execute(
         delete(RefusedRequest)
         .where(RefusedRequest.refused_at < cutoff)
+        .execution_options(synchronize_session=False)
+    )
+    # A notice mailed tells of a loan, so it goes by the loans' period.
+    db.execute(
+        delete(PatronMessage)
+        .where(PatronMessage.sent_at < cutoff)
         .execution_options(synchronize_session=False)
     )
     return lending.prune_closed_before(db, cutoff) + digital_loans.prune_ended_before(db, cutoff)

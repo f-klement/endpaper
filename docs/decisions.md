@@ -25575,8 +25575,14 @@ killed; planting that mutant ends the run on the cap.
 which marks a row `TOUCHED` from the branch's `git diff -U0`). A handoff runs only the diff's
 own tests, so every function they do not reach reads at low coverage: unmarked, that raised 37,
 50 and 83 advisories on untouched functions in three rounds, each answered as untouched. The
-cost is accepted: an untouched function whose coverage a diff lowers no longer advises. The RED
-rule and the whole suite gates are unchanged, so the merged gate still scores it.
+cost is accepted: an untouched function whose coverage a diff lowers no longer advises.
+With `--touched` the scorer also judges only those functions: an untouched one gets no row, no FAIL
+line and no exit status, only a count on its `not judged` line, since a partial report printed a
+FAIL for every function its tests never reach (1366 on one handoff of wave ins1). A recorded
+function gone from a module the diff changes is still judged. The whole suite gates never pass the
+flag, so the merged gate still scores every function. A diff read with rename detection, or with a
+header path outside git's default `a/` and `b/` prefixes, is refused, since either would set a
+side aside unjudged with exit 0.
 
 **Accepted residue.**
 
@@ -29323,6 +29329,26 @@ Ticket 872. Owner, Q232.
   dialog and follows no link, and asks for them again every minute after a failed read, since it
   never remounts.
 
+### Closures over a run of days, once or every year (2026-12-11)
+
+Ticket 889.
+
+- **A closure is a first day and an optional last, once or yearly**, at most 60, each at most 366
+  days. A yearly one repeats from its first year on and may run over New Year; one from 29
+  February closes only in a leap year, since other years have no day to start it on.
+- **A yearly turn ends on the last date moved by whole years, not after the first turn's count of
+  days**: a run over the end of February is a day longer in a leap year, and counting days would
+  close 6 March in other years where the admin wrote 5 March. A last day of 29 February ends on 28
+  February in a common year.
+- **A dated exception outranks a closure, which outranks the week**, so a dated day may open or
+  shorten one day inside a closure, as Koha's exceptions do.
+- **A closure has no spans**: a shortened day every year stays a dated exception per year.
+- **The move offer reads closure days too**, yearly ones through the next 366 days, and names at
+  most 120 days, the earliest, the ceiling of the answer and of the move request; the rest are
+  offered on the next read once those have moved.
+- **A one off closure ended more than 400 days ago is dropped on each read and write**, like a
+  dated exception; a yearly one never is.
+
 ## Overdue fees (2026-11-28)
 
 Ticket 831 phase 1: the library's currency and zone, patron categories and the overdue rules
@@ -30039,8 +30065,8 @@ Ticket 841 phase 6; owner Q144.
   loan already overdue keeps its date, because moving it would cancel a fee it is accruing, and a
   second call moves nothing. A loan of a member's private copy keeps its date: the loans are read
   through the Shelf.
-- **The hours form offers the closed dated exceptions ahead that a loan is still due on**, as the
-  server says (`closed_days_due` on the admin's profile read and save), so the offer ends with
+- **The hours form offers the closed days ahead that a loan is still due on, those a dated
+  exception or a closure closes**, as the server says (`closed_days_due` on the admin's profile read and save), so the offer ends with
   the move and never shows with no time zone. One field rather than a zone flag beside it, since
   an empty list already says no zone. A day closed only by the week is never offered: a due date
   computed since the hours were entered never lands on it.
@@ -30630,8 +30656,9 @@ Ticket 825 phase 12.
 
 - **A device's last seen is stamped by `auth` at most once a minute (`auth.SEEN_EVERY`), and
   only once its token is accepted**, committed at once; online is within two minutes
-  (`stations.ONLINE_WITHIN`). The register reads last seen against `StationOut.judged_at`, the
-  server's own clock at the answer, and polls the list each minute while open; finer than
+  (`tallies.ONLINE_WITHIN`, of which `SEEN_EVERY` is half). The register reads last seen
+  against `StationOut.judged_at`, the server's own clock at the answer, and polls the list each
+  minute while open; finer than
   `SEEN_EVERY` would show nothing new.
 - **A declared printer is loaded with exactly one of a paper size or a label stock** (A4 and A5
   for now, Q115), the stock checked by name at declaration. A stock deleted later leaves the
@@ -31733,3 +31760,278 @@ add nothing. The desk keeps its renew mode open and words the `too_soon` refusal
 other rule refusal. The hard due date is set in a category's terms editor and the default terms
 only; a collection's editor offers no box for it, matching the server's refusal of one on a
 collection row.
+
+### Labels and cards are queued where a number is given, one job per transaction (2026-12-13)
+
+Two admin switches, off by default, queue a spine and an item label when a copy is numbered and a
+library card when a card number is issued (Q128).
+
+- **A copy queues its labels where `Book.take_accession` says it numbered it**, which it says once
+  in a copy's life, so a door numbering a copy again queues nothing. A merge handing a number to
+  another row (`folding._take_the_losers_label`) numbers nothing, and queues none.
+- **A card is queued only for a number `patrons.issue_card_number` drew**: a number an admin types
+  is a card the patron already holds.
+- **One job per label for each transaction.** A bulk ownership change or an OPDS import numbering
+  copy after copy adds each to the jobs its first copy opened, since a job per copy prints a sheet
+  per copy on sheet stock. A commit starts afresh, because a committed job may already be claimed.
+- **Send to the label printer keeps a copy only where a label door would print one**: on the
+  sender's Shelf, owned, and numbered for an item label. Every other copy is left out unsaid, so a
+  job never names another member's private copy. The card role is an admin's, since a card carries
+  the whole card number.
+
+### Pickup slips: a code of their own, a format the admin picks, the Shelf at every door (2026-12-13)
+
+- **The pickup code is not a `classify` reading.** `existing_number` refuses every shape `classify`
+  reads, and a library's legacy numbers are letters and digits, so reading the pickup shape there
+  would refuse a legacy number such as `B1234567`. A door asks `accession.is_pickup_code` first and,
+  where no live pickup carries the code, reads it as before.
+- **The format, the layout and the switch that queues a slip for every pickup filed live on the
+  slip's `print_role_layouts` row**, and its paper is derived from the format.
+- **F1 is one Card slip per A4 page, not the first design's walk list sorted by shelf (Q349).** The
+  walk list was a page listing many pickups, and no phase after Q115 and Q116 carried it; the
+  inbox's shelf sort serves the walk. Revisit if the desk asks for a printed walk list.
+- **The slips PDF and the mark that follows it read one selection** (`printing._slip_run`), so a
+  slip the PDF left out stays listed rather than being marked printed unprinted.
+- **Every slip job door answers only pickups on copies the viewer's Shelf holds**, and 404 for a job
+  with none, never 409, so no door says that a job for another member's private copy exists. The
+  slip doors exist in library mode only, as the inbox naming the same surname does.
+
+### Print timing: batches, and the outage line (2026-12-13)
+
+- **A batch becomes one job**, the oldest, which keeps its place in the queue, so its sheets are
+  laid out together.
+- **Only jobs naming no copy outside the public's Shelf merge.** Two members' private copies merged
+  make a job neither member's station may print. The owner of a copy is not readable through a
+  Shelf without a viewer, so rather than grouping by owner, a job naming a private or restricted
+  copy is released as it is and its labels print alone.
+- **The circulation prune releases batches and runs the outage line too**, so a deployment with
+  `ENABLE_OVERDUE_TICKER=false` that calls the prune from cron still prints its batches.
+- **The outage clock starts when the ticker first sees an item stranded**, not at the item's
+  `queued_at`: the ticker sees a job within a minute, and the first sighting needs no clock per
+  item. A role nobody holds is printed by hand by the library's choice and is no outage.
+- **The outage line is claimed by a conditional write before it is sent and handed back unless a
+  channel took it**, so the ticker and the prune racing send it once, and a send that raises or is
+  cancelled leaves it to the next tick rather than lost.
+
+### The desk hold code hands a patron to a phone (2026-12-13)
+
+The record shows a code as a QR code, which one phone or station spends to hold that patron (Q137).
+
+- **A hold lasts until ten idle minutes** (Q347): each scan under it starts the ten minutes again,
+  so a long return session stays held and an idle one ends on its own.
+- **Only the last code shown for a patron can be spent.** A new code ends the unspent one before it,
+  so a code left in a closed dialog or photographed off a screen holds nobody.
+- **The code and the hold secret are stored as SHA-256 digests, not bcrypt**, and tries are not
+  limited: each is 100 random bits alive for ten minutes, and a lookup by digest lets no timing
+  tell a guesser anything. `models.DeskHoldCode` says why not bcrypt.
+- **A member's phone holding a patron shows a return's fee as the desk does; a station in Desk mode
+  shows no amount** (Q348), since its screen faces the room.
+- **A device holds one patron.** A card scanned or typed there lets go of a hold, and a hold lets
+  go of a held card, so the next copy is never lent to the patron held before.
+
+### Paying for another patron at the desk (2026-12-13)
+
+- **The pay view gives the open total and the number of late items, never titles** (Q160). The late
+  items are the loans carrying an unpaid late fee, so the count matches the total shown.
+- **The owing patron gets a mail and a line on My card with the amount and the day**, and the
+  payer's name only where the payer agreed to be named (Q161).
+- **Desk only** (Q162): a payment at a Lectern by name would answer an amount for any name typed in
+  a public room.
+- **The staff record lists the payments others brought to an admin alone**: a receipt is the
+  patron's history with the library, which Q132 keeps from a member.
+
+### A free patron is renewed in one action, and told before the end (2026-12-11)
+
+Ticket 877.
+
+- **The renewal is the card fee's year (`_a_year_on`) without the fee, refused where a fee is
+  charged.** It is checked against the end the caller saw under the patron lock
+  (`registration_moved`), so a repeated click moves nothing.
+- **Any member in library mode renews**, as they register a patron (Q231) and charge the card fee
+  (Q267): the year is the rule's, not a judgement. It sits on the staff record's router, so an
+  admin renews in a household too; a station does not.
+- **Renew is offered only from 30 days before the end, or once it has passed** (`not_due`
+  otherwise), the day the record asks for the card fee. One click moves the end a year and only an
+  admin can move it back, so a misclick on a record far from its end, or a run of them, would give
+  years.
+- **No free renewal while a card fee is unsettled** (`card_fee_open`): its payment renews too, so
+  both would give two years for one.
+- **The expiry notice uses the card fee's 30 days rather than a setting of its own.**
+- **A patron with no address is passed over for the expiry notice, not reported.** Email is
+  optional on a patron, and an end stays in the notice's selection for 30 days, so reporting
+  `NO_ADDRESS` (as the overdue notice does) would hold the health row red for a month for a patron
+  nobody expected to give an address, and a library of paper only patrons would see it red for good
+  once the switch is on. The end is stamped as told and the count goes to the
+  `reminder.unaddressed` log event; the settings hint says such a patron is passed over. So a
+  patron given an address later in the same window hears nothing of that end. The overdue and due
+  soon notices keep reporting it: an overdue loan is worth chasing by hand, and their rows age out
+  within days.
+
+### A copy leaves the New collection by itself (2026-12-11)
+
+Ticket 869.
+
+- **A New shelf names one destination, and the days count from when the copy was added** (owner,
+  Q350 and Q351). No per copy home collection: every filing path would have to keep one, and a copy
+  filed into New at acquisition has none.
+- **A move rule has no restricted collection at either end**: the destination by the owner, Q350,
+  the source by the same reasoning. A rule is refused on a restricted source (409
+  `moves_from_restricted`) as on a restricted destination (`moves_to_restricted`), and marking
+  restricted a collection at either end of a rule is refused (`moves_on` for the source,
+  `moved_to` for the destination). Into a restricted shelf the ticker would hide copies from every
+  member; out of one it would publish copies an admin had kept from them, past the confirmation
+  opening the shelf by hand carries. Neither happens without a person deciding.
+- **The routes refuse; the ticker refuses nothing it meets.** The route also refuses a destination
+  that is the shelf itself or leads back in a loop. The routes read then write with no lock, and a
+  restore writes rules unchecked, so the ticker checks again at tick time and skips such a rule
+  rather than trusting the refusals. Stopping a rule is never refused.
+
+### A return scan of a copy on the shelf is an in house use (2026-12-13)
+
+Ticket 860.
+
+- **A return scan of a copy that is not out counts an in house use, with three exceptions.** It is
+  unconditional, unlike Koha's RecordLocalUseOnReturn, which is a system preference off by default.
+  It is counted as `desk_use` counts it and captured for its title's queue as every return is.
+- **It stays the 409 `not_out` for three copies**: one a live pickup holds, since counting it would
+  send the patron's copy back to its shelf; one back within five minutes, the renewal repeat window
+  (`lending.RENEWAL_REPEAT_WINDOW`), since that is the same return scanned again and would inflate
+  the use count; and a digital copy, since a file is never read at a table.
+- **The explicit Use route has no window and does not capture**, because there the desk chose to
+  record the use.
+
+### A message log per patron (2026-12-13)
+
+Ticket 891.
+
+- **Every mail to a patron, its kind and its moment, nothing else** (owner Q353): no address,
+  subject, body or code, since a body names titles, a private Book's among them, and the staff
+  record that reads the log is open to every member at the desk.
+- **Logged only once the mail server took the send.** The daily run's notices are logged after its
+  last send, in the transaction that stamps them, never between two sends: SQLite holds its write
+  lock to the commit, which would stall the desk through every remaining mail. A mail sent after a
+  response is logged by `patrons.log_sent` in a session of its own.
+- **Pruned by the loan retention and erased with the patron**, since an overdue or due soon notice
+  tells of a loan.
+
+### A collection's call number prefix and a copy's own call number (2026-12-13)
+
+Ticket 870.
+
+- **A prefix belongs to the collection, and a copy may carry its own call number**, as Evergreen's
+  call number prefixes. Any member sets the prefix, as any member
+  renames.
+- **The call number column sorts by what it shows** (owner Q354): the prefix first, then the copy's
+  own number, else its title's class number. The own number is filed under Dewey's rule where Dewey
+  recognises it, else LCC's, else as text, into a stored key.
+- **Members search by a copy's own call number; the public catalogue and the visit page do not**
+  (owner Q355), since they share the search and would otherwise probe a field they withhold.
+- **In library mode a reader sees each copy's full call number** on a copy they may already see
+  (owner Q356): it exists so a reader can find the shelf, and it reveals nothing beyond that copy.
+
+### A copy being reshelved is a label at the desk, never a lock (2026-12-13)
+
+Ticket 859.
+
+- **`lending.reshelving_on` reads a copy as being reshelved for `reshelving_hours` after a
+  return**, in library mode only, unless it is out, put aside, or its loan closed as lost.
+  `unavailable_on` does not read it, so lending, hold capture, the Lectern counts and public
+  availability treat it as in, as Koha's cart and Evergreen's Reshelving status lend from the cart.
+- **It shows on the desk and station screens for the copies a scan names, never on a listing or a
+  public page.** A joined station already shows a copy's due date, which says more about a loan
+  than a recent return; the public answer keeps its three values, since a recent return shown to a
+  stranger would say when a loan ended.
+- **Derived from `returned_at` rather than stored**, so a changed setting takes effect at once and
+  nothing sweeps a cart. A copy found after it was declared lost is never shown as reshelving: its
+  loan stays lost.
+- **Library mode only**, because the field is drawn there alone, so a household that left the mode
+  could not turn it off.
+
+### A patron's private list names a title only while the public catalogue shows it (2026-12-13)
+
+Ticket 886.
+
+- **The list is on the title (instance)**, as a hold is (Q199).
+- **It names a title only while the public catalogue shows a copy of it** (lead's ruling: every read naming a
+  title goes through `shelf.py`): the patron's own list and the admin's export read titles through
+  `Shelf.seen_by_the_public` narrowed to the list's entries, behind the publish switch. A title
+  whose copies turned private or were trashed, that a merge moved onto a private keeper, or that
+  sits in an unpublished catalogue is left out; its stored entry stays and is named again once a
+  copy is public again, and erasure still deletes it. Unlike a hold, an entry has no end, so the
+  hold's "stays named" precedent (Q234) does not carry. The export's `left_out` says so.
+- **Bounded at 500 titles, counting only the titles shown**, so a patron is never refused by
+  entries they cannot see to remove; the next is refused with `list_full` rather than an old one
+  dropped. Adds are rate bound at 120 an hour per patron.
+- **Shown at home and at a Lectern**, as loans and holds are (owner Q360); signing out clears it
+  from the terminal. No staff screen reads it.
+- **The catalogue record does not say whether its title is already on the list**: adding is
+  idempotent, so Add to my list is always safe, and reading the whole list on every record view was
+  not worth a call. Removing is one tap, unlike leaving a queue: a title is put back from its record
+  as easily, while a place in line is not given back.
+
+### A patron reports a problem with a record (2026-12-13)
+
+Ticket 887. A signed in patron sends a report on a copy the public catalogue shows, from home or
+at a Lectern; it is stored, and staff read it under the Maintenance page (owner, Q357 to Q359).
+
+| What | Why |
+|---|---|
+| **A stored row listed under the Maintenance page's scan field, oldest first**; each opens its copy in maintenance and Done deletes it; no count elsewhere | the report waits beside the work it asks for (Q357) |
+| **Keyed to the copy reported from**, and carried to the survivor by a merge | every URL names a copy, and maintenance opens a copy |
+| **Names the patron as the fetch inbox does**: last four for a member, the whole card for an admin | the desk can ask the patron which edition they meant (Q358) |
+| **No age prune**: deleted by Done, the copy's purge or the patron's erasure | Q358 |
+| **The patron is told only "Thank you, the library has been told."** | Q359 |
+| **Five an hour per patron (429)**, counted before any lookup | each report is a row staff clear by hand |
+| **A member's, never a station's, and library mode alone** | the Maintenance page's own access: record editing is a member's |
+| **In the export of the patron** | the patron's own words are personal data the right of access reaches |
+
+### Overdue notices on paper (2026-12-13)
+
+Ticket 876.
+
+- **Admin only**: a notice carries a postal address and loans, and the patron record is an
+  admin's, as Q124 reasons for the card.
+- **Printed by hand only, with no layout**: claim is not wired to any device yet, and a letter
+  prints on whatever paper the admin's own printer holds.
+- **Off by default behind a switch**, as Q128 for cards and labels, so the `NO_ADDRESS` health
+  signal is unchanged until an admin asks for paper.
+- **Stamped when queued, one waiting notice per patron**, so an unprinted notice does not multiply
+  per run. A patron already in an unprinted notice has a newer overdue loan counted but not
+  stamped, so it queues once that notice is printed rather than being lost behind a letter drawn
+  before it; the unprinted job in the queue is the staff signal, and the run stays green meanwhile.
+- **A patron with no email and no postal address (a street, and a postcode or a city) gets no
+  letter** and stays reported `NO_ADDRESS`, so the health record still asks staff for an address.
+- **Logged in the patron's message log as `overdue_letter` when an admin marks the job printed,
+  never when it is queued** (Q353: every mail is logged, and the mark is when the paper is out),
+  **and only for a patron a letter is drawn for at the mark** (lead's ruling): a patron whose every
+  overdue loan came back before it got no letter, and a desk member reading the log must not tell
+  them one was posted.
+- **Another member's private Book lent to the patron prints as an Untitled line** with its due
+  date, days late and fee: the patron needs the line, and the admin learns a private loan exists
+  but not its title. The owner's 2026-11-22 ruling covers mail to the patron alone; this extends it
+  to paper passing through an admin's hands.
+
+### Device and print figures of the library statistics (2026-12-13)
+
+Ticket 915.
+
+- **Device uptime (DEV2) keeps the day for Lecterns alone** (owner Q361). A Lectern acts as
+  nobody, so its online seconds carry the day as their detail and the uptime strip lists
+  Lecterns alone. A member's station is a person's presence (Q302, Q217), so it counts whole
+  months only: no day row, no hour row, no day in the detail. `tallies.count_seen` takes `daily`
+  for a Lectern only. No migration: rows of the earlier shape never reached `main`.
+- **Online is measured by request stamps**: a stamp keeps a device online for
+  `tallies.ONLINE_WITHIN`, and the gap past it is away. An idle Lectern that makes no request
+  for two minutes reads offline for DEV2 and away for DEV6, although it is on. DEV2's share is
+  of the time a device was joined, nights included.
+- **Printer downtime (DEV6) counts only seconds the library was open, and reads no value, marked
+  partial, while no opening hours or no zone are set** (owner Q362). No second can be called open
+  then, and none is counted. This differs from `printing.open_at`, which reads every second open
+  for a print role's timing. The opening hours note shows only while the figure has no value; a
+  short figure that has one is partial for the loans' retention, as every other figure is.
+- **A print job counts in DEV5 by every live copy it holds**: a job holding a private copy counts
+  nowhere (the A2 rule), and one holding a copy the public Shelf leaves out counts under
+  `restricted`. A job holds several copies, so `printing._how_each_counts` decides for the job
+  and `tallies.count_printed` takes no book. **`shelf.private_among` gains its second caller
+  here** (lead's ruling), beside the circulation prune: the count has no viewer, as the prune
+  has none.

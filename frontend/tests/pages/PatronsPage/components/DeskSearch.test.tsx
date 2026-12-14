@@ -43,6 +43,7 @@ const RECORD: PatronRecordOut = {
   surname: "Lovelace",
   given_names: "Ada",
   card_last_four: "1001",
+  renews_free: false,
   has_account: false,
   open_loans: [],
   history: [],
@@ -52,6 +53,9 @@ const RECORD: PatronRecordOut = {
   open_fees: [],
   notes: [],
   refused_requests: [],
+  paid_by_others: [],
+  messages: [],
+  messages_more: false,
 };
 
 function answer(patrons: PatronFoundOut[], more = false): PatronFindOut {

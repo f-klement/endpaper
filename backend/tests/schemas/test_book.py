@@ -1246,15 +1246,20 @@ class TestAColumnRewrittenOnWriteIsBoundedAfterTheRewrite:
         null and returns anything else as it came, so the stored form is never
         longer than the value bounded. Excluded by the function rather than by
         its column names, so a lengthening validator on any column stays in.
+
+        Widened by a second, `Book._file_the_own_number`: it derives
+        `call_number_key` beside the write and returns `call_number` as it came,
+        so the stored number is the value bounded.
         """
         # SQLAlchemy annotates the stored method as `str`; at run time it is the
         # function, which is what the identity check reads.
         # Both mappers: a Book's described columns are validated on its instance.
+        passing_through = (Instance._a_blank_is_null, Book._file_the_own_number)
         rewriting = {
             column
             for model in (Book, Instance)
             for column, (validator, _) in model.__mapper__.validators.items()
-            if typing.cast(object, validator) is not Instance._a_blank_is_null
+            if not any(typing.cast(object, validator) is hook for hook in passing_through)
         }
         assert set(catalogue._AS_STORED) == rewriting, (
             "`Book`'s validators and `catalogue._AS_STORED` disagree. A new "

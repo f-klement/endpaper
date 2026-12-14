@@ -103,6 +103,10 @@ ENGLISH: Final[Mapping[str, str]] = {
     "dueSoon.ask.one": "Please bring it back by then, or ask the library for more time.",
     "dueSoon.ask.other": "Please bring them back by then, or ask the library for more time.",
     "dueSoon.closing": "",
+    "expiry.subject": "Your library registration ends soon",
+    "expiry.intro": "Your registration with the library ends on {date}.",
+    "expiry.ask": "To renew it, please ask at the desk.",
+    "expiry.closing": "",
     "verify.subject": "Confirm your address",
     "verify.body": (
         "Someone asked to confirm this address for the account {username}.\n\n"
@@ -207,6 +211,11 @@ ENGLISH: Final[Mapping[str, str]] = {
         "and the request could not be filed. Your library account shows why."
     ),
     "lecternRequest.notYou": "If this was not you, please tell the desk.",
+    "paidForYou.subject": "A payment toward what you owe the library",
+    "paidForYou.body": "Somebody paid {amount} toward what you owe the library, at the desk on {date}.",
+    "paidForYou.bodyNamed": "{payer} paid {amount} toward what you owe the library, at the desk on {date}.",
+    "paidForYou.record": "The payment is on your record. If you did not expect it, please tell the desk.",
+    "paidForYou.closing": "",
     "page.lecternUnknownCards.subject": "A Lectern refused unknown card numbers",
     "page.lecternUnknownCards.text": (
         "A Lectern was given {count} card numbers no patron carries within an hour, "
@@ -218,6 +227,11 @@ ENGLISH: Final[Mapping[str, str]] = {
         "A Lectern took {count} requests by typed card numbers within a day, "
         "so it takes no typed card number until midnight. "
         "Somebody may be asking for titles in other people's names there."
+    ),
+    "page.printOutage.subject": "Print jobs waiting, no printer online",
+    "page.printOutage.text": (
+        "{count} things to print have waited a quarter of an hour, and no printer holding "
+        "their role is online. The print queue under Pickups prints them by hand."
     ),
     "report.figure": "{tile}: {value}",
     "report.partial": "{value} (partial)",
@@ -379,6 +393,10 @@ GERMAN: Final[Mapping[str, str]] = {
         "Bitte die Bücher bis dahin zurückbringen oder die Bibliothek um eine Verlängerung bitten."
     ),
     "dueSoon.closing": "",
+    "expiry.subject": "Die Anmeldung bei der Bibliothek läuft bald ab",
+    "expiry.intro": "Die Anmeldung bei der Bibliothek läuft am {date} ab.",
+    "expiry.ask": "Zum Verlängern bitte an der Ausleihe melden.",
+    "expiry.closing": "",
     "verify.subject": "Adresse bestätigen",
     "verify.body": (
         "Für das Konto {username} wurde angefragt, diese Adresse zu bestätigen.\n\n"
@@ -495,6 +513,19 @@ GERMAN: Final[Mapping[str, str]] = {
         "der Bibliothekszugang."
     ),
     "lecternRequest.notYou": "Wer diese Bestellung nicht aufgegeben hat, gibt bitte der Ausleihe Bescheid.",
+    "paidForYou.subject": "Eine Zahlung auf die Gebühren bei der Bibliothek",
+    "paidForYou.body": (
+        "Am {date} wurden an der Ausleihtheke {amount} auf die offenen Gebühren bei der Bibliothek bezahlt."
+    ),
+    "paidForYou.bodyNamed": (
+        "Am {date} hat {payer} an der Ausleihtheke {amount} auf die offenen Gebühren bei der "
+        "Bibliothek bezahlt."
+    ),
+    "paidForYou.record": (
+        "Die Zahlung steht im Datensatz bei der Bibliothek. War sie nicht erwartet, bitte an "
+        "der Ausleihtheke Bescheid geben."
+    ),
+    "paidForYou.closing": "",
     "page.lecternUnknownCards.subject": "Ein Lesepult hat unbekannte Ausweisnummern abgewiesen",
     "page.lecternUnknownCards.text": (
         "An einem Lesepult wurden innerhalb einer Stunde {count} Ausweisnummern "
@@ -506,6 +537,12 @@ GERMAN: Final[Mapping[str, str]] = {
         "An einem Lesepult wurden innerhalb eines Tages {count} Bestellungen mit "
         "eingetippten Ausweisnummern aufgegeben; bis Mitternacht nimmt es keine "
         "eingetippte Ausweisnummer mehr an. Möglicherweise wird dort im Namen anderer bestellt."
+    ),
+    "page.printOutage.subject": "Druckaufträge warten, kein Drucker online",
+    "page.printOutage.text": (
+        "Seit einer Viertelstunde warten {count} Dinge auf den Druck, und kein Drucker mit "
+        "ihrer Aufgabe ist online. In der Druckwarteschlange unter den Abholungen lassen "
+        "sie sich von Hand drucken."
     ),
     "report.figure": "{tile}: {value}",
     "report.partial": "{value} (unvollständig)",
@@ -775,6 +812,12 @@ MESSAGES: Final[Mapping[str, Message]] = {
     "ready": _notice("ready", shared=frozenset({"ready.entry"})),
     "lapsing": _notice("lapsing", shared=frozenset({"ready.entry"})),
     "dueSoon": _notice("dueSoon", own=frozenset({"dueSoon.entry"})),
+    # A patron's registration nearing its end (ticket 877).
+    "expiry": Message(
+        keys=frozenset({"expiry.subject", "expiry.intro", "expiry.ask", "expiry.closing"}),
+        shared=_GREETING | _DATE,
+        channels=_MAIL,
+    ),
     "verify": Message(
         keys=frozenset({"verify.subject", "verify.body"}), shared=frozenset(), channels=_MAIL, security=True
     ),
@@ -840,6 +883,23 @@ MESSAGES: Final[Mapping[str, Message]] = {
     ),
     "lecternUnknownCards": _page("lecternUnknownCards"),
     "lecternFilings": _page("lecternFilings"),
+    # Jobs waiting with no printer online, once per outage (ticket 825, Q123).
+    "printOutage": _page("printOutage"),
+    # Money another person brought to the desk for a patron, to that patron
+    # (Q161): the amount and the day, the payer only where they agreed.
+    "paidForYou": Message(
+        keys=frozenset(
+            {
+                "paidForYou.subject",
+                "paidForYou.body",
+                "paidForYou.bodyNamed",
+                "paidForYou.record",
+                "paidForYou.closing",
+            }
+        ),
+        shared=_GREETING | _DATE,
+        channels=_MAIL,
+    ),
     "monthlyReport": Message(
         keys=frozenset(
             {
@@ -1128,6 +1188,7 @@ class Fields(TypedDict, total=False):
     name: Datum
     overdue: int
     page_after: int
+    payer: Datum
     position: Datum
     previous: ReportValue
     ready: int

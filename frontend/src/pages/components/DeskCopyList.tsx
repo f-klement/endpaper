@@ -1,6 +1,6 @@
 import type { DeskCopyOut, Locale } from "../../api/generated/model";
 import { Button } from "../../components";
-import { useTranslation, type Translate } from "../../i18n";
+import { useTranslation, type MessageKey, type Translate } from "../../i18n";
 import { numericDate } from "../../lib/date";
 import { readingRoomText } from "../../lib/loanState";
 
@@ -14,10 +14,10 @@ interface DeskCopyListProps {
  * The copies a desk action touched, or that a scan at the desk or in
  * maintenance named.
  *
- * **Whether each is out and until when, never who has it.** The screen faces
- * the queue (ticket 25), and `DeskCopyOut` carries no person to show. A copy
- * out on a reading room loan says the hour it is back by, not a date (ticket
- * 848).
+ * **Whether each is out and until when, or back and being reshelved, never who
+ * has it.** The screen faces the queue (ticket 25), and `DeskCopyOut` carries
+ * no person to show. A copy out on a reading room loan says the hour it is
+ * back by, not a date (ticket 848).
  */
 export default function DeskCopyList({ copies, onPick }: DeskCopyListProps) {
   const { t, locale } = useTranslation();
@@ -33,7 +33,7 @@ export default function DeskCopyList({ copies, onPick }: DeskCopyListProps) {
                 .join(" · ")}
             </p>
             <p className="text-sm">
-              {copy.is_out ? t("desk.out") : t("desk.in")}
+              {t(stateKey(copy))}
               {copy.due_at && ` · ${dueText(copy, locale, t)}`}
               {copy.is_overdue && ` · ${t("desk.overdue")}`}
             </p>
@@ -53,4 +53,10 @@ export default function DeskCopyList({ copies, onPick }: DeskCopyListProps) {
 function dueText(copy: DeskCopyOut, locale: Locale, t: Translate): string {
   if (copy.in_building) return readingRoomText(copy.due_at, locale, t);
   return t("loans.dueOn", { date: numericDate(copy.due_at, locale) });
+}
+
+/** Out, being reshelved after a return (ticket 859), or on the shelf. */
+function stateKey(copy: DeskCopyOut): MessageKey {
+  if (copy.is_out) return "desk.out";
+  return copy.is_reshelving ? "desk.reshelving" : "desk.in";
 }

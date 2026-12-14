@@ -20,11 +20,13 @@ their own, which only the patron pages import.
 import logging
 from collections.abc import Callable
 from datetime import datetime, timedelta
-from typing import Annotated, Final, NoReturn
+from functools import partial
+from typing import Annotated, Any, Final, NoReturn, cast
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, Response, status
 from fastapi.exceptions import RequestValidationError
-from sqlalchemy import and_, select
+from sqlalchemy import CursorResult, and_, delete, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 import circulation
@@ -38,6 +40,7 @@ import patron_access
 import patrons
 import serialisation
 import settings_store
+import tallies
 from accounts import now
 from auth import (
     LECTERN_HEADER,
@@ -49,9 +52,22 @@ from auth import (
 )
 from database import SessionLocal
 from dependencies import DbSession, RowId
-from enums import LoanDoor, PasswordSetVia, SettingKey
+from enums import LoanDoor, PasswordSetVia, PatronMessageKind, SettingKey
 from lending import Loans
-from models import Book, Fee, Hold, Loan, Patron, PatronAccount, PatronSession, Pickup, Refund
+from models import (
+    PATRON_LIST_MAX,
+    Book,
+    Fee,
+    Hold,
+    Loan,
+    Patron,
+    PatronAccount,
+    PatronListEntry,
+    PatronSession,
+    Pickup,
+    RecordReport,
+    Refund,
+)
 from money import EXPONENTS
 from ratelimit import (
     client_address,
@@ -59,9 +75,11 @@ from ratelimit import (
     login_limiter,
     patron_code_limiter,
     patron_email_limiter,
+    patron_list_limiter,
     patron_request_limiter,
     patron_reset_request_limiter,
     patron_sign_in_failure_limiter,
+    record_report_limiter,
 )
 from refusals import refuses
 from routers.auth import post_mail
@@ -81,6 +99,8 @@ from schemas import (
     PatronJoin,
     PatronJoinedOut,
     PatronLateLoanOut,
+    PatronListedOut,
+    PatronListOut,
     PatronMeOut,
     PatronOwnFeesOut,
     PatronPasswordChange,
@@ -93,8 +113,9 @@ from schemas import (
     PatronResetRequest,
     PatronSignedInOut,
     PatronSignIn,
+    RecordReportIn,
 )
-from shelf import Shelf
+from shelf import Shelf, titles_listed_by
 
 logger = logging.getLogger("endpaper.auth")
 
@@ -267,7 +288,7 @@ def _reset_off_the_request(name: str, at: datetime) -> None:
         return
     if asked.page:
         notifications.page_admins_off_the_request(*patron_access.resets_page_text(voice))
-    for config, subject, body in asked.mails:
+    for patron_id, (config, subject, body) in asked.mails:
         try:
             mailer.send(config, subject, body)
         except Exception as error:  # noqa: BLE001  one mail's failure is not the next one's
@@ -276,6 +297,8 @@ def _reset_off_the_request(name: str, at: datetime) -> None:
                 type(error).__name__,
                 extra=logs.event("patron_mail.failed", error=type(error).__name__),
             )
+        else:
+            patrons.log_sent(patron_id, PatronMessageKind.RESET_CODE)
 
 
 #: One sentence for every reset code that sets nothing, for `_NO_ACCOUNT`'s reason.
@@ -305,7 +328,8 @@ def patron_reset(payload: PatronReset, request: Request, db: DbSession, backgrou
             status_code=status.HTTP_400_BAD_REQUEST,
             detail={"message": _PASSWORD_REFUSALS[result.reason], "code": result.reason},
         )
-    post_mail(background, patron_access.password_notice(db, result))
+    told = partial(patrons.log_sent, result.patron_id, PatronMessageKind.PASSWORD_CHANGED)
+    post_mail(background, patron_access.password_notice(db, result), told)
 
 
 @refuses(status.HTTP_401_UNAUTHORIZED)
@@ -418,7 +442,8 @@ def patron_change_password(
         _refuse_change(db, result)
     account = db.get(PatronAccount, session.account_id)
     if account is not None:
-        post_mail(background, patron_access.password_notice(db, account))
+        told = partial(patrons.log_sent, account.patron_id, PatronMessageKind.PASSWORD_CHANGED)
+        post_mail(background, patron_access.password_notice(db, account), told)
 
 
 def _refuse_change(db: Session, result: patron_access.SignInRefused | patron_access.Refused) -> NoReturn:
@@ -500,7 +525,7 @@ def patron_edit_contact(
     _notice, mails = patron_access.contact_notice(db, patron, before, now())
     db.commit()
     for parts in mails:
-        post_mail(background, parts)
+        post_mail(background, parts, partial(patrons.log_sent, patron.id, PatronMessageKind.CONTACT_CHANGED))
     return _contact_out(db, account, patron)
 
 
@@ -544,7 +569,7 @@ def patron_ask_email_change(
             detail="The library's mail server does not take that address.",
         )
     db.commit()
-    post_mail(background, mail)
+    post_mail(background, mail, partial(patrons.log_sent, patron.id, PatronMessageKind.EMAIL_CODE))
     return Response(status_code=status.HTTP_202_ACCEPTED)
 
 
@@ -568,7 +593,7 @@ def patron_confirm_email_change(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=_NO_EMAIL_CODE)
     notice = patron_access.email_changed_notice(db, patron, changed, at)
     db.commit()
-    post_mail(background, notice)
+    post_mail(background, notice, partial(patrons.log_sent, patron.id, PatronMessageKind.EMAIL_CHANGED))
     return _contact_out(db, account, patron)
 
 
@@ -614,6 +639,7 @@ def _card(db: DbSession, patron: Patron, at: datetime) -> PatronCardOut:
         loan_limit=terms(None).max_concurrent_loans,
         request_limit=circulation.request_limit(db, patron.id).figure,
         refused_requests=serialisation.refused_requests_out(circulation.refused_requests(db, patron.id)),
+        paid_by_others=serialisation.paid_by_others_out(fees.paid_for_by_others(db, patron.id)),
     )
 
 
@@ -883,7 +909,9 @@ _REQUEST_REFUSALS: dict[str, str] = {
 
 @session_router.post("/requests", response_model=PatronRequestOut, status_code=status.HTTP_201_CREATED)
 @refuses(status.HTTP_404_NOT_FOUND)
-def patron_request(payload: PatronRequestIn, signed_in: SignedInAs, db: DbSession) -> PatronRequestOut:
+def patron_request(
+    payload: PatronRequestIn, signed_in: SignedInAs, session: SignedInPatron, db: DbSession
+) -> PatronRequestOut:
     """Ask for a title to be put aside at the desk, or to wait in its queue, from home or at a Lectern.
 
     The copy named is how the patron found the title; the library puts aside
@@ -910,6 +938,8 @@ def patron_request(payload: PatronRequestIn, signed_in: SignedInAs, db: DbSessio
     if isinstance(filed, str):
         db.commit()  # keeps the request limit count a refusal leaves (REQ8), and nothing else
         _refuse_request(filed)
+    if session.device_id is not None:
+        tallies.count(db, tallies.Measure.LECTERN_REQUEST, at)
     db.commit()
     return _filed_out(db, filed, at)
 
@@ -940,6 +970,24 @@ def patron_withdraw_request(payload: PatronRequestIn, signed_in: SignedInAs, db:
     book = _public_copy(db, payload.book_id)
     if circulation.withdraw_request(db, patron.id, book.instance_id, now()) == 0:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="No request for this title")
+    db.commit()
+
+
+@session_router.post("/reports", status_code=status.HTTP_204_NO_CONTENT)
+@refuses(status.HTTP_404_NOT_FOUND)
+def patron_report_a_problem(payload: RecordReportIn, signed_in: SignedInAs, db: DbSession) -> None:
+    """Tell the library what is wrong with the record of a copy, from home or at a Lectern (ticket 887).
+
+    Stored for staff, who read it under the Maintain page and clear it there
+    (`routers/record_reports.py`, Q357). The patron is told nothing more
+    than that it arrived (Q359). 429 past `ratelimit.RECORD_REPORT_LIMIT`,
+    counted first; 404 for a copy the public catalogue does not show, as the
+    request answers.
+    """
+    patron = signed_in[1]
+    record_report_limiter.check(f"patron:{patron.id}")
+    book = _public_copy(db, payload.book_id)
+    db.add(RecordReport(book_id=book.id, patron_id=patron.id, body=payload.body, reported_at=now()))
     db.commit()
 
 
@@ -1059,6 +1107,122 @@ def _pause_too_long(refused: lending.HoldRefused) -> RequestValidationError:
     return RequestValidationError(
         [{"type": refused.code, "loc": ("body", "suspended_until"), "msg": refused.message}]
     )
+
+
+# ── The patron's own private list (ticket 886) ────────────────────────────────
+
+#: A plain string: a declared 404 carries no mapping (`schemas.common.Refusal`).
+_NOT_LISTED: Final = "Not on your list"
+
+
+@session_router.get("/list", response_model=PatronListOut)
+def patron_list(signed_in: SignedInAs, db: DbSession) -> PatronListOut:
+    """The titles on the signed in patron's own private list, the latest kept first.
+
+    **Their own and nobody else's**: the rows are read for the session's
+    patron alone. **Only the titles the public catalogue shows now**: an
+    entry whose title it no longer shows is left out and kept, and is listed
+    again once a copy is public again.
+    """
+    patron_id = signed_in[1].id
+    titles = _shown_titles(db, patron_id)
+    rows = db.scalars(
+        select(PatronListEntry)
+        .where(PatronListEntry.patron_id == patron_id)
+        .order_by(PatronListEntry.added_at.desc(), PatronListEntry.id.desc())
+    )
+    return PatronListOut(
+        titles=[_listed_out(row, titles[row.instance_id]) for row in rows if row.instance_id in titles]
+    )
+
+
+def _shown_titles(db: Session, patron_id: int) -> dict[int, tuple[str, str | None]]:
+    """The patron's listed titles the public catalogue shows, none while it is unpublished.
+
+    **The publish switch first**, for `_public_copy`'s reason: an unpublished
+    catalogue names no title to anybody, through a list or otherwise.
+    """
+    if not settings_store.public_catalogue_is_published(db):
+        return {}
+    return titles_listed_by(db, patron_id)
+
+
+def _listed_out(row: PatronListEntry, named: tuple[str, str | None]) -> PatronListedOut:
+    title, author = named
+    return PatronListedOut(id=row.id, title=title, author=author, added_at=row.added_at)
+
+
+@session_router.post("/list", response_model=PatronListedOut)
+@refuses(status.HTTP_404_NOT_FOUND)
+def patron_list_add(payload: PatronRequestIn, signed_in: SignedInAs, db: DbSession) -> PatronListedOut:
+    """Keep the title of this copy on the patron's own list; a title already there answers its entry.
+
+    By the title, so any copy of it names the one entry. 404 for a copy the
+    public catalogue does not show, for every reason, as the request answers
+    (`_public_copy`). 409 `list_full` at `models.PATRON_LIST_MAX` titles: the
+    patron chooses which to let go. 429 past the patron's hourly adds
+    (`ratelimit.PATRON_LIST_LIMIT`), counted first.
+    """
+    patron_id = signed_in[1].id
+    patron_list_limiter.check(f"patron:{patron_id}")
+    book = _public_copy(db, payload.book_id)
+    named = (book.title, book.author)
+    kept = _entry_for(db, patron_id, book.instance_id) or _keep(db, patron_id, book.instance_id)
+    return _listed_out(kept, named)
+
+
+def _entry_for(db: Session, patron_id: int, instance_id: int) -> PatronListEntry | None:
+    return db.scalar(
+        select(PatronListEntry).where(
+            PatronListEntry.patron_id == patron_id, PatronListEntry.instance_id == instance_id
+        )
+    )
+
+
+def _keep(db: Session, patron_id: int, instance_id: int) -> PatronListEntry:
+    """A new entry for this title, or the 409 at the list's bound.
+
+    **The bound counts the titles the patron is shown** (`_shown_titles`), not
+    every stored entry: an entry the catalogue hides is one the patron cannot
+    see to remove, so counting it would refuse them with a list they cannot
+    prune. The count and the insert are two statements, so two adds at once
+    may each pass it by one. **A second tap racing the first meets the unique
+    index**, and answers the entry the first wrote rather than a 500.
+    """
+    if len(_shown_titles(db, patron_id)) >= PATRON_LIST_MAX:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={"message": "Your list is full. Remove a title to keep another.", "code": "list_full"},
+        )
+    entry = PatronListEntry(patron_id=patron_id, instance_id=instance_id, added_at=now())
+    db.add(entry)
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raced = _entry_for(db, patron_id, instance_id)
+        if raced is None:
+            raise
+        return raced
+    return entry
+
+
+@session_router.delete("/list/{entry_id}", status_code=status.HTTP_204_NO_CONTENT)
+@refuses(status.HTTP_404_NOT_FOUND)
+def patron_list_remove(entry_id: RowId, signed_in: SignedInAs, db: DbSession) -> None:
+    """Take one title off the patron's own list.
+
+    404 for an entry that is not this patron's and for one already gone, one
+    answer for both, so no patron learns another's entry ids.
+    """
+    removed = db.execute(
+        delete(PatronListEntry).where(
+            PatronListEntry.id == entry_id, PatronListEntry.patron_id == signed_in[1].id
+        )
+    )
+    if cast(CursorResult[Any], removed).rowcount == 0:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=_NOT_LISTED)
+    db.commit()
 
 
 def _public_copy(db: Session, book_id: int) -> Book:

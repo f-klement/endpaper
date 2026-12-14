@@ -1,6 +1,7 @@
 import { useId, useState, type FormEvent } from "react";
 
 import type {
+  Closure,
   DatedHours,
   LibraryEditorOut,
   OpeningSpan,
@@ -10,6 +11,7 @@ import { Button, ErrorState, Icon } from "../../../../components";
 import { type Translate, useTranslation } from "../../../../i18n";
 import { weekdayName } from "../../../../lib/date";
 import {
+  closureFault,
   refusesTable,
   repeatedDays,
   spanFault,
@@ -25,6 +27,7 @@ const NAME_MAX = 80;
 const ZONE_NAME_MAX = 64;
 const SPANS_A_DAY_MAX = 2;
 const EXCEPTIONS_MAX = 120;
+const CLOSURES_MAX = 60;
 
 /** An empty day's first span: a morning, so a second one fits after it. */
 const FIRST_SPAN: OpeningSpan = { opens: "09:00", closes: "13:00" };
@@ -35,6 +38,10 @@ const LAST_MINUTE = "23:59";
 const FAULT_TEXT = {
   closesFirst: "libraryProfile.faultClosesFirst",
   overlap: "libraryProfile.faultOverlap",
+} as const;
+const CLOSURE_FAULT_TEXT = {
+  endsFirst: "libraryProfile.faultClosureEndsFirst",
+  tooLong: "libraryProfile.faultClosureTooLong",
 } as const;
 const FAULT = "text-xs text-danger-600 dark:text-danger-300";
 
@@ -51,7 +58,8 @@ interface LibraryProfileSectionProps {
 /**
  * The library's name, its opening hours (owner, Q54) and the time zone they
  * are read in (owner, Q239 of ticket 848): a weekly table of up to two spans a
- * day, and dated exceptions that replace their weekday.
+ * day, dated exceptions that replace their weekday, and closures over a run
+ * of days, once or every year.
  *
  * **Edited as a draft and saved whole**, because the server replaces them at
  * once, and a save always carries a zone: the server's own where none is
@@ -243,7 +251,7 @@ function tableOf(profile: LibraryEditorOut): OpeningHours {
   return profile.opening_hours ?? { week: {}, exceptions: [] };
 }
 
-/** The week, a day to a row, then the dated exceptions. */
+/** The week, a day to a row, then the dated exceptions and the closures. */
 function HoursTable({
   hours,
   onChange,
@@ -270,6 +278,10 @@ function HoursTable({
       <ExceptionList
         exceptions={hours.exceptions ?? []}
         onChange={(exceptions) => onChange({ ...hours, exceptions })}
+      />
+      <ClosureList
+        closures={hours.closures ?? []}
+        onChange={(closures) => onChange({ ...hours, closures })}
       />
     </>
   );
@@ -480,6 +492,111 @@ function ExceptionRow({
     </li>
   );
 }
+
+/** The closures: a run of days each, once or every year (ticket 889). */
+function ClosureList({
+  closures,
+  onChange,
+}: {
+  closures: readonly Closure[];
+  onChange: (closures: Closure[]) => void;
+}) {
+  const { t } = useTranslation();
+  const rows = useRowKeys(closures.length);
+  return (
+    <div className="space-y-2">
+      <h3 className="text-sm font-medium">
+        {t("libraryProfile.closuresTitle")}
+      </h3>
+      <p className={CAPTION}>{t("libraryProfile.closuresExplain")}</p>
+      <ul className="space-y-2">
+        {closures.map((closure, index) => (
+          <ClosureRow
+            key={rows.keys[index]}
+            closure={closure}
+            onChange={(next) =>
+              onChange(closures.map((one, at) => (at === index ? next : one)))
+            }
+            onRemove={() => {
+              rows.remove(index);
+              onChange(closures.filter((_, at) => at !== index));
+            }}
+          />
+        ))}
+      </ul>
+      {closures.length < CLOSURES_MAX && (
+        <Button
+          size="sm"
+          variant="secondary"
+          onClick={() => {
+            rows.add();
+            onChange([...closures, { first: "", last: null, yearly: false }]);
+          }}
+        >
+          {t("libraryProfile.addClosure")}
+        </Button>
+      )}
+    </div>
+  );
+}
+
+/** One closure: its first and last day, whether it repeats, and its fault. */
+function ClosureRow({
+  closure,
+  onChange,
+  onRemove,
+}: {
+  closure: Closure;
+  onChange: (next: Closure) => void;
+  onRemove: () => void;
+}) {
+  const { t } = useTranslation();
+  const fault = closureFault(closure);
+  return (
+    <li className="flex flex-wrap items-center gap-2 text-sm">
+      <input
+        type="date"
+        required
+        aria-label={t("libraryProfile.closureFirst")}
+        aria-invalid={fault !== null}
+        className={INPUT}
+        value={closure.first}
+        onChange={(event) =>
+          onChange({ ...closure, first: event.target.value })
+        }
+      />
+      <input
+        type="date"
+        aria-label={t("libraryProfile.closureLast")}
+        aria-invalid={fault !== null}
+        className={INPUT}
+        value={closure.last ?? ""}
+        onChange={(event) =>
+          onChange({ ...closure, last: event.target.value || null })
+        }
+      />
+      <label className="flex items-center gap-1">
+        <input
+          type="checkbox"
+          checked={closure.yearly ?? false}
+          onChange={(event) =>
+            onChange({ ...closure, yearly: event.target.checked })
+          }
+        />
+        {t("libraryProfile.closureYearly")}
+      </label>
+      <Button size="sm" variant="danger" onClick={onRemove}>
+        {t("libraryProfile.removeClosure")}
+      </Button>
+      {fault !== null && (
+        <span role="alert" className={FAULT}>
+          {t(CLOSURE_FAULT_TEXT[fault])}
+        </span>
+      )}
+    </li>
+  );
+}
+
 /**
  * A key for each row of a list that only this component adds to and removes
  * from, so a row's inputs leave with it. **Not the index**: keyed by index,

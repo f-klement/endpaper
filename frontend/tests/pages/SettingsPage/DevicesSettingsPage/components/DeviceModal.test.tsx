@@ -193,6 +193,16 @@ describe("DeviceModal", () => {
     });
   });
 
+  it("declares no printer whose name is blank, by the button or by Enter", async () => {
+    const { register } = draw();
+    await userEvent.type(screen.getByLabelText("Printer name"), "   {Enter}");
+    await userEvent.click(
+      screen.getByRole("button", { name: "Declare a printer" }),
+    );
+
+    expect(register.declarePrinter).not.toHaveBeenCalled();
+  });
+
   it("removes the printer whose button was pressed", async () => {
     const { register } = draw({ ...station, printers: [desk] });
     await userEvent.click(

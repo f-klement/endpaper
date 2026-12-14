@@ -1,7 +1,7 @@
 /** Tests for
  * src/pages/SettingsPage/LibrarySettingsPage/components/LibraryProfileSection.tsx. */
 
-import { screen, within } from "@testing-library/react";
+import { fireEvent, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 
@@ -34,7 +34,7 @@ function setup(): UseLibraryProfileResult {
   };
 }
 
-/** The last row of the page: with no span on any weekday, the second exception. */
+/** The last row of the page: with no span on any weekday, the last exception or closure. */
 function lastRow(): HTMLElement {
   const last = screen.getAllByRole("listitem").at(-1);
   if (!last) throw new Error("no row");
@@ -122,6 +122,15 @@ describe("LibraryProfileSection", () => {
       row: lastRow,
       text: "This date is listed twice.",
     },
+    {
+      fault: "a closure ending before it starts",
+      hours: {
+        week: {},
+        closures: [{ first: "2030-08-10", last: "2030-08-01" }],
+      },
+      row: lastRow,
+      text: "This closure ends before it starts.",
+    },
   ])(
     "marks $fault in its row and does not save",
     async ({ hours, row, text }) => {
@@ -136,6 +145,46 @@ describe("LibraryProfileSection", () => {
       expect(value.save).not.toHaveBeenCalled();
     },
   );
+
+  it("saves a closure added over New Year to repeat every year", async () => {
+    const user = userEvent.setup();
+    const value = render({ name: "", opening_hours: { week: {} } });
+
+    await user.click(screen.getByRole("button", { name: "Add a closure" }));
+    fireEvent.change(screen.getByLabelText("From"), {
+      target: { value: "2026-12-24" },
+    });
+    fireEvent.change(screen.getByLabelText("To"), {
+      target: { value: "2027-01-06" },
+    });
+    await user.click(screen.getByLabelText("Every year"));
+    await user.click(
+      screen.getByRole("button", { name: "Save name and hours" }),
+    );
+
+    expect(value.save).toHaveBeenCalledWith(
+      expect.objectContaining({
+        opening_hours: {
+          week: {},
+          closures: [{ first: "2026-12-24", last: "2027-01-06", yearly: true }],
+        },
+      }),
+      expect.any(Function),
+    );
+  });
+
+  it("offers no further closure once the sixty the server takes are listed", () => {
+    // The server refuses a table of more than `CLOSURES_MAX` closures.
+    const closures = Array.from({ length: 60 }, () => ({
+      first: "2030-08-01",
+      last: null,
+      yearly: false,
+    }));
+    render({ name: "", opening_hours: { week: {}, closures } });
+    expect(
+      screen.queryByRole("button", { name: "Add a closure" }),
+    ).not.toBeInTheDocument();
+  });
 
   it("says in the reader's language that the server refused the table", () => {
     render(

@@ -50,7 +50,7 @@ import logging
 import unicodedata
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, replace
-from datetime import UTC, date, datetime, timedelta, tzinfo
+from datetime import UTC, date, datetime, time, timedelta, tzinfo
 from enum import StrEnum
 from typing import Final
 
@@ -81,7 +81,7 @@ from models import (
     TallyHour,
     TallyMonth,
 )
-from schemas.library import zone_named
+from schemas.library import OpeningHours, zone_named
 
 logger = logging.getLogger(__name__)
 
@@ -265,6 +265,32 @@ class Measure(StrEnum):
     #: `routers.reader_apps`. A borrow and a download count as `FILE_LENT`
     #: and `FILE_DOWNLOAD`, whatever door they came by.
     FEED_REQUEST = "feed_request"
+    #: Seconds a joined device was online, under its station: `count_seen`,
+    #: from `auth._mark_seen`. A Lectern's carry the day of the month as the
+    #: detail, two digits; a member's station's carry no day (owner, Q361).
+    DEVICE_ONLINE = "device_online"
+    #: Seconds a joined device was away while the library was open, under its
+    #: station: `count_seen`. Nothing where no opening hours or zone are set.
+    DEVICE_AWAY_OPEN = "device_away_open"
+    #: A device joined, its `StationKind` as the detail: `stations.redeem`.
+    DEVICE_JOINED = "device_joined"
+    #: A joined device revoked, its `StationKind` as the detail: `stations.revoke`.
+    DEVICE_REVOKED = "device_revoked"
+    #: A print job sent, its `PrintRole` as the detail: `printing`, by a
+    #: printer's word or by hand. Counted here because a sent job is deleted.
+    PRINTED = "printed"
+    #: A print job a member marked sent by hand (route (a)), by `PrintRole`.
+    PRINTED_BY_HAND = "printed_by_hand"
+    #: The minutes each sent job waited from its queueing, summed, by `PrintRole`.
+    PRINT_WAIT_MINUTES = "print_wait_minutes"
+    #: A claimed job whose printer never answered inside its lease, by `PrintRole`.
+    PRINT_LAPSED = "print_lapsed"
+    #: A patron signed in, its `SearchDoor` as the detail: `patron_access.sign_in`.
+    SIGN_IN = "sign_in"
+    #: A request a patron signed in at a Lectern filed: `routers.patron`. A
+    #: card typed at a Lectern counts as `PICKUP_FILED` or `HOLD_PLACED`
+    #: under `lectern` already.
+    LECTERN_REQUEST = "lectern_request"
 
 
 class SearchDoor(StrEnum):
@@ -318,6 +344,13 @@ class FeedDocument(StrEnum):
 #: The measures also counted by weekday and hour: the desk's load (WRK1), loans,
 #: returns, renewals and payments.
 HOURLY: Final = frozenset({Measure.ISSUED, Measure.RETURNED, Measure.RENEWED, Measure.PAID})
+
+#: How recently a device must have been seen to count as online: twice
+#: `auth.SEEN_EVERY`, which is derived from it, so a device that is working
+#: never reads as offline in the minute between two stamps. Here rather than in
+#: `auth`, since `count_seen` counts by it and `stations` and `analytics` read
+#: it, and each of the three imports this module downward.
+ONLINE_WITHIN: Final = timedelta(minutes=2)
 
 #: What a key holds where the event had no such dimension (`models.TallyMonth`).
 NONE_ID: Final = 0
@@ -432,18 +465,21 @@ def count(
     book: Book | None = None,
     by: int = 1,
     amount_minor: int = 0,
+    restricted: bool = False,
 ) -> None:
     """Add `by` events of `measure` at `at`, naive UTC, under `dims`. Does not commit.
 
     `book` is the event's own copy, where it has one: **a private one counts
     nowhere**, and **a restricted one counts under `restricted`**; both are
-    decided here so no caller can forget them. The month, the day and the
-    hour are the library's zone (`fees.zone`), UTC where none is chosen.
+    decided here so no caller can forget them. `restricted` stamps an event
+    with no one copy, such as a print job of several, that holds one. The
+    month, the day and the hour are the library's zone (`fees.zone`), UTC
+    where none is chosen.
     """
     if book is not None and book.is_private:
         return
     local = at.replace(tzinfo=UTC).astimezone(_zone(db))
-    restricted = _on_a_restricted_shelf(book)
+    restricted = restricted or _on_a_restricted_shelf(book)
     # A text statement does not autoflush: an event still pending in the
     # session would otherwise land after the statement that counts it.
     db.flush()
@@ -455,6 +491,34 @@ def count(
     db.execute(
         _ADD_TO_A_DAY, {"day": local.date(), "measure": measure.value, "restricted": restricted, "value": by}
     )
+    _add_to_the_month(db, measure, local, dims, by=by, amount_minor=amount_minor, restricted=restricted)
+    _count_the_hour(db, measure, local, by, restricted=restricted)
+    _expire_held(db)
+
+
+def _count_the_month_alone(db: Session, measure: Measure, at: datetime, dims: Dims, by: int) -> None:
+    """`count` with no day row and no hour row, for a member's station (owner, Q361). Does not commit.
+
+    Its month rows are keyed by the station, which only that station's own
+    stamp writes, so no other transaction takes them and skipping the day
+    row first cannot deadlock.
+    """
+    db.flush()
+    local = at.replace(tzinfo=UTC).astimezone(_zone(db))
+    _add_to_the_month(db, measure, local, dims, by=by, amount_minor=0, restricted=False)
+    _expire_held(db)
+
+
+def _add_to_the_month(
+    db: Session,
+    measure: Measure,
+    local: datetime,
+    dims: Dims,
+    *,
+    by: int,
+    amount_minor: int,
+    restricted: bool,
+) -> None:
     db.execute(
         _ADD_TO_A_MONTH,
         {
@@ -475,8 +539,6 @@ def count(
             "amount_minor": amount_minor,
         },
     )
-    _count_the_hour(db, measure, local, by, restricted=restricted)
-    _expire_held(db)
 
 
 def _on_a_restricted_shelf(book: Book | None) -> bool:
@@ -849,6 +911,94 @@ def count_lookup(db: Session, answers: Iterable[tuple[str, LookupAnswer]], at: d
         count(db, Measure.LOOKUP, at, dims)
         if answer in _ANSWERED:
             count(db, _ANSWERED[answer], at, dims)
+
+
+def count_seen(db: Session, station_id: int, previous: datetime, at: datetime, *, daily: bool) -> None:
+    """Count what a device seen at `at`, last seen at `previous`, did between. Does not commit.
+
+    Online for the gap up to `ONLINE_WITHIN`, which is how long a stamp keeps
+    a device online on the register (DEV2); away after that, of which the
+    opening hours' part counts on each day it fell (DEV6). **Only a Lectern's
+    counts are `daily`**: its online seconds carry the day of `at` as their
+    detail, so a gap over midnight lands a minute or two on the later day. A
+    member's station is a person's presence, so its counts keep the month
+    alone, with no day row and no day in the detail (owner, Q361).
+    """
+    online = int(min(at - previous, ONLINE_WITHIN).total_seconds())
+    dims = Dims(station_id=station_id)
+    if online > 0:
+        local = at.replace(tzinfo=UTC).astimezone(_zone(db))
+        day = replace(dims, detail=f"{local.day:02d}") if daily else dims
+        _count_at_a_station(db, Measure.DEVICE_ONLINE, at, day, online, daily=daily)
+    for noon, seconds in open_seconds(db, previous + ONLINE_WITHIN, at):
+        _count_at_a_station(db, Measure.DEVICE_AWAY_OPEN, noon, dims, seconds, daily=daily)
+
+
+def _count_at_a_station(
+    db: Session, measure: Measure, at: datetime, dims: Dims, by: int, *, daily: bool
+) -> None:
+    if daily:
+        count(db, measure, at, dims, by=by)
+    else:
+        _count_the_month_alone(db, measure, at, dims, by)
+
+
+def opening(db: Session) -> tuple[OpeningHours, tzinfo] | None:
+    """The library's opening hours and its zone, or None where either is not set."""
+    zone = zone_named(settings_store.get_raw(db, SettingKey.LIBRARY_TIME_ZONE))
+    hours = OpeningHours.stored(settings_store.get_json(db, SettingKey.OPENING_HOURS))
+    return None if hours is None or zone is None else (hours, zone)
+
+
+def open_seconds(db: Session, start: datetime, end: datetime) -> list[tuple[datetime, int]]:
+    """Each day between `start` and `end`, naive UTC, with the seconds of it
+    the library was open, and an instant inside that day to count it at.
+
+    **No day at all where no hours or no zone are set** (`opening`), unlike
+    `printing.open_at`, which then reads every second as open: here that
+    would count every night as a printer away (owner, Q362). A day with no
+    open second is left out.
+    """
+    known = opening(db)
+    if known is None or end <= start:
+        return []
+    hours, zone = known
+    local_start, local_end = (
+        moment.replace(tzinfo=UTC).astimezone(zone).replace(tzinfo=None) for moment in (start, end)
+    )
+    return [(_noon(day, zone), seconds) for day, seconds in hours.open_seconds(local_start, local_end)]
+
+
+def _noon(day: date, zone: tzinfo) -> datetime:
+    """Noon of `day` on the library's clock, naive UTC: a count at it lands on that day and month."""
+    return datetime.combine(day, time(12), tzinfo=zone).astimezone(UTC).replace(tzinfo=None)
+
+
+def count_printed(
+    db: Session,
+    role: str,
+    queued_at: datetime,
+    at: datetime,
+    *,
+    by_hand: bool,
+    lapsed: bool,
+    restricted: bool,
+) -> None:
+    """Count one print job sent at `at`: its wait from `queued_at`, whether by
+    hand, and whether a printer's lease on it had lapsed. Does not commit.
+
+    A job may hold several copies, so `count` cannot decide from one: the
+    caller leaves out a job holding a private copy, which counts nowhere, and
+    says whether it holds a restricted one (`printing._count_sent`).
+    """
+    dims = Dims(detail=role)
+    count(db, Measure.PRINTED, at, dims, restricted=restricted)
+    wait = max(0, int((at - queued_at).total_seconds()) // 60)
+    count(db, Measure.PRINT_WAIT_MINUTES, at, dims, by=wait, restricted=restricted)
+    if by_hand:
+        count(db, Measure.PRINTED_BY_HAND, at, dims, restricted=restricted)
+    if lapsed:
+        count(db, Measure.PRINT_LAPSED, at, dims, restricted=restricted)
 
 
 def counted(db: Session, counting: Callable[[], object]) -> None:

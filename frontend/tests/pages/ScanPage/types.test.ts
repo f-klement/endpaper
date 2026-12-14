@@ -492,6 +492,9 @@ describe("the copy request agrees with the API", () => {
     lending:
       "willingness to lend is a property of the copy and is set on the book " +
       "page afterwards, where the rest of the lending fields live.",
+    call_number:
+      "a copy's own call number is typed on the book page's copy panel; a " +
+      "copy added here files under its title's class numbers.",
   };
 
   it("sends no field the endpoint does not accept", () => {

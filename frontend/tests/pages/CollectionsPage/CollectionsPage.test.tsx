@@ -166,6 +166,27 @@ describe("CollectionsPage", () => {
     });
   });
 
+  it("lets a member set one's call number prefix", async () => {
+    api.on("/api/collections", {
+      body: [makeCollection({ id: 7, name: "Reference" })],
+    });
+    api.on(
+      /\/api\/collections\/7\/prefix$/,
+      { body: makeCollection({ id: 7, call_number_prefix: "REF" }) },
+      "PUT",
+    );
+    vi.spyOn(window, "prompt").mockReturnValue("REF");
+    renderWithProviders(<CollectionsPage isAdmin={false} />);
+    await screen.findByText("Reference");
+
+    await userEvent.click(
+      screen.getByRole("button", { name: "Call number prefix" }),
+    );
+
+    const sent = expectRequest(api, "/api/collections/7/prefix", "PUT");
+    expect(sent.body).toEqual({ call_number_prefix: "REF" });
+  });
+
   it("lets an admin mark one not for loan", async () => {
     api.on("/api/collections", {
       body: [makeCollection({ id: 7, name: "Reference" })],
@@ -256,6 +277,65 @@ describe("CollectionsPage", () => {
     await userEvent.click(screen.getByRole("button", { name: "Delete" }));
 
     expect(await screen.findByRole("alert")).toHaveTextContent("Admin only");
+  });
+
+  // The server's sentence is English; the page words each move refusal from
+  // the catalogue by its code, so a German reader reads German. The server's
+  // words here differ from the catalogue's so the two cannot be mistaken.
+  it("words the refusal to mark a shelf that moves its copies on admins only from the catalogue", async () => {
+    api.on("/api/collections", {
+      body: [makeCollection({ id: 7, name: "New" })],
+    });
+    api.on(
+      /\/api\/collections\/7\/access$/,
+      {
+        status: 409,
+        body: { detail: { message: "Server words.", code: "moves_on" } },
+      },
+      "PUT",
+    );
+    renderWithProviders(<CollectionsPage isAdmin={true} />);
+    await screen.findByText("New");
+
+    await userEvent.click(
+      screen.getByRole("button", { name: "Mark admins only" }),
+    );
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "This collection's copies move on by themselves. Stop that move first.",
+    );
+  });
+
+  it("words the refusal of a rule out of an admins only shelf from the catalogue", async () => {
+    api.on("/api/collections", {
+      body: [
+        makeCollection({ id: 7, name: "Archive" }),
+        makeCollection({ id: 8, name: "Fiction" }),
+      ],
+    });
+    api.on(
+      /\/api\/collections\/7\/moves$/,
+      {
+        status: 409,
+        body: {
+          detail: { message: "Server words.", code: "moves_from_restricted" },
+        },
+      },
+      "PUT",
+    );
+    renderWithProviders(<CollectionsPage isAdmin={true} />);
+    await screen.findByText("Archive");
+
+    await userEvent.click(
+      screen.getAllByRole("button", {
+        name: "Move copies on by themselves",
+      })[0]!,
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Copies cannot move by themselves out of a collection only admins see.",
+    );
   });
 
   it("surfaces a failure to load", async () => {

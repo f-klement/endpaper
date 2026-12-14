@@ -24,7 +24,17 @@ from auth import _encode, create_cover_token, is_station_route
 from database import engine
 from enums import LIVE_PICKUP_STATES, BookFormat, OwnershipStatus, PickupSource, PickupState, SettingKey
 from main import app, iter_api_routes
-from models import Book, DigitalReference, Loan, Patron, Pickup, RefusedRequest, Station, TallyMonth
+from models import (
+    Book,
+    DigitalReference,
+    Loan,
+    Patron,
+    PatronMessage,
+    Pickup,
+    RefusedRequest,
+    Station,
+    TallyMonth,
+)
 from ratelimit import RateLimit, SlidingWindowLimiter
 from routers.public import PUBLIC_PREFIX
 from routers.visit import VISIT_PREFIX, visiting_device
@@ -301,6 +311,31 @@ class TestTheCopiesOnTheShelves:
         body = client.get(f"{BOOKS}/{shelf['public']}", headers=station).text
         assert "Kim" not in body
         assert "due" not in body
+
+
+class TestTheCallNumbersOnTheShelves:
+    """Owner, Q356: the reader at the Lectern is shown each held copy's call
+    number, read by the rule the public catalogue reads (`LibraryBookOut`)."""
+
+    def test_a_copys_prefix_and_own_number_are_shown(self, client, db, admin, station, shelf):
+        from models import Collection
+
+        _library(db)
+        reference = Collection(name="Reference", name_folded="reference", call_number_prefix="REF")
+        db.add(reference)
+        db.flush()
+        _copy(db, admin, shelf["public"], collection_id=reference.id, call_number="920 SMI")
+
+        record = client.get(f"{BOOKS}/{shelf['public']}", headers=station).json()
+
+        assert record["call_numbers"] == [{"prefix": "REF", "number": "920 SMI"}]
+
+    def test_a_restricted_copys_call_number_is_not_shown(self, client, db, admin, station, shelf):
+        _library(db)
+        hidden = _copy(db, admin, shelf["public"], call_number="VAULT 9")
+        _restrict(db, hidden)
+
+        assert client.get(f"{BOOKS}/{shelf['public']}", headers=station).json()["call_numbers"] == []
 
 
 class TestTheCopyInFilter:
@@ -616,6 +651,10 @@ class TestACopyPutAsideIsNotIn:
     def test_a_page_with_one_held_costs_what_one_title_costs(self, client, db, admin, station, shelf):
         _library(db)
         a_pickup(db, shelf["public"], PickupState.READY)
+        # The station's first request after it joins stamps it as seen and
+        # counts its time online (`auth._mark_seen`), which the later ones skip.
+        # Spent here, so both measured listings are a stamped device's.
+        client.get(BOOKS, headers=station)
         alone = _selects(client, station)
         lender = admin["user"]["id"]
         db.add_all([Book(title=title, added_by_user_id=lender, location="A2") for title in ("Two", "Three")])
@@ -715,6 +754,25 @@ class TestATypedCardRequest:
             (("anna@example.org",), "A request made with your library card")
         ]
         assert "ready to collect" in mail[0][2]
+
+    def test_the_mail_to_the_holder_is_logged_on_their_record(self, client, db, lectern, holder, title, mail):
+        _type(client, lectern, title)
+
+        db.expire_all()
+        assert [(row.patron_id, row.kind) for row in db.query(PatronMessage)] == [(holder, "typed_request")]
+
+    def test_a_mail_the_server_refused_is_not_logged_on_their_record(
+        self, client, db, lectern, holder, title, mail, monkeypatch
+    ):
+        def refuse(*_args):
+            raise mailer.MailRefused("the server said no")
+
+        monkeypatch.setattr(mailer, "send", refuse)
+
+        assert _type(client, lectern, title).status_code == 202
+
+        db.expire_all()
+        assert db.query(PatronMessage).count() == 0
 
     def test_a_number_nobody_carries_is_answered_as_a_holders_is(
         self, client, db, lectern, holder, title, mail
@@ -910,9 +968,16 @@ class TestATypedCardRequestIsCounted:
 
 
 def _searches(db) -> dict[tuple[str, str], int]:
-    """Each tally month row's value, by its measure and its detail."""
+    """Each search and record view tally month row's value, by its measure and its detail.
+
+    Only the two demand measures: the fixture that joins the device counts a
+    device join, and its requests count time online, neither of which is a
+    reader's demand.
+    """
     db.expire_all()
-    return {(row.measure, row.detail): row.value for row in db.query(TallyMonth)}
+    demand = [tallies.Measure.SEARCH.value, tallies.Measure.RECORD_VIEW.value]
+    rows = db.query(TallyMonth).filter(TallyMonth.measure.in_(demand))
+    return {(row.measure, row.detail): row.value for row in rows}
 
 
 class TestALecternsSearchIsCounted:

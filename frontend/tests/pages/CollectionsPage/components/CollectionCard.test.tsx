@@ -17,6 +17,7 @@ function renderCard(overrides: Partial<Props> = {}) {
     collection: makeCollection({ id: 3, name: "Ebooks", book_count: 12 }),
     isBusy: false,
     onRename: vi.fn<Props["onRename"]>(),
+    onSetPrefix: vi.fn<Props["onSetPrefix"]>(),
     onDelete: vi.fn<Props["onDelete"]>(),
     ...overrides,
   };
@@ -300,5 +301,47 @@ describe("CollectionCard and the reading room mark", () => {
     expect(
       screen.queryByRole("button", { name: "Lend in the reading room only" }),
     ).not.toBeInTheDocument();
+  });
+});
+
+describe("CollectionCard and the call number prefix", () => {
+  it("shows the prefix its call numbers start with", () => {
+    renderCard({ collection: makeCollection({ call_number_prefix: "REF" }) });
+    expect(screen.getByText("Call numbers start with REF")).toBeInTheDocument();
+  });
+
+  it("sends the new prefix trimmed", async () => {
+    vi.spyOn(window, "prompt").mockReturnValue("  REF  ");
+    const props = renderCard();
+
+    await userEvent.click(
+      screen.getByRole("button", { name: "Call number prefix" }),
+    );
+
+    expect(props.onSetPrefix).toHaveBeenCalledWith(props.collection, "REF");
+  });
+
+  it("clears the prefix when it is left empty", async () => {
+    vi.spyOn(window, "prompt").mockReturnValue("   ");
+    const props = renderCard({
+      collection: makeCollection({ call_number_prefix: "REF" }),
+    });
+
+    await userEvent.click(
+      screen.getByRole("button", { name: "Call number prefix" }),
+    );
+
+    expect(props.onSetPrefix).toHaveBeenCalledWith(props.collection, null);
+  });
+
+  it("does nothing when the prefix is cancelled", async () => {
+    vi.spyOn(window, "prompt").mockReturnValue(null);
+    const props = renderCard();
+
+    await userEvent.click(
+      screen.getByRole("button", { name: "Call number prefix" }),
+    );
+
+    expect(props.onSetPrefix).not.toHaveBeenCalled();
   });
 });

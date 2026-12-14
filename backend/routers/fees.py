@@ -23,7 +23,7 @@ from collections.abc import Iterable
 from datetime import UTC, datetime
 from typing import Annotated, Final
 
-from fastapi import APIRouter, Depends, HTTPException, Response, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Response, status
 from fastapi import Path as PathParam
 from fastapi.exceptions import RequestValidationError
 from sqlalchemy import func, select
@@ -31,6 +31,7 @@ from sqlalchemy.orm import Session
 
 import circulation
 import fees
+import patron_access
 import settings_store
 from auth import enrolled_station, get_current_user, require_admin, station_route
 from dependencies import DbSession, Paging, RowId, library_mode_only
@@ -51,6 +52,8 @@ from models import (
 )
 from money import EXPONENTS
 from refusals import refuses
+from routers.auth import post_mail
+from routers.library import library_name
 from schemas.common import MAX_ROW_ID, Page
 from schemas.fees import (
     CardFeeRuleOut,
@@ -66,7 +69,10 @@ from schemas.fees import (
     PatronCategoryIn,
     PatronCategoryOut,
     PatronFeesOut,
+    PayForAnotherOut,
+    PaymentForAnotherIn,
     PaymentIn,
+    ReceiptForAnotherOut,
     ReceiptLineOut,
     ReceiptOut,
     RefundIn,
@@ -655,6 +661,8 @@ def _receipts_out(db: Session, viewer: User, receipts: list[Receipt]) -> list[Re
                 voided_at=receipt.voided_at,
                 voided_by=None if receipt.voided_by_user_id is None else names[receipt.voided_by_user_id],
                 void_reason=None if counter else receipt.void_reason,
+                for_another=receipt.for_another,
+                payer_name=None if counter else receipt.payer_name,
                 lines=[
                     ReceiptLineOut(fee_id=line.fee_id, amount_minor=line.amount_minor, fee=shown[line.fee_id])
                     for line in paid[receipt.id]
@@ -776,6 +784,85 @@ def take_payment(
     if not new:
         response.status_code = status.HTTP_200_OK
     return _receipts_out(db, clerk, [receipt])[0]
+
+
+# Paying for another patron (ticket 825, section 7 of its third design; Q160 to
+# Q162). **A member's in their own session, never a station's**: no
+# `station_route` mark, so a station's token is refused, and nothing reaches a
+# Lectern, which would answer an amount for any name typed in a public room.
+
+
+@desk_router.get("/{patron_id}/pay-for-another", response_model=PayForAnotherOut)
+def pay_for_another_view(patron: PatronById, db: DbSession, clerk: Clerk) -> PayForAnotherOut:
+    """What a member tells the person paying for this patron (Q160): the open
+    total, its currency and how many late items it holds, and nothing else.
+
+    **A view of its own, not the ledger turned to face the payer**, so no
+    title, date, card or fee line is in the answer to glimpse."""
+    owing = fees.balance(db, patron.id)
+    code = owing[0].fee.currency if owing else fees.currency(db)
+    return PayForAnotherOut(
+        currency=code,
+        currency_exponent=None if code is None else EXPONENTS[code],
+        owed_minor=fees.total_owed(owing),
+        late_items=fees.late_items(owing),
+    )
+
+
+@desk_router.post(
+    "/{patron_id}/pay-for-another", response_model=ReceiptForAnotherOut, status_code=status.HTTP_201_CREATED
+)
+def take_payment_for_another(
+    patron: PatronById,
+    payload: PaymentForAnotherIn,
+    response: Response,
+    background: BackgroundTasks,
+    db: DbSession,
+    clerk: Clerk,
+) -> ReceiptForAnotherOut:
+    """Take money another person brought for this patron, oldest fees first,
+    and answer the payer's receipt (Q160, Q161).
+
+    The receipt row is marked `for_another`, with the member who took it;
+    partial amounts are taken, more than is owed is **400** `overpaid`, and
+    the other refusals are `take_payment`'s. **201** mails the patron the
+    amount and the day, and the payer only where `payer_name` was sent;
+    **200** answers the first receipt where `request_key` was sent before,
+    writing and mailing nothing.
+    """
+    payment = fees.Payment(
+        total_minor=payload.total_minor,
+        method=payload.method,
+        request_key=payload.request_key,
+        for_another=True,
+        payer_name=payload.payer_name,
+    )
+    try:
+        receipt, new = fees.pay(db, patron.id, payment, clerk, False, _now())
+    except (fees.Unprocessable, fees.Conflict) as error:
+        db.rollback()
+        raise _refused(error) from error
+    db.commit()
+    if new:
+        post_mail(background, patron_access.paid_for_you_notice(db, patron, receipt))
+    else:
+        response.status_code = status.HTTP_200_OK
+    return ReceiptForAnotherOut(
+        id=receipt.id,
+        payee=_surname_and_initial(patron),
+        library=library_name(db),
+        currency=receipt.currency,
+        currency_exponent=EXPONENTS[receipt.currency],
+        total_minor=receipt.total_minor,
+        taken_at=receipt.taken_at,
+        payer_name=receipt.payer_name,
+    )
+
+
+def _surname_and_initial(patron: Patron) -> str:
+    """`Müller, A.` for Anna Müller: enough for the payer to know whose debt it was, and no more."""
+    given = (patron.given_names or "").strip()
+    return f"{patron.surname}, {given[0]}." if given else patron.surname
 
 
 @desk_router.post("/{patron_id}/refunds", response_model=RefundOut, status_code=status.HTTP_201_CREATED)
