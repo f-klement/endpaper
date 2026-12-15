@@ -350,6 +350,7 @@ const WHO_WINS: { readonly [Field in keyof BookDraft]-?: FieldSource } = {
   publisher: "catalogue first",
   year: "catalogue first",
   description: "catalogue first",
+  contents_note: "catalogue first",
   cover_url: "catalogue first",
   language: "catalogue first",
   page_count: "catalogue first",
@@ -553,6 +554,7 @@ export function draftFromMatch(match: BookMatch): BookDraft {
     publisher: match.publisher,
     year: match.year,
     description: match.description,
+    contents_note: match.contents_note,
     cover_url: match.cover_url,
     // Both sources carry these and the confirm step persists them, so dropping
     // them here would throw away a record already paid for.

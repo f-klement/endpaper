@@ -22,6 +22,7 @@ from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 from fnmatch import fnmatch
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -61,16 +62,16 @@ def rows(text: str) -> list[str]:
 class Census:
     """What the running suite collected, by file, beside the tree it ran over."""
 
-    #: Collected tests per file, from `session.items`.
+    #: Collected tests per file, from `session.items` and what a gate shard dealt away.
     counts: dict[str, int]
     #: Every file in the tree whose name the collector reads as a test module,
     #: whether or not this run reached it.
     on_disk: frozenset[str]
 
     @classmethod
-    def of(cls, session: pytest.Session) -> Census:
+    def of(cls, session: pytest.Session, dealt_away: Collection[pytest.Item] = ()) -> Census:
         counts: dict[str, int] = {}
-        for item in session.items:
+        for item in [*session.items, *dealt_away]:
             where = Path(item.path).relative_to(TESTS).as_posix()
             counts[where] = counts.get(where, 0) + 1
         # The naming rule is read from the configuration rather than written
@@ -159,14 +160,14 @@ def register() -> str:
 
 
 @pytest.fixture
-def census(request: pytest.FixtureRequest) -> Census:
+def census(request: pytest.FixtureRequest, dealt_away: list[pytest.Item]) -> Census:
     """This run, as a count per file.
 
     `request.session.items` under xdist is the **whole** collection rather than
     this worker's share of it: every worker collects the suite and the
     controller hands out indices into that list.
     """
-    return Census.of(request.session)
+    return Census.of(request.session, dealt_away)
 
 
 def _under_tests(root: Path, nodeid: str) -> str | None:
@@ -283,7 +284,7 @@ class TestEveryTestFileHasARowAndRuns:
 
     @pytest.mark.sqlite_only(reason="the default run is on SQLite, and a Postgres run skips the SQLite marks")
     def test_nothing_collected_is_skipped_or_left_expected_to_fail(
-        self, request: pytest.FixtureRequest
+        self, request: pytest.FixtureRequest, dealt_away: list[pytest.Item]
     ) -> None:
         """A file whose every test carries a skip collects, and runs nothing.
 
@@ -293,7 +294,7 @@ class TestEveryTestFileHasARowAndRuns:
         """
         marked = sorted(
             f"{Path(item.path).relative_to(TESTS).as_posix()}::{item.name} ({marker})"
-            for item in request.session.items
+            for item in [*request.session.items, *dealt_away]
             for marker in ("skip", "skipif", "xfail")
             if item.get_closest_marker(marker) is not None
         )
@@ -310,14 +311,25 @@ class TestTheCensusMeasuresRatherThanAgrees:
     """
 
     def test_the_census_counts_every_item_this_run_collected(
-        self, census: Census, request: pytest.FixtureRequest
+        self, census: Census, request: pytest.FixtureRequest, dealt_away: list[pytest.Item]
     ) -> None:
         """One `continue` planted in the loop of `Census.of` once took a whole
         run green with nothing red, so the transform is re-derived here."""
-        collected = {Path(item.path).relative_to(TESTS).as_posix() for item in request.session.items}
+        items = [*request.session.items, *dealt_away]
+        collected = {Path(item.path).relative_to(TESTS).as_posix() for item in items}
 
-        assert sum(census.counts.values()) == len(request.session.items)
+        assert sum(census.counts.values()) == len(items)
         assert set(census.counts) == collected
+
+    def test_the_census_counts_what_a_gate_shard_dealt_away(self, request: pytest.FixtureRequest) -> None:
+        """An unsharded run deals nothing away, so the arm above cannot see it."""
+        kept = SimpleNamespace(path=Path(__file__).resolve())
+        away = SimpleNamespace(path=TESTS / "conftest.py")
+        session = SimpleNamespace(items=[kept], config=request.config)
+
+        census = Census.of(session, [away])  # type: ignore[arg-type, list-item]
+
+        assert census.counts == {Path(__file__).name: 1, "conftest.py": 1}
 
     def test_the_census_drops_only_what_the_naming_rule_drops(
         self, census: Census, request: pytest.FixtureRequest
@@ -448,6 +460,11 @@ class TestWhatAWholeRunIs:
 
     def test_the_testpaths_alone_are_a_whole_run(self) -> None:
         assert whole_run(pytest.Config.ArgsSource.TESTPATHS, _option())
+
+    def test_a_gate_shard_is_a_whole_run(self) -> None:
+        """It counts what it dealt away, so read as narrowed it would skip the
+        whole run assertion in every shard."""
+        assert whole_run(pytest.Config.ArgsSource.TESTPATHS, _option(gate_shard="1/2"))
 
     def test_files_named_on_the_command_line_are_not(self) -> None:
         assert not whole_run(pytest.Config.ArgsSource.ARGS, _option())

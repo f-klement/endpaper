@@ -180,6 +180,29 @@ class PatronMeOut(BaseModel):
     valid_until: date | None
 
 
+class PatronLibraryCardOut(BaseModel):
+    """The patron's whole card number and its bars, for the desk to scan off their phone.
+
+    **At home alone**: a Lectern stands in a public room, and a whole number
+    on a screen there lets anyone request in its holder's name, so `/me`
+    sends the last four and this route refuses a Lectern's session.
+    """
+
+    card_number: str
+    #: Widths in modules of the Code 128 bars and the spaces between them, a
+    #: bar first (`labels.code128_runs`). The quiet zones are the drawer's.
+    bars: list[int]
+
+
+class PatronDueFeedOut(BaseModel):
+    """Whether the patron has a due dates feed, and its address in the one answer that opens it."""
+
+    on: bool
+    #: The feed's path, its secret in it, in the answer that opened it and
+    #: never again: the server keeps a digest. Null in every other answer.
+    path: str | None = None
+
+
 class PatronRequestIn(BaseModel):
     """A signed in patron asks for a title, by any copy of it the catalogue showed them.
 

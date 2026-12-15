@@ -123,6 +123,15 @@ export function usePublishedCatalogue(): boolean {
 }
 
 /**
+ * Whether the published catalogue shows on the shelf or on loan, so its
+ * available now filter is offered only where the listing answers it: the
+ * listing refuses that filter with the catalogue's own 404 while it is off.
+ */
+export function usePublicAvailabilityShown(): boolean {
+  return useFeatureFlagsState().flags?.public_availability_shown ?? false;
+}
+
+/**
  * Whether this Library is run as a small archive rather than a household.
  *
  * The raw row, and unlike the reader above it there is nothing to conjoin: the

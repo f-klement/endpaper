@@ -29,10 +29,12 @@ import {
   useRenameCustomField,
   useReportDigitalReference,
   useScanAdd,
+  useTrashImportBatch,
 } from "../../../api/generated/endpoints/books/books";
 import {
   getResumableHarvestQueryKey,
   useApplyHarvest,
+  useImportBatches,
   useImportCsv,
   useImportMarc,
   usePreviewHarvest,
@@ -77,6 +79,13 @@ import {
   useSetLibraryProfile,
 } from "../../../api/generated/endpoints/library/library";
 import { useMoveOffClosedDays } from "../../../api/generated/endpoints/loans/loans";
+import {
+  getListPatronFieldsQueryKey,
+  useCreatePatronField,
+  useDeletePatronField,
+  useListPatronFields,
+  useRenamePatronField,
+} from "../../../api/generated/endpoints/patrons/patrons";
 import type {
   BookCreate,
   ClassificationSchemeCreate,
@@ -94,6 +103,7 @@ import type {
   HarvestPreviewOut,
   HarvestResultOut,
   HighlightImportOut,
+  ImportBatchOut,
   ImportPreviewOut,
   ImportResultOut,
   KoreaderHighlightIn,
@@ -105,6 +115,7 @@ import type {
   LegalPages,
   LibraryProfileIn,
   PatronCategoryOut,
+  PatronFieldOut,
   PrinterProfileIn,
   PrinterProfileOut,
   VocabularyOut,
@@ -121,6 +132,8 @@ import {
 } from "../../../api/generated/endpoints/labels/labels";
 import { useInvalidate } from "../../../api/invalidate";
 import { ApiError, downloadFile } from "../../../api/mutator";
+import { useToast } from "../../../app/toast";
+import { useTranslation } from "../../../i18n";
 import {
   readCalibreLibrary,
   type CalibreBook,
@@ -163,7 +176,7 @@ import {
   type Landing,
   type LandingRequest,
 } from "../../../lib/fileLanding";
-import { EVERY_CARD_PLAN, locate } from "../../hooks";
+import { EVERY_CARD_PLAN, EVERY_PATRON_SEARCH, locate } from "../../hooks";
 import { pathSide, type RuleKey } from "./fees";
 
 /**
@@ -504,6 +517,64 @@ export function useCustomFields(): UseCustomFieldsResult {
     // rendered beside the row it was typed in, from the error this hook hands
     // that row; folding it here as well would print the server's sentence
     // twice, once of them at the top of a section holding every other field.
+    error: fields.error ?? define.error ?? remove.error,
+  };
+}
+
+export interface UsePatronFieldDefinitionsResult {
+  fields: PatronFieldOut[];
+  define: (name: string) => void;
+  rename: (fieldId: number, name: string, callbacks: RenameCallbacks) => void;
+  remove: (fieldId: number) => void;
+  isBusy: boolean;
+  error: unknown;
+}
+
+/** One patron's own record, by path: it carries every field's name and value. */
+const ONE_PATRON = /^\/api\/patrons\/\d+$/;
+
+/**
+ * The fields an admin defines for every patron's record (ticket 880).
+ *
+ * Every write drops the list, every patron search and every patron's own
+ * record: each row draws a value under its field's name, so a renamed or
+ * deleted field left cached would show a label that no longer exists.
+ * `enabled` is whether this account is an admin; the routes refuse anybody else.
+ */
+export function usePatronFieldDefinitions(
+  enabled: boolean,
+): UsePatronFieldDefinitionsResult {
+  const queryClient = useQueryClient();
+  const fields = useListPatronFields({ query: { enabled, retry: false } });
+
+  const mutation = {
+    onSuccess: () => {
+      void queryClient.invalidateQueries({
+        queryKey: getListPatronFieldsQueryKey(),
+      });
+      void queryClient.invalidateQueries(EVERY_PATRON_SEARCH);
+      void queryClient.invalidateQueries({
+        predicate: ({ queryKey }) =>
+          typeof queryKey[0] === "string" && ONE_PATRON.test(queryKey[0]),
+      });
+    },
+  };
+
+  const define = useCreatePatronField({ mutation });
+  const rename = useRenamePatronField({ mutation });
+  const remove = useDeletePatronField({ mutation });
+
+  return {
+    fields: fields.data ?? [],
+    define: (name) => define.mutate({ data: { name } }),
+    rename: (fieldId, name, callbacks) =>
+      rename.mutate(
+        { fieldId, data: { name } },
+        { onSuccess: () => callbacks.onSuccess(), onError: callbacks.onError },
+      ),
+    remove: (fieldId) => remove.mutate({ fieldId }),
+    isBusy: define.isPending || rename.isPending || remove.isPending,
+    // The rename's error is the row's, as in `useCustomFields`.
     error: fields.error ?? define.error ?? remove.error,
   };
 }
@@ -2336,5 +2407,55 @@ export function useFees(enabled: boolean): UseFeesResult {
     ),
     error:
       settings.error ?? categories.error ?? rules.error ?? collections.error,
+  };
+}
+
+export interface UseImportBatchUndoResult {
+  /** The latest CSV and MARC imports that added books, newest first. */
+  batches: ImportBatchOut[];
+  /** Move every book of one import the caller can see to the trash. */
+  trash: (batchId: number) => void;
+  isTrashing: boolean;
+  /** A list that would not load, or a refused trash. */
+  error: unknown;
+}
+
+/**
+ * The admin's undo of an import (ticket 868): the batches, and trashing one.
+ *
+ * Only `enabled` for an admin, as `useClassificationSchemes`: both routes are
+ * admin only. A trash moves books, so the catalogue is dropped, and the batch
+ * list with it: it is a catalogue query because each row counts what of the
+ * batch is still on the shelf (`api/invalidate.ts`).
+ */
+export function useImportBatchUndo(enabled: boolean): UseImportBatchUndoResult {
+  const invalidate = useInvalidate();
+  const toast = useToast();
+  const { t } = useTranslation();
+  const list = useImportBatches({ query: { enabled } });
+  const trash = useTrashImportBatch({
+    mutation: {
+      onSuccess: (result) => {
+        invalidate.catalogue();
+        // A copy that is out stays, as with the bulk delete, and the toast
+        // says so: silent, the row keeps its button and a second press moves 0.
+        toast.show({
+          message:
+            result.unchanged > 0
+              ? t("importBatches.trashedSomeOut", {
+                  updated: result.updated,
+                  unchanged: result.unchanged,
+                })
+              : t("importBatches.trashed", { count: result.updated }),
+        });
+      },
+    },
+  });
+
+  return {
+    batches: list.data ?? [],
+    trash: (batchId) => trash.mutate({ batchId }),
+    isTrashing: trash.isPending,
+    error: list.error ?? trash.error,
   };
 }

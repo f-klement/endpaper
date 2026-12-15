@@ -147,7 +147,7 @@ whose member is an admin, since a card carries the full card number.
 with what they name. A claim past its lease reads as due, so another holder takes it. **A
 job holds ids, never a document**: a closed pickup's item prints nothing, and a job is
 deleted seven days after it was sent or once nothing in it is left to print. `printing.py`
-is the only writer apart from the cascades and a restore.
+is the only writer apart from the cascades, a restore and the erasure (`patron_data`).
 
 **`device_asks`.** A device asking to be joined, from the ask to its approval or its expiry
 ten minutes on; nothing else is kept. `code_hash` is a SHA-256 of the eight character code
@@ -177,7 +177,7 @@ the four purchase columns. What the copy is a copy of is its row of `instances`,
 `instance_id`, which is not null.
 
 **`instances`.** The description every copy of one title shares: `title`, `isbn`, the work detail
-(`subtitle`, `author`, `publisher`, `year`, `description`, `page_count`, `language`,
+(`subtitle`, `author`, `publisher`, `year`, `description`, `contents_note`, `page_count`, `language`,
 `categories`, `google_books_id`, `series_name`, `series_index`), the provenance pair
 `record_origin` and `record_modified_here`, and `record_typed_catalogue` beside them. Every surface still reads these as a Book's, so
 their paragraphs below stand under `books`: `models.Book` reads and writes each through its
@@ -581,7 +581,6 @@ again from the collection, and a null `due_at` takes the borrower's terms then.
 `decided_by_user_id` and `decided_at` are set exactly when it is not pending
 (`ck_loan_requests_decision`). Approving files a `pickups` row naming it, and the loan issues
 when the borrower collects the copy, so the row records a decision and no loan of its own.
-Erasing a patron deletes a request naming them.
 
 **`pickups`.** One row per copy put aside for one borrower, so that every loan reader keeps
 reading `loans` alone. Exactly one borrower (`ck_pickups_one_borrower`), as a loan request
@@ -618,7 +617,7 @@ not on loan. A copy held for one borrower is refused to another with 409
 one held for another nor, when one is held for that patron, any other. A merge that would
 hold one copy for two live pickups, or for one while it is on loan, is refused with 409
 `held_twice`. A copy with a live pickup is out, so the trash refuses it as it refuses a copy
-on loan. Erasing a patron deletes the pickups naming them.
+on loan.
 
 **`holds`.** One row per patron waiting for one title, so it names `instance_id` and no copy:
 a hold has none until one comes in. Patrons only; `source` is the door that placed it:
@@ -643,8 +642,8 @@ suspended hold and one whose patron's card has expired, on the library's date, a
 and keep their place. A loan of a copy a hold could bind to a patron waiting for its title
 closes their hold `filled` with no pickup, by the lender, so the queue does not put the next
 copy aside for a patron who has one.
-Erasing a patron deletes their holds; the retention prune deletes closed
-ones, and a waiting one past its `not_wanted_after` by the same period.
+The retention prune deletes closed holds,
+and a waiting one past its `not_wanted_after` by the same period.
 
 **`patron_list_entries`.** A title a patron keeps on their own private list (ticket 886):
 `patron_id`, `instance_id` and `added_at`. On the title, as a hold is, so any copy names the
@@ -658,7 +657,6 @@ and the insert are two statements, so two adds at once can each pass it by one. 
 have no such bound, since those the catalogue hides are not counted.
 A merge moves the losing title's entries to the survivor, keeping the earlier where one
 patron kept both; a title whose last copy is purged takes its entries by the cascade.
-Erasing a patron deletes theirs.
 
 **`refused_requests`.** A card typed at a Lectern asked for a title and nothing was filed
 (Q291): `patron_id`, `title` as it read then, `reason` (the code the signed in request's 409
@@ -667,7 +665,7 @@ else**: never which Lectern, never what was typed beyond the title. **The title,
 to a Book**, since a refusal is a fact about that day, so the table is a child of no
 catalogue table and a merge carries nothing. Only `circulation.refuse_typed_request`
 inserts one; a signed in request answers its refusal on the screen and stores none.
-Erasing a patron deletes theirs, and the loan retention prunes them as it prunes a closed
+The loan retention prunes them as it prunes a closed
 hold.
 
 **`patron_messages`.** A mail to a patron that the mail server accepted (ticket 891, owner
@@ -681,15 +679,15 @@ since a body names titles and the staff record that lists the rows is open to ev
 the desk. Only a send that did not fail writes one, selected from `patrons` so a patron erased
 while the mail went out logs nothing: the tick's notices in the transaction that stamps their
 rows, after the run's last send, and a mail sent after a response in its own session. The
-staff record lists the latest and the export every one. Erasing a patron deletes theirs, and
-the loan retention prunes them, since an overdue or due soon notice tells of a loan.
+staff record lists the latest and the export every one. The loan retention prunes them,
+since an overdue or due soon notice tells of a loan.
 
 **`record_reports`.** A signed in patron's report of a problem with a catalogue record
 (ticket 887): `book_id`, the copy they reported from, `patron_id`, `body`, their own words of
 1 to 1000 characters, and `reported_at`. Staff read the reports under the Maintain page's
 scan field, oldest first, through their Shelf, each naming its patron as the fetch inbox does,
 and Done deletes the row (owner, Q357, Q358). **No age prune**: a row lives until Done, the
-copy's purge (the key cascades) or the patron's erasure, which deletes theirs. A merge carries
+copy's purge (the key cascades) or the patron's erasure. A merge carries
 a report to the surviving copy. The patron's own words, so the export of the patron lists
 every report still held.
 
@@ -868,8 +866,7 @@ year, month, weekday, hour, `measure` and `restricted`.
 library's zone, keyed on `(patron_id, year)`, so a year's active borrowers (ISO 2789) outlive
 the loans the retention deletes (owner, Q215 B). The one statistics table keyed by a patron,
 so it holds no copy, no date and no count. Written by `tallies.count_borrower` at the issue;
-a private copy's loan writes nothing. Deleted with the patron, by the erasure and by the
-foreign key's cascade. The patron's export carries them, as `borrower_years`.
+a private copy's loan writes nothing. The patron's export carries them, as `borrower_years`.
 
 **`search_terms`.** A catalogue search that found nothing, by the days of the library's zone it
 was typed on (owner, Q227 B), keyed on a keyed digest of the folded term (HMAC under
@@ -965,7 +962,7 @@ GDPR, so four rules bind on it:
 | Only an admin reads or writes it, but for the desk | `routers/patrons.py` puts `require_admin` on the register's router, ahead of the lookup, so a member is a 403 for every id, existing or not. The search needs a term and returns at most 50 rows. It is a POST carrying the term in its body, so no request line a proxy or the server logs names a patron. In library mode a member searches at `POST /api/patron-search`, a 404 in a household: the names by contains, folded, read surname first where the term has a comma, and the card only whole or by its last four, never the email; each row the names, the card's last four and its expiry; at most 25 rows and no next page. **So every member reads patron personal data in library mode** (Q231): a member also registers a patron at `POST /api/patron-registrations`, writing the contact details and reading back the names, the whole card number and the expiry alone, with no fee terms; reads a patron's open fees, takes a payment and charges the yearly card fee at its rule's amount (Q267) with no name, card number or reason on any; and reads one patron's staff record at `GET /api/patron-records/{patron_id}`, with no contact detail (Q132), and renews a patron no card fee is charged for there (ticket 877). `docs/security.md` has the table of what each door reads |
 | A loan names its patron to an admin alone | `POST /api/loans` with `loaned_to_patron_id` is an admin's, and any member's in library mode; a household member is a 403, checked before the lookup, so a missing id and a real one answer alike. Every loan says `to_patron`, a flag and never the id. An admin's loan also carries `patron`, the names and card number and no contact detail, on the book's loan badge, the loans and overdue pages and a lend or return; every other reader gets null there. `patrons.named_on_loans` is the one lookup, and it reads nothing for a non admin. The overdue digest a channel receives has no reader and names no patron. The admin's patron record lists the patron's open loans, read through the admin's own `Loans.seen_by` |
 | It never reaches the public catalogue, not a field and not a count | no public schema has a patron field and no public route joins the table; `tests/test_nothing_private_leaves.py` sweeps every unauthenticated answer with a patron on loan |
-| Deletion works whatever the loan history | `patrons.erase`, the one erasure for a single delete and any bulk one: it clears `loaned_to_patron_id` on each of the patron's loans, stamps `borrower_anonymised_at`, then deletes the row. The loan keeps its book and its dates |
+| Deletion works whatever the loan history | `patrons.erase`, the one erasure for a single delete and any bulk one: it clears `loaned_to_patron_id` on each of the patron's loans, stamps `borrower_anonymised_at`, then deletes the row. The loan keeps its book and its dates. Every table about a patron is declared once in `patron_data.PATRON_TABLES`, which says whether the erasure deletes or anonymises its rows and how the export carries them, and the backend refuses to start with a table about a patron it does not declare |
 
 The foreign key from `loans` has no `ondelete`, so a delete that skipped `patrons.erase` is
 refused rather than leaving a loan pointing at nobody. The admin's backup archive carries the
@@ -995,6 +992,13 @@ so a renewal moving the end makes the new end due a notice of its own. Staff ren
 no card fee is charged to in one action (`fees.renew_free`), from 30 days before the end, a
 year on from the later of the end and today.
 
+`wants_pickup_mail`, `wants_due_soon_mail` and `wants_expiry_mail`, true by server default, are
+which courtesy mails the patron takes: the ready and lapsing pickup mails, the due soon mail and
+the expiry notice. Each notice's selection reads its column, so a declined row is never mailed,
+stamped or counted as unaddressed, and turned back on, what is still due is told on the next
+run. The patron sets them from their own card (`PUT /api/patron/notices`) and an admin on the
+record. The overdue notice and the account mails have none.
+
 `forgets_returned_loans`, false by server default, is the patron's "forget my returned loans".
 While it is on, `lending.close` takes the patron off each loan at its return and stamps
 `borrower_anonymised_at`, as `patrons.erase` does, and turning it on does the same at once to
@@ -1005,6 +1009,29 @@ forgotten loan keeps its `loan_id` while unsettled, so the patron can see what i
 loses it once settled (`lending.forget_settled_fees`), except a replacement whose copy is not yet
 found, which the find refunds through its loan. A void that makes a fee owed again after that
 leaves it naming no loan.
+
+`preferred_name`, null for none, is the name the patron asks to be called by (ticket 880). The
+admin's record, the desk's search rows and the staff record read it beside the registered
+names; a card, a slip and a notice carry the registered name alone, and no search matches it.
+
+A registration that sends `warn_of_duplicates` is a 409 `possible_duplicate`, with the `count`
+found and nothing stored, where `patrons.possible_duplicates` finds a patron of the same folded
+surname and given names, or, at the admin's door alone, the same email address in any case;
+the member's door matches no address, which would tell a member who uses one. The forms send
+it, and send the same body without it to register anyway, so a script registering in bulk is
+asked nothing.
+
+**`patron_fields`.** A field an admin defines for every patron's record (ticket 880): `name`
+(1 to 40 characters), `name_folded` (its full case folding, unique by
+`uq_patron_fields_name_folded`) and `created_at`. At most `models.PATRON_FIELDS_MAX`. Admin
+only, as the record is, at `/api/patrons/fields`. **Deleted, never retired**: nothing but its
+values names it, and deleting it deletes them.
+
+**`patron_field_values`.** One patron's value of one field: `patron_id`, `field_id` and
+`value` (1 to 200 characters, one line), unique per patron and field by
+`uq_patron_field_values_patron_field`; a field left empty has no row. The admin writes them with
+the record (`extra_fields` on a create or an edit; the member's registration takes none) and
+reads them on it, so the export carries them under `record`.
 
 **`patron_categories`.** A label an admin gives a group of patrons, whose one effect is which
 overdue rules apply: `name` (1 to 40 characters), `name_folded` (its full case folding,
@@ -1151,8 +1178,11 @@ left and then anonymises every fee, receipt and refund of the patron.
 **`patron_accounts`.** A patron's own sign in, at most one per patron: a username (unique,
 stored lower case, a namespace apart from `users.username` with no check across the two), a
 bcrypt `password_hash`, `password_set_at` and `password_set_via` (`invite`, `mail`, `desk` or
-`self`, shown to the patron so a reset they did not ask for is visible), `created_at` and
-`last_sign_in_at`. **A table of its own rather than columns on `patrons`**, so a hash is never
+`self`, shown to the patron so a reset they did not ask for is visible), `created_at`,
+`last_sign_in_at` and `due_feed_digest` (unique, null unless the patron opened a due dates
+feed: a SHA-256 of the 256 bit secret in the feed's address, unkeyed because no key adds
+anything to a secret that long; a new address, a stop, a password change and a reset replace or
+clear it). **A table of its own rather than columns on `patrons`**, so a hash is never
 one schema field away from the admin's search; a missing row means no account yet. Nobody
 registers: a row exists only because an admin invited the patron and the patron redeemed the
 code. `patron_access.py` writes it, `patrons.forget_accounts` deletes it, for the desk's close
@@ -1211,7 +1241,7 @@ until an admin changes the text. Any member in library mode reads and adds them 
 record; an admin edits and deletes. **Never on the patron's screen and never secret from
 them**: a note about a person is personal data the right of access reaches, so the admin's
 export of a patron carries every one, and the field says so where it is typed. Only the staff
-record and that export read the table; `patrons.erase` deletes a patron's notes with the row.
+record and that export read the table.
 It rides the backup archive.
 
 **`desk_hold_codes`.** A code a patron's record shows as a QR code, so one phone or station
@@ -1223,8 +1253,8 @@ digest. `expires_at` ends an unspent code ten minutes after it was made and a ho
 after its last scan (Q347). The plaintext code is served once, in the response that mints it.
 Minting deletes every row past its end and the patron's unspent code, so only the last code a
 record showed can be spent; a spend writes the hold only where none was, so two devices racing
-on one code cannot both hold. `desk_holds.py` is the only writer apart from `patrons.erase`,
-which deletes a patron's rows with the row, and a restore. It rides the backup archive, inert,
+on one code cannot both hold. `desk_holds.py` is the only writer apart from the erasure
+and a restore. It rides the backup archive, inert,
 since every row has ended long before an archive is restored.
 
 **`notes`.** Free text, attached to a book and authored by a user. `is_private` says
@@ -1514,6 +1544,16 @@ adopted, with its Books, by any proxy or LDAP identity of the same name. Not the
 setting, `oai_harvest_base_url`, beside its switch `oai_harvest_enabled`: refused on
 without an address (**409**), and admitted at a household address over http or https,
 so it is the one setting that makes the server connect where a person typed.
+
+**`import_batches`.** One row per CSV or MARC file import that created Books (ticket 868):
+its `origin` (`csv_import` or `marc_import`), the member who ran it (`run_by_user_id`,
+nullable like every adder), `started_at` and `books_added`, the count at its commit. Each
+Book the import created names it in `books.import_batch_id`; a Book it only matched does not,
+so trashing the batch (`DELETE /api/books/import-batches/{id}`, admin only) never throws away a
+record that was here before the import. The row is written with the first Book created, so an
+import that only matched leaves none. A merge keeps the survivor's stamp only when every Book folded
+into it shares it, and clears it otherwise, for the same reason. A copy made from a stamped Book
+does not inherit the stamp. A harvest is not a batch: its `harvests` row already is one. The archive holds them.
 
 **`settings`.** A small key/value store for things an admin changes at runtime rather than
 at deploy time: the Google Books toggle and API key, the Goodreads lookup toggle, the
@@ -1961,6 +2001,12 @@ and the visit page's never do (Q355). In library mode a reader is shown a held c
 own number on its title's record, read off the same public copies as its location (Q356). A
 merge fills a keeper without one from a dropped copy. The stamp's paragraph below says when it
 clears the spine stamp.
+
+**`books.volume` is which volume or part of its title a copy is**, such as `Bd. 3` or `Disc 2`
+(ticket 867, Koha's `enumchron`, an Evergreen part). Free text of one line, null for a copy that
+is the whole work. The copy panel edits it and the list of a title's copies shows it, so two
+volumes on one record are told apart. It orders, files and finds nothing, and no public surface
+carries it. A merge fills a keeper without one from a dropped copy.
 
 **`spine_label_printed_at` and `item_label_printed_at`** are when a member last confirmed that
 label of the copy came out of the printer, null until then. Two, because a spine is reprinted

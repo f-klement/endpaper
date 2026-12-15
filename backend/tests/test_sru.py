@@ -12,6 +12,7 @@ list that an index added later is not on.
 """
 
 import ast
+import re
 import sqlite3
 from pathlib import Path
 from typing import Any
@@ -365,6 +366,31 @@ class TestNoIndexReachesAPrivateBook:
             assert term_for(field, 1) != miss_for(field)
 
 
+class TestABareTermSearchesTheContentsNote:
+    """Owner, Q365: `cql.serverChoice` reads the contents note, as the JSON
+    catalogue's `q=` does. All three books carry the same note, so the private
+    one's absence is the row filter and not a miss."""
+
+    NOTE = "The gift of the magi ; The ransom of Red Chief"
+
+    @pytest.fixture
+    def noted(self, db, shelf):
+        for book_id in shelf.values():
+            db.get(Book, book_id).contents_note = self.NOTE
+        db.commit()
+        return shelf
+
+    def test_a_title_in_the_note_finds_the_public_book_alone(self, db, noted):
+        response = respond(db, operation="searchRetrieve", query='"ransom of red"', maximumRecords="50")
+
+        assert record_ids(response) == [noted["public"]]
+
+    def test_a_term_in_no_note_finds_nothing(self, db, noted):
+        response = respond(db, operation="searchRetrieve", query='"ransom of blue"', maximumRecords="50")
+
+        assert record_ids(response) == []
+
+
 class TestExplainReportsTheIndexesThatExist:
     """`operation=explain` is generated from the registry, not written out."""
 
@@ -561,7 +587,8 @@ class TestTheCostOfTheWorstLegalQueryIsBounded:
         assert refused.value.diagnostic == sru.Diagnostic.TOO_MANY_BOOLEAN_OPERATORS
 
     def test_the_shape_the_old_bound_called_the_ceiling_is_refused_too(self):
-        """384 comparisons through the three column index, 584 to 650 ms. The
+        """16 clauses of 8 bare words, 584 to 650 ms when the index read three
+        columns, and dearer since it reads the contents note too. The
         old rule permitted it and named it the worst case; it was neither."""
         with pytest.raises(sru.SruError) as refused:
             sru.criteria(sru.parse(self._widest("cql.serverChoice", 16, 8)), one_tag_per_book)
@@ -580,7 +607,7 @@ class TestTheCostOfTheWorstLegalQueryIsBounded:
         [
             'dc.title="harry potter"',
             'dc.title all "harry potter"',
-            'cql.serverChoice all "one two three four five six seven eight"',
+            'cql.serverChoice all "one two three four five"',
             'dc.description="a whole phrase"',
             'dc.description all "four separate words here"',
             "dc.title=a and dc.creator=b and dc.date>1990 and bath.isbn=978",
@@ -588,7 +615,7 @@ class TestTheCostOfTheWorstLegalQueryIsBounded:
         ids=[
             "phrase",
             "two words",
-            "anywhere eight",
+            "anywhere five",
             "description phrase",
             "description four",
             "four indexes",
@@ -603,14 +630,15 @@ class TestTheCostOfTheWorstLegalQueryIsBounded:
     #: Every index that can actually exhaust the budget, and what one
     #: comparison through it costs.
     #:
-    #: **The three column ones are the whole point of this table.** They carry
-    #: `Cost.CHEAP`, so a message rendering the weight rather than the charge
-    #: says 1 where the truth is 3, and a client believing it sends 64 terms and
-    #: is refused at 22. `dc.date` and `rec.id` are absent because 16 clauses at
-    #: 1 cannot reach 64, so their message is unreachable.
+    #: **The anywhere ones are the whole point of this table.** They carry
+    #: `Cost.CHEAP` and compare three short columns and the contents note, so a
+    #: message rendering the weight rather than the charge says 1 where the
+    #: truth is 11, and a client believing it sends 64 terms and is refused at
+    #: 6. `dc.date` and `rec.id` are absent because 16 clauses at 1 cannot
+    #: reach 64, so their message is unreachable.
     EXHAUSTING = {
-        "cql.serverChoice": 3,
-        "bib.anywhere": 3,
+        "cql.serverChoice": 11,
+        "bib.anywhere": 11,
         "dc.title": 1,
         "dc.description": 8,
         "dc.subject": 8,
@@ -623,7 +651,7 @@ class TestTheCostOfTheWorstLegalQueryIsBounded:
 
         `details_of` existed and was used only by the integer pair. The charge
         is `comparisons * cost.value` and the message rendered `cost.value`,
-        which differ exactly on the two indexes that compare three columns, and
+        which differ exactly on the two indexes that compare several columns, and
         those are the ones a client is most likely to reach the bound with.
         """
         charge = self.EXHAUSTING[qualified]
@@ -649,14 +677,15 @@ class TestTheCostOfTheWorstLegalQueryIsBounded:
         tells nobody it is one character from losing the half that matters."""
         longest = ""
         for index in sru.INDEXES:
-            columns = 3 if index.field is sru.Field.ANYWHERE else 1
             # A million tags per book, because the subject charge grows with
             # the shelf and its digits are the one part of a message a library
             # rather than this module decides.
-            weight = sru._subject_weight(1e6) if index.field is sru.Field.SUBJECT else index.cost.value
-            details = (
-                f"{index.qualified}: {columns * weight} a comparison, {sru.MAX_COMPARISON_BUDGET} a query"
+            charge = (
+                sru._subject_weight(1e6)
+                if index.field is sru.Field.SUBJECT
+                else self.EXHAUSTING.get(index.qualified, index.cost.value)
             )
+            details = f"{index.qualified}: {charge} a comparison, {sru.MAX_COMPARISON_BUDGET} a query"
             assert sru._safe(details) == details, (
                 f"`{details}` is truncated by `_safe`, so a client is told what "
                 "the index costs and not what the budget is."
@@ -670,19 +699,37 @@ class TestTheCostOfTheWorstLegalQueryIsBounded:
         )
 
     def test_the_stated_charge_is_the_one_actually_spent(self):
-        """The diagonal, derived a second way. The message is asserted above
-        against a hand written table; this recomputes the same figure off
-        `INDEXES` and the budget, so a table copied wrong fails rather than
-        agreeing with itself."""
+        """The diagonal, read off the budget rather than the table: each charge
+        above must be the one the budget actually spends, so the count it
+        implies is accepted and one more is refused. A table copied wrong fails
+        here rather than agreeing with itself."""
         for qualified, charge in self.EXHAUSTING.items():
-            index = sru._BY_NAME[qualified.lower()]
-            columns = 3 if index.field is sru.Field.ANYWHERE else 1
-            assert charge == columns * index.cost.value
-            # And the budget really is exhausted at the count that charge implies.
             affordable = sru.MAX_COMPARISON_BUDGET // charge
             assert sru.criteria(sru.parse(self._words(qualified, affordable)), one_tag_per_book) is not None
             with pytest.raises(sru.SruError):
                 sru.criteria(sru.parse(self._words(qualified, affordable + 1)), one_tag_per_book)
+
+    def test_explain_states_the_bare_terms_a_query_holds_truthfully(self, db):
+        """A client reads the count off `explain` before it sends anything, so
+        it must be the count the budget accepts, in the unit it states: that
+        many words under `all` pass and one more is refused, and that many `=`
+        phrases of the longest legal term pass, since a phrase is one term."""
+        root = respond(db, operation="explain")
+        description = root.find(
+            f"{SRW}record/{SRW}recordData/{EXPLAIN}explain/{EXPLAIN}databaseInfo/{EXPLAIN}description"
+        )
+        assert description is not None
+        stated = re.search(r"at most (\d+) terms searched anywhere", description.text or "")
+        assert stated is not None, description.text
+        terms = int(stated.group(1))
+
+        assert sru.criteria(sru.parse(self._words("cql.serverChoice", terms)), one_tag_per_book) is not None
+        with pytest.raises(sru.SruError):
+            sru.criteria(sru.parse(self._words("cql.serverChoice", terms + 1)), one_tag_per_book)
+
+        phrase = " ".join(f"w{n}" for n in range(sru.MAX_WORDS_IN_A_TERM))
+        phrases = " or ".join(f'cql.serverChoice = "{phrase}"' for _ in range(terms))
+        assert sru.criteria(sru.parse(phrases), one_tag_per_book) is not None
 
     @staticmethod
     def _words(index: str, count: int) -> str:
@@ -948,7 +995,7 @@ class TestTheCostOfTheWidestLegalResponseIsBounded:
     #: bound `location`, `purchase_source`, `categories` and
     #: `purchase_currency`, which this table does not carry.
     #:
-    #: **The seven columns this class fills coincide under both**, because
+    #: **The columns this class fills coincide under both**, because
     #: each side reads the same `models.*_MAX` constants, so the widths here
     #: are the API's. This table is read rather than four schema models
     #: because it is one mapping, and the refusal below says plainly that
@@ -962,7 +1009,7 @@ class TestTheCostOfTheWidestLegalResponseIsBounded:
     #: write, so a sentinel that is not a renderable URL is stored as `None`.
     #: The derivation then sees a column that reached no record, where what
     #: happened is that no value was ever stored, and **the two are
-    #: indistinguishable from the document**. Measured: of the nineteen wide
+    #: indistinguishable from the document**. Measured: of the wide
     #: columns this is the only one a hook touches.
     #:
     #: **What the exemption costs, which is not nothing.** An `856 $u` fed
@@ -975,7 +1022,7 @@ class TestTheCostOfTheWidestLegalResponseIsBounded:
     #:
     #: Measured rather than rounded, and asserted as equality. It names
     #: nothing on its own: see the class docstring, and the arms beside it.
-    WIDEST_RESPONSE_BYTES = 6_381_085
+    WIDEST_RESPONSE_BYTES = 8_885_135
 
     #: How many digits of row identifier the figure above carries, in `001`.
     #:
@@ -1006,6 +1053,7 @@ class TestTheCostOfTheWidestLegalResponseIsBounded:
         "245",
         "264",
         "300",
+        "505",
         "520",
         "655",
         "700",
@@ -2049,6 +2097,7 @@ class TestEveryIndexSearchesOnlyAPublishedColumn:
             "title",
             "author",
             "isbn",
+            "contents_note",
         }
 
     def test_every_index_names_only_published_columns(self):

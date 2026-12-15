@@ -15,9 +15,10 @@ at a boundary, which is what this file is.
 **The route set is derived, not listed.** A route is swept unless FastAPI
 resolves a member somewhere in its dependency tree, so a route that becomes
 reachable without a session is swept the day it becomes so, whether or not
-anybody remembered this file existed. `UNAUTHENTICATED` pins that set with a
-reason per route, so a route joining or leaving it is a decision rather than an
-edit.
+anybody remembered this file existed. A route behind another credential takes
+its reason from that credential's entry in `CREDENTIALS`; `UNAUTHENTICATED`
+pins the rest with a reason per route, so a route joining or leaving either is
+a decision rather than an edit.
 
 **What this cannot see**, stated because a sweep that looks thorough is read as
 one that is:
@@ -74,15 +75,17 @@ columns that carry neither, and why. What this cannot see:
 """
 
 import re
+from collections.abc import Callable
 from datetime import date, datetime
 from typing import cast, get_args, get_type_hints
 
 import pytest
+from fastapi.routing import APIRoute
 from sqlalchemy import CheckConstraint, String, Table, Text
 
 import ratelimit
 import settings_store
-from auth import get_current_user, get_current_user_for_cover
+from auth import get_current_user, get_current_user_for_cover, get_visit_caller, get_visit_importer
 from enums import (
     ClassificationScheme,
     CustomFieldKind,
@@ -103,6 +106,8 @@ from models import (
     Quote,
     Tag,
 )
+from routers import kosync, lcp, reader_apps
+from routers.patron import signed_in_patron
 from tests.conftest import auth_header
 from tests.schemas.test_public import WITHHELD
 
@@ -197,11 +202,58 @@ PROBES: tuple[str, ...] = (
     "verb=ListRecords&metadataPrefix=oai_dc",
 )
 
-#: Every call this application answers with no member resolved, and why.
+#: Every credential other than a member's session that a route answers to,
+#: keyed on the dependency that checks it, and why a route behind it needs no
+#: member.
+#:
+#: **The reason is the credential's, once**, so a route behind one of these
+#: needs no line of its own in `UNAUTHENTICATED`. Which routes answer to which
+#: is read off the resolved dependency tree (`_credentials`), so a route that
+#: drops its credential falls into the credential free set and
+#: `test_the_route_set_is_the_pinned_one` reds on it. A credential checked in
+#: a handler's body rather than by a dependency is invisible here, so its
+#: routes stay in `UNAUTHENTICATED`, such as the validation secret, a path
+#: secret or a one time code. So does a dependency passed to
+#: `include_router(..., dependencies=...)`: FastAPI applies it outside the
+#: routes `iter_api_routes` yields, so the walk cannot see it. Its routes land
+#: in the credential free set and red: that is this blind spot failing closed,
+#: not a fault in the walk.
+CREDENTIALS: dict[Callable[..., object], str] = {
+    signed_in_patron: (
+        "a live patron session, 401 without one. A `PatronSession` is no `User`, so no "
+        "`Shelf.seen_by` call can take one. Books are read only through roots narrowed to the "
+        "session's own patron (`Shelf.lent_to_patron`, `Shelf.held_for_patron`, "
+        "`Shelf.charged_to_patron`, `shelf.titles_listed_by`), by title, author and dates"
+    ),
+    get_visit_caller: (
+        "a joined Lectern's token, or whoever `get_current_user` accepts; 401 without one, 404 in "
+        "a household. The rows are `Shelf.seen_by_the_public`, which `tests/routers/test_visit.py` "
+        "asserts with a token"
+    ),
+    get_visit_importer: (
+        "the door counter's own token, which opens this route alone (Q289), or an admin's "
+        "session; 401 without either, and it answers counts of days"
+    ),
+    kosync._signed_in: (
+        "KOReader's two headers with the member's sync password on every call, since a device "
+        "holds no session; 401 without them. See `routers/kosync.py`"
+    ),
+    reader_apps._signed_in: (
+        "a reader app's Basic header with the member's sync password on every call; 401 without "
+        "it, 404 in a household, and every Book is `Shelf.seen_by` the member"
+    ),
+    lcp._notifier: (
+        "`lcpencrypt -notify`'s basic auth with the LCP credential and no session; 401 without "
+        "it, and it reaches public Books alone"
+    ),
+}
+
+#: Every call this application answers with no member and no credential of
+#: `CREDENTIALS` resolved, and why.
 #:
 #: **Asserted by equality, never as a subset.** A subset check forgives a route
-#: that has just stopped requiring a session, which is the only change this
-#: table exists to catch.
+#: that has just stopped requiring a session or a credential, which is the only
+#: change this table exists to catch.
 UNAUTHENTICATED: dict[str, str] = {
     "GET /api/healthz": "liveness, and it reads no table",
     "GET /api/public/books": "the published catalogue, gated by the publish switch",
@@ -246,32 +298,10 @@ UNAUTHENTICATED: dict[str, str] = {
         "a public computer spending the one time code an admin showed it, its only credential; "
         "every refused code is one 403, and the token it answers names no account"
     ),
-    # The catalogue in the building. No member is resolved because a joined
-    # Lectern names none; with no token each answers 401, and with one in a
-    # household 404. The rows are `Shelf.seen_by_the_public`, so a private Book is absent
-    # whoever asks, which `tests/routers/test_visit.py` asserts with a token.
-    "GET /api/visit/books": "the catalogue in the building, for a Lectern, a station or a member",
-    "GET /api/visit/books/{book_id}": "one record of it, 404 for every reason the public record gives one",
-    "GET /api/visit/pass": "a Lectern's own name and the end of its pass, 401 to every other caller",
-    "POST /api/visit/requests": (
-        "a Lectern asking for a public title in the name of a typed card; 202 and no body whatever "
-        "follows, so it answers nothing about the card, and a station or a member is refused"
-    ),
     "POST /api/patron/join": (
         "a patron spending the invite the desk gave them, which is their only credential; every "
         "refused code is one 403, it issues no session and answers no Book data"
     ),
-    # A patron is not a member, so no member is resolved. Sign in is the one
-    # door without a token; the others resolve a live `patron_sessions` row
-    # through `signed_in_patron` and answer 401 without one. `PatronSession` is
-    # no `User`, so no `Shelf.seen_by` call can take one. The three card routes
-    # read Books only through `Loans.lent_to_patron`, rooted at
-    # `Shelf.lent_to_patron` and narrowed to the session's own patron, and
-    # answer a title, an author and loan dates: no shelf, no category, no
-    # other patron's loan. The Waiting list reads Books only through
-    # `lending.awaited_by`, rooted at `Shelf.held_for_patron` and narrowed the
-    # same way, and answers a title, an author, dates and the patron's own
-    # place as a number.
     "POST /api/patron/sign-in": (
         "a patron trading a username and password for a session token; every refusal is one "
         "401 body or a 429, and it answers no Book data"
@@ -284,84 +314,11 @@ UNAUTHENTICATED: dict[str, str] = {
         "spending a reset code on a new password, which issues no session; every refused code "
         "is one 403 and it answers no Book data"
     ),
-    "GET /api/patron/me": (
-        "the signed in patron's names, their card's last four, password date and, where cards "
-        "print it, their registration's end, 401 without a session"
-    ),
-    "POST /api/patron/sign-out": "ending the caller's own patron session, 401 without one",
-    "POST /api/patron/password": (
-        "changing the signed in patron's own password, given the old one, 401 without a session"
-    ),
-    "GET /api/patron/loans": (
-        "the signed in patron's own loans, out and kept history, by title and dates alone, "
-        "401 without a session"
-    ),
-    "POST /api/patron/loans/{loan_id}/renew": (
-        "renewing one of the signed in patron's own open loans, 404 for any other loan, 401 without a session"
-    ),
-    "POST /api/patron/requests": (
-        "the signed in patron asking for a copy the public catalogue shows, 404 for any other "
-        "copy, answering the time it was filed, whether it queued and their own place, and "
-        "nothing of the copy, 401 without a session"
-    ),
-    "POST /api/patron/reports": (
-        "the signed in patron telling the library what is wrong with a copy the public catalogue "
-        "shows, 404 for any other copy, answering nothing but an empty 204, 401 without a session"
-    ),
-    "POST /api/patron/requests/withdraw": (
-        "withdrawing the signed in patron's own live request, with no body, 401 without a session"
-    ),
-    "GET /api/patron/fees": (
-        "the signed in patron's own fees, late loan estimates, receipts and refunds, titled through "
-        "`Shelf.charged_to_patron` narrowed to the session's patron, with no category, rule key "
-        "or person who charged, took or waived, 401 without a session"
-    ),
-    "GET /api/patron/holds": (
-        "the signed in patron's own waiting holds, by title, dates and their own place as a "
-        "number, 401 without a session"
-    ),
-    "DELETE /api/patron/holds/{hold_id}": (
-        "leaving one of the signed in patron's own queues, with no body, 404 for any other "
-        "hold, 401 without a session"
-    ),
-    "PUT /api/patron/holds/{hold_id}": (
-        "the signed in patron setting the two dates on one of their own waiting holds, 404 for "
-        "any other hold, answering their own Waiting list, 401 without a session"
-    ),
-    "GET /api/patron/list": (
-        "the signed in patron's own private list, by title, author and the day kept, titled "
-        "through `shelf.titles_listed_by` for the session's patron alone, 401 without a session"
-    ),
-    "POST /api/patron/list": (
-        "the signed in patron keeping the title of a copy the public catalogue shows, 404 for "
-        "any other copy, answering that one entry, 401 without a session"
-    ),
-    "DELETE /api/patron/list/{entry_id}": (
-        "taking one title off the signed in patron's own list, with no body, 404 for any other "
-        "entry, 401 without a session"
-    ),
-    "PUT /api/patron/forgetting": (
-        "the signed in patron's own switch to forget their returned loans, 401 without a session"
-    ),
-    "GET /api/patron/contact": (
-        "the signed in patron's own contact details and the address waiting for its code, at "
-        "home only (403 to a Lectern's session), 401 without a session"
-    ),
-    "PATCH /api/patron/contact": (
-        "the signed in patron setting their own phone and postal address, never an email, at "
-        "home only, 401 without a session"
-    ),
-    "POST /api/patron/contact/email": (
-        "the signed in patron asking, with their current password, for a code mailed to a new "
-        "address; no body back, at home only, 401 without a session"
-    ),
-    "POST /api/patron/contact/email/confirm": (
-        "the signed in patron typing back that code to make the address their own, at home "
-        "only, 401 without a session"
-    ),
-    "POST /api/statistics/visits/import": (
-        "a door counter posting its file with its own token, which opens this route alone (Q289); "
-        "401 without it or an admin's session, and it answers counts of days, no Book data"
+    "GET /api/patron/due-dates/{secret}": (
+        "the first patron door whose credential is a path segment: a 256 bit secret kept as a "
+        "digest, one 404 for every secret that opens nothing, and for the patron it opens their "
+        "own open loans by title and due day through `Loans.lent_to_patron`, no name and no "
+        "card number"
     ),
     "POST /api/patron-validation/check": (
         "a proxy asking whether a patron's card and password are valid, by its own secret; it "
@@ -376,42 +333,14 @@ UNAUTHENTICATED: dict[str, str] = {
     "GET /sru": "the SRU base URL, gated by the same publish switch and its own",
     "GET /oai": "the OAI-PMH base URL, gated by the same publish switch and its own",
     "GET /openurl": "an OpenURL link in, gated by the same publish switch; a redirect, no Book data",
-    # KOReader's progress sync. A device cannot hold a session, so it signs in
-    # on every call with a sync password; every route but these two answers 401
-    # to a caller without one. See `routers/kosync.py`.
-    "GET /kosync/users/auth": "a device checking its sync password, 401 without one",
-    "PUT /kosync/syncs/progress": "a device pushing its position, 401 without a password",
-    "GET /kosync/syncs/progress/{document}": (
-        "a device pulling its member's own position, 401 without a password"
-    ),
     "POST /kosync/users/create": "registration, which answers 402 to everybody",
-    "POST /api/lcp/copies/{book_id}/notify": (
-        "`lcpencrypt -notify`, which sends the LCP credential as basic auth and no session; "
-        "401 without it, it reaches public Books alone and answers the content id it linked"
-    ),
     "GET /kosync/healthcheck": "the protocol's liveness answer, reading no table",
     "DELETE /kosync/{rest:path}": "the protocol's own 404, so an unknown path is not the SPA",
     "GET /kosync/{rest:path}": "the same",
     "PATCH /kosync/{rest:path}": "the same",
     "POST /kosync/{rest:path}": "the same",
     "PUT /kosync/{rest:path}": "the same",
-    # The reader apps' OPDS feed. An app cannot hold a session, so it signs in with
-    # Basic and the member's sync password on every call; every route but the
-    # authentication document answers 401 without one, and 404 in a household.
-    # Every Book is `Shelf.seen_by` the member. See `routers/reader_apps.py`.
     "GET /opds/auth": "the Authentication for OPDS document, naming the library and the scheme",
-    "GET /opds": "the feed's start, 401 without a sync password",
-    "GET /opds/": "the same, with the slash a member may type",
-    "GET /opds/loans": "the member's own loans, 401 without a sync password",
-    "GET /opds/lendable": "the files the member may borrow, 401 without a sync password",
-    "GET /opds/books/{book_id}/borrow": (
-        "a borrow by the member, as a reader app follows the link, 401 without a sync password"
-    ),
-    "POST /opds/books/{book_id}/borrow": "a borrow by the member, 401 without a sync password",
-    "GET /opds/download/{token}": "the member's own loan's file, 401 without a sync password",
-    "GET /opds/loans/{loan_id}/licence": (
-        "the member's own loan's LCP licence, 401 without a sync password, 404 for another's loan"
-    ),
     "GET /opds/{rest:path}": "the feed's own 404, so an unknown path is not the SPA",
     "POST /opds/{rest:path}": "the same",
     "DELETE /api/{rest:path}": "the API's own 404, so an unknown path is not the SPA",
@@ -602,11 +531,37 @@ def _calls() -> list[str]:
     `HEAD` and `OPTIONS` are folded away: FastAPI answers both from the `GET`
     that is already swept, and neither carries a body of its own.
     """
+    return _method_paths(lambda route: not _resolves_a_member(route.dependant))
+
+
+def _credentials(dependant) -> set[Callable[..., object]]:
+    """Every dependency of `CREDENTIALS` in this route's resolved dependency tree."""
+    found = {dependant.call} & CREDENTIALS.keys()
+    for sub in dependant.dependencies:
+        found |= _credentials(sub)
+    return found
+
+
+def _credential_free_calls() -> list[str]:
+    """The calls of `_calls()` whose routes resolve no dependency of `CREDENTIALS` either.
+
+    Filtered route by route, never by subtracting the credentialed routes'
+    `METHOD path` strings: a free route sharing its method and path with a
+    credentialed one registered after it would drop out of the pinned set,
+    though Starlette answers the first.
+    """
+    return _method_paths(
+        lambda route: not _resolves_a_member(route.dependant) and not _credentials(route.dependant)
+    )
+
+
+def _method_paths(keep: Callable[[APIRoute], bool]) -> list[str]:
+    """`METHOD path` of every route `keep` accepts, `HEAD` and `OPTIONS` folded away."""
     return sorted(
         {
             f"{method} {route.path}"
             for route in iter_api_routes(app.routes)
-            if not _resolves_a_member(route.dependant)
+            if keep(route)
             for method in route.methods or ()
             if method not in {"HEAD", "OPTIONS"}
         }
@@ -683,17 +638,38 @@ class TestNothingPrivateLeavesByARoute:
         """The value the sweep reads, pinned where the sweep cannot see it move.
 
         The sweep covers whatever this set contains, so it cannot notice the set
-        itself changing: a route that stops requiring a session is swept and
-        passes, and nothing says a stranger can now reach it. This is what says
-        so.
+        itself changing: a route that stops requiring a session or a credential
+        is swept and passes, and nothing says a stranger can now reach it. This
+        is what says so.
         """
-        assert set(_calls()) == set(UNAUTHENTICATED), (
-            "The set of calls answered with no member has changed. Added: "
-            f"{sorted(set(_calls()) - set(UNAUTHENTICATED))}. Gone: "
-            f"{sorted(set(UNAUTHENTICATED) - set(_calls()))}. Each one is a "
-            "surface a stranger reaches, so each needs a line here saying why "
-            "it needs no session."
+        free = set(_credential_free_calls())
+        assert free == set(UNAUTHENTICATED), (
+            "The set of calls answered with no member and no credential has "
+            f"changed. Added: {sorted(free - set(UNAUTHENTICATED))}. Gone: "
+            f"{sorted(set(UNAUTHENTICATED) - free)}. Each one is a surface a "
+            "stranger reaches, so each needs a line in `UNAUTHENTICATED` saying "
+            "why it needs no session, or a dependency of `CREDENTIALS` that "
+            "checks one."
         )
+
+    def test_no_route_answers_to_two_credentials(self):
+        """A member's session counts as one. FastAPI resolves every dependency
+        and each credential refuses with 401, so two on one route would demand
+        both, which is not unsafe. It is refused because `CREDENTIALS` gives a
+        credentialed route exactly one reason, and with two it is unsaid which
+        reason applies."""
+        doubled = {
+            route.path: sorted(map(repr, _credentials(route.dependant)))
+            for route in iter_api_routes(app.routes)
+            if len(_credentials(route.dependant)) + _resolves_a_member(route.dependant) > 1
+        }
+        assert not doubled, f"These routes answer to more than one credential: {doubled}"
+
+    def test_every_credential_guards_a_route(self):
+        """An entry no route resolves is a reason about nothing, and the table
+        reads as wider than it is."""
+        resolved = set().union(*(_credentials(route.dependant) for route in iter_api_routes(app.routes)))
+        assert sorted(map(repr, CREDENTIALS.keys() - resolved)) == []
 
 
 #: OAI-PMH stamps every response with the second it was written, so two

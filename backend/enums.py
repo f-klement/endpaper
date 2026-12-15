@@ -1769,6 +1769,14 @@ class BulkAction(StrEnum):
     # Give each owned copy in the selection an accession number, minted from
     # its row. Idempotent: a copy that has one keeps it.
     ASSIGN_ACCESSION = "assign_accession"
+    # The copy details a batch edit sets (ticket 864). Each clears on an empty
+    # value, as SET_LOCATION does, since a blank is a real answer for every one.
+    SET_CONDITION = "set_condition"
+    SET_LENDING = "set_lending"
+    SET_FORMAT = "set_format"
+    SET_PURCHASE_SOURCE = "set_purchase_source"
+    # An ISO date, `2024-05-01`.
+    SET_PURCHASED_AT = "set_purchased_at"
 
 
 class CustomFieldKind(StrEnum):

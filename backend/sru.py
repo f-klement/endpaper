@@ -237,8 +237,8 @@ def _safe(value: str) -> str:
 #
 # **The product is what matters rather than any one of them, and the obvious
 # product is wrong.** `MAX_CLAUSES * MAX_WORDS_IN_A_TERM` is the ceiling for an
-# index over one column, and `cql.serverChoice` covers three, so the real figure
-# is three times it. `tests/test_sru.py::TestTheCostOfTheWorstLegalQueryIsBounded`
+# index over one column, and `cql.serverChoice` covers four, so the real figure
+# is four times it. `tests/test_sru.py::TestTheCostOfTheWorstLegalQueryIsBounded`
 # measures the compiled SQL for both shapes rather than trusting either
 # multiplication, which is how that factor of three was found.
 
@@ -1062,10 +1062,11 @@ class _Budget:
 
         **The charge is `comparisons * weight` and the first version of this
         message rendered the weight alone.** They differ exactly where it
-        matters: `cql.serverChoice` compares three columns at weight one, so it
-        was told it cost 1 when it costs 3, and a client believing that sends 64
-        terms and is refused at 22. That is the outcome this message exists to
-        prevent, so the wrong half was the half a client reads.
+        matters: an index comparing several columns, as `cql.serverChoice` does,
+        is told its weight per column when a term costs the sum, and a client
+        believing the smaller figure sends terms it will be refused. That is the
+        outcome this message exists to prevent, so the wrong half was the half a
+        client reads.
 
         **The unit is a comparison, and `docs/api.md` says the same word.** The
         two disagreed, and two units in two places is what produced the defect:
@@ -1165,6 +1166,8 @@ CONTEXT_SETS: Final = {
 #: for a work and is what `PublicBookOut` publishes. Classification headings are
 #: not indexed: see the module docstring.
 INDEXES: Final = (
+    # Neither is charged its class: a bare term costs `_ANYWHERE_WEIGHT`, the sum
+    # over the columns of `_ANYWHERE`, which is the one place that figure lives.
     Index("cql", "serverChoice", Field.ANYWHERE, "Anywhere", ("=", "any", "all"), Cost.CHEAP),
     Index("bib", "anywhere", Field.ANYWHERE, "Anywhere", ("=", "any", "all"), Cost.CHEAP),
     Index("dc", "title", Field.TITLE, "Title", TEXT_RELATIONS, Cost.CHEAP),
@@ -1272,12 +1275,37 @@ _COLUMNS: Final = {
     Field.DESCRIPTION: Book.description,
 }
 
-#: The columns a bare term searches.
+#: The columns a bare term searches, each with what one comparison against it
+#: costs.
 #:
-#: The same three `BookFilters.q` searches, so a bare CQL term and the JSON
-#: catalogue's `q=` find the same books. Two answers to "search everything"
-#: would be two things to keep in step.
-_ANYWHERE_COLUMNS: Final = (Book.title, Book.author, Book.isbn)
+#: The same four `BookFilters.q` searches on the public shelf, so a bare CQL
+#: term and the JSON catalogue's `q=` find the same books. Two answers to
+#: "search everything" would be two things to keep in step. The contents note
+#: joined them (owner, Q365); it is `Text` with no length limit, as
+#: `description` is, and is charged as `dc.description`.
+#:
+#: **One table, so the columns a term reads and what it is charged for them
+#: cannot disagree**: a column added here is charged by the same edit.
+_ANYWHERE: Final = (
+    (Book.title, Cost.CHEAP),
+    (Book.author, Cost.CHEAP),
+    (Book.isbn, Cost.CHEAP),
+    (Book.contents_note, Cost.EXPENSIVE),
+)
+
+#: What one bare term costs, charged as one figure so a refusal names it whole.
+#:
+#: **Eleven: the sum of the classes above, which a measurement corroborates.** On
+#: `Cost`'s reference corpus with a 2,000 character description and contents
+#: note on every book, every word missing, a bare word costs 1.04 to 1.18
+#: `dc.description` comparisons in the same run, so 8.3 to 9.4 units at that
+#: index's 8, and the same at the 10,000 character bound. Eleven sits above
+#: the spread, and twelve admits the same five terms a query. The table is in
+#: `docs/security.md`; a change here moves the count `explain` publishes.
+_ANYWHERE_WEIGHT: Final = sum(cost.value for _, cost in _ANYWHERE)
+
+#: How many bare terms one query holds, which `explain` publishes.
+_ANYWHERE_TERMS: Final = MAX_COMPARISON_BUDGET // _ANYWHERE_WEIGHT
 
 
 def _pattern(term: Term, *, contains: bool) -> str:
@@ -1393,12 +1421,13 @@ def _field_criteria(index: Index, term: Term, budget: _Budget, *, exact: bool) -
 
     **The charge is here rather than at the clause**, because this is the only
     place that knows how many columns a term is actually compared against:
-    `cql.serverChoice` is three, everything else is one, and a term split by
+    `cql.serverChoice` is the four of `_ANYWHERE`, charged together as
+    `_ANYWHERE_WEIGHT`, everything else is one, and a term split by
     `any` or `all` arrives here once per word.
     """
     if index.field is Field.ANYWHERE:
-        budget.spend(len(_ANYWHERE_COLUMNS), index.cost.value, index)
-        return or_(*(_matches(column, term, contains=not exact) for column in _ANYWHERE_COLUMNS))
+        budget.spend(1, _ANYWHERE_WEIGHT, index)
+        return or_(*(_matches(column, term, contains=not exact) for column, _ in _ANYWHERE))
     if index.field is Field.SUBJECT:
         budget.spend(1, budget.subject_weight(), index)
         # A correlated exists over the tag join, which is the shape
@@ -1769,10 +1798,14 @@ def _explain_response(version: str, server: Server) -> str:
 
     database = _element(explain, "databaseInfo")
     _element(database, "title", DATABASE_TITLE)
+    # The bare term count is the one budget figure a client cannot work out
+    # from the index list, so it is said here, from the constant that charges it.
     _element(
         database,
         "description",
-        "The published catalogue. Private and deleted records are not served.",
+        "The published catalogue. Private and deleted records are not served. "
+        f"A query holds at most {_ANYWHERE_TERMS} terms searched anywhere; "
+        "any and all count each word as a term.",
     )
 
     indexes = _element(explain, "indexInfo")

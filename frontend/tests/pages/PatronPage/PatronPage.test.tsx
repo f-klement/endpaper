@@ -1,4 +1,4 @@
-/** Tests for src/pages/PatronPage: a patron signs in at home, sees their first name, their own loans, the titles they wait for, their private list and their contact details, changes those, and signs out. */
+/** Tests for src/pages/PatronPage: a patron signs in at home, sees their first name, their own loans, the titles they wait for, their private list, their whole card, their due dates feed and their contact details, changes those, and signs out. */
 
 import { QueryClient } from "@tanstack/react-query";
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
@@ -27,11 +27,14 @@ const ME = "/api/patron/me";
 const TOKEN_KEY = "endpaper.patron-token";
 const LOANS = "/api/patron/loans";
 const FORGETTING = "/api/patron/forgetting";
+const NOTICES = "/api/patron/notices";
 const FEES = "/api/patron/fees";
 const CONTACT = "/api/patron/contact";
 const EMAIL = "/api/patron/contact/email";
 const CONFIRM = "/api/patron/contact/email/confirm";
 const LIST = "/api/patron/list";
+const LIBRARY_CARD = "/api/patron/library-card";
+const DUE_FEED = "/api/patron/due-dates-feed";
 
 /** Anna's contact as the server answers it, a mail server configured. */
 const ANNAS_CONTACT = {
@@ -57,12 +60,19 @@ const NO_FEES = {
   refunds: [],
 };
 
+const ALL_MAILS = {
+  wants_pickup_mail: true,
+  wants_due_soon_mail: true,
+  wants_expiry_mail: true,
+};
+
 const NOTHING_OUT = {
   open: [],
   history: [],
   history_total: 0,
   history_days: 90,
   forgets_returned_loans: false,
+  notices: ALL_MAILS,
   loan_limit: null,
   request_limit: null,
   refused_requests: [],
@@ -90,6 +100,8 @@ beforeEach(() => {
     .on(LIST, { body: { titles: [] } }, "GET")
     .on(FEES, { body: NO_FEES }, "GET")
     .on(CONTACT, { body: ANNAS_CONTACT }, "GET")
+    .on(LIBRARY_CARD, { body: { card_number: "LIB04711", bars: [2, 1, 1, 3] } })
+    .on(DUE_FEED, { body: { on: false, path: null } }, "GET")
     .on(SIGN_OUT, { status: 204 }, "POST");
 });
 
@@ -416,6 +428,7 @@ const ANNAS_CARD = {
   history_total: 1,
   history_days: 90,
   forgets_returned_loans: false,
+  notices: ALL_MAILS,
   loan_limit: null,
   request_limit: null,
   refused_requests: [],
@@ -847,6 +860,24 @@ describe("PatronPage, the patron's own loans", () => {
     expect(api.lastCall(FORGETTING, "PUT")?.body).toEqual({
       forgets_returned_loans: true,
     });
+  });
+
+  it("turns off one mail, sends all three, and draws the card the server answers", async () => {
+    const answered = { ...ALL_MAILS, wants_due_soon_mail: false };
+    api.on(NOTICES, { body: { ...ANNAS_CARD, notices: answered } }, "PUT");
+    const user = userEvent.setup();
+    await openCard();
+    const box = screen.getByRole("checkbox", {
+      name: "A few days before a loan is due",
+    });
+
+    await user.click(box);
+
+    await waitFor(() => expect(box).not.toBeChecked());
+    expect(api.lastCall(NOTICES, "PUT")?.body).toEqual(answered);
+    expect(
+      screen.getByRole("checkbox", { name: "Before my registration ends" }),
+    ).toBeChecked();
   });
 
   it("says how many returned loans it shows when the library keeps more", async () => {
@@ -1908,6 +1939,172 @@ describe("PatronPage, the patron's own contact details", () => {
     expect(await screen.findByText("Kontaktdaten")).toBeInTheDocument();
     expect(
       await screen.findByText("Ausweis endet auf 4711"),
+    ).toBeInTheDocument();
+  });
+});
+
+describe("PatronPage, the card on the phone and the due dates feed", () => {
+  it("draws the whole card number as its bars, each run from the left of the quiet zone", async () => {
+    await signedIn();
+
+    const bars = await screen.findByRole("img", {
+      name: "Barcode of card number LIB04711",
+    });
+    const drawn = [...bars.querySelectorAll("rect")].map((rect) => [
+      rect.getAttribute("x"),
+      rect.getAttribute("width"),
+    ]);
+    expect(drawn).toEqual([
+      ["10", "2"],
+      ["13", "1"],
+    ]);
+    expect(bars.getAttribute("viewBox")).toBe("0 0 27 40");
+    expect(screen.getByText("LIB04711")).toBeInTheDocument();
+  });
+
+  it("draws each module as the most whole pixels that fit, so every bar of one width matches", async () => {
+    await signedIn();
+
+    const bars = await screen.findByRole("img", {
+      name: "Barcode of card number LIB04711",
+    });
+    // 27 modules into 320 pixels: eleven each.
+    expect(bars.getAttribute("width")).toBe("297");
+  });
+
+  it("never draws a module narrower than two pixels, however long the card", async () => {
+    api.on(LIBRARY_CARD, {
+      body: { card_number: "LONG", bars: Array<number>(400).fill(1) },
+    });
+    await signedIn();
+
+    const bars = await screen.findByRole("img", {
+      name: "Barcode of card number LONG",
+    });
+    expect(bars.getAttribute("width")).toBe("840");
+  });
+
+  it("shows a new feed's address once, on this page's own origin and as webcal", async () => {
+    api.on(
+      DUE_FEED,
+      { body: { on: true, path: "/api/patron/due-dates/s3cret" } },
+      "POST",
+    );
+    const user = userEvent.setup();
+    await signedIn();
+
+    await user.click(
+      await screen.findByRole("button", { name: "Make an address" }),
+    );
+
+    expect(await screen.findByLabelText("Calendar address")).toHaveValue(
+      `${window.location.origin}/api/patron/due-dates/s3cret`,
+    );
+    expect(
+      screen.getByRole("link", { name: "Open in a calendar app" }),
+    ).toHaveAttribute(
+      "href",
+      `webcal://${window.location.host}/api/patron/due-dates/s3cret`,
+    );
+  });
+
+  it("copies the https address as its main action, the one to paste", async () => {
+    api.on(
+      DUE_FEED,
+      { body: { on: true, path: "/api/patron/due-dates/s3cret" } },
+      "POST",
+    );
+    const user = userEvent.setup();
+    await signedIn();
+    await user.click(
+      await screen.findByRole("button", { name: "Make an address" }),
+    );
+
+    await user.click(
+      await screen.findByRole("button", { name: "Copy the address" }),
+    );
+
+    expect(await screen.findByText("Copied.")).toBeInTheDocument();
+    expect(await navigator.clipboard.readText()).toBe(
+      `${window.location.origin}/api/patron/due-dates/s3cret`,
+    );
+  });
+
+  it("drops Copied. once a new address replaces the one copied", async () => {
+    let made = 0;
+    api.on(
+      DUE_FEED,
+      () => ({
+        body: { on: true, path: `/api/patron/due-dates/s3cret${++made}` },
+      }),
+      "POST",
+    );
+    const user = userEvent.setup();
+    await signedIn();
+    await user.click(
+      await screen.findByRole("button", { name: "Make an address" }),
+    );
+    await user.click(
+      await screen.findByRole("button", { name: "Copy the address" }),
+    );
+    await screen.findByText("Copied.");
+
+    await user.click(
+      screen.getByRole("button", { name: "Make a new address" }),
+    );
+
+    await waitFor(() =>
+      expect(screen.getByLabelText("Calendar address")).toHaveValue(
+        `${window.location.origin}/api/patron/due-dates/s3cret2`,
+      ),
+    );
+    expect(screen.queryByText("Copied.")).toBeNull();
+  });
+
+  it("says a feed made earlier is in use without naming its address, and stops it", async () => {
+    api
+      .on(DUE_FEED, { body: { on: true, path: null } }, "GET")
+      .on(DUE_FEED, { status: 204 }, "DELETE");
+    const user = userEvent.setup();
+    await signedIn();
+
+    expect(
+      await screen.findByText("A calendar address is in use."),
+    ).toBeInTheDocument();
+    expect(screen.queryByLabelText("Calendar address")).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Stop" }));
+
+    expect(
+      await screen.findByRole("button", { name: "Make an address" }),
+    ).toBeInTheDocument();
+    expect(api.lastCall(DUE_FEED, "DELETE")).toBeDefined();
+  });
+
+  it("says so when the feed could not be changed", async () => {
+    api.on(DUE_FEED, { status: 500, body: { detail: "boom" } }, "POST");
+    const user = userEvent.setup();
+    await signedIn();
+
+    await user.click(
+      await screen.findByRole("button", { name: "Make an address" }),
+    );
+
+    expect(
+      await screen.findByText("Could not change it. Please try again."),
+    ).toBeInTheDocument();
+  });
+
+  it("words the card and the feed in German", async () => {
+    sessionStorage.setItem(TOKEN_KEY, "kept-jwt");
+    renderPage(Locale.de);
+
+    expect(
+      await screen.findByRole("img", {
+        name: "Strichcode der Ausweisnummer LIB04711",
+      }),
+    ).toBeInTheDocument();
+    expect(
+      await screen.findByRole("button", { name: "Adresse erstellen" }),
     ).toBeInTheDocument();
   });
 });

@@ -155,6 +155,9 @@ class TestADeepRunGivesEachPropertyALongerCeiling:
         class Config:
             @staticmethod
             def getoption(name: str):
+                # Asked first by the gate's deal; a run that is no gate shard keeps every item.
+                if name == "gate_shard":
+                    return None
                 assert name == "timeout", name
                 return 360
 

@@ -28,6 +28,15 @@
 - A signed in patron can report a problem with a catalogue record; staff see the reports under Maintenance, oldest first, and mark each done.
 - Overdue notices for patrons with no email address can go to the print queue as letters for a window envelope, printed by an admin from the queue and kept in the patron's message log; a switch under Settings, Devices turns it on.
 - The statistics Devices tab shows uptime, Lectern use, print volume, printer downtime in opening hours and visitor devices.
+- A copy can name which volume or part of its title it is, such as Vol. 3 or Disc 2. The copy panel edits it, the list of a title's copies shows it, and staff see it beside the title on the loans and overdue lists and in a patron's open loans at the desk; readers do not see it.
+- A scanned or pasted list of labels, existing numbers or ISBNs becomes a selection in the library: it adds every copy the member may see that it names, at most 500 for its ISBNs together, oldest first, and lists back the codes that named none. Bulk verbs set the condition, lending choice, format, purchase source and purchase date of a selection, each cleared by an empty value.
+- Registering a patron warns where one of the same name, or at the admin's form the same email address, is already registered; register again unchanged to register anyway. A patron record can carry a preferred name, shown to staff beside the registered name and never on cards, slips or notices, and the details an admin defines for every patron under the library settings, filled on the patron form.
+- A patron can turn off the pickup, due soon and expiry mails on their own card, though not at a Lectern, and staff can on the patron record.
+- An admin can undo a CSV or MARC import from Your library: every book the import added goes to the trash together, and each comes back from there. Books it only matched stay.
+- A book's copies panel adds several copies in one press, and a delivery preset gives each the same collection, supplier, price and date.
+- The public catalogue links a record's authors, series and tags to their lists. Its search narrows by language, each language offered once by name, and, where the library shows availability, to the titles on the shelf now.
+- A patron at home can show their library card as a barcode on their phone for the desk to scan, and subscribe a calendar app to the due dates of their loans.
+- A book can carry a contents note, read from a MARC record's 505 (or a UNIMARC 327) on import and lookup, shown on the book page and the public catalogue record, written back on MARC export, and filled by a metadata refresh, which never clears it. The search on the shelf, the public catalogue, the visit page, the stocktake and hold searches, and SRU's bare term also find a book by its contents note. A book's description on the member book page keeps its line breaks, as the public page's does. SRU: a bare term now costs 11 of a query's 64 units, so a query holds at most five bare terms where it held twenty one; a phrase under `=` is one term, `any` or `all` make each word one, and `explain` states the count.
 
 ## v0.23.0
 

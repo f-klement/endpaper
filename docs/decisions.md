@@ -2052,6 +2052,16 @@ pressing something that says "add another copy". Nothing infers it. In particula
 importer never mints one: an export listing a book twice is an artefact of the export, and a
 copy is a thing a person says they own, one press at a time.
 
+One press may now say several (ticket 865): `count` on `POST /api/books/{id}/copies` is a
+person stating how many they hold, still never inferred. It is a query parameter rather than a
+`CopyCreate` field because that body is what each copy is (`book_columns.COPY_DETAIL`), and the
+answer stays the first copy so existing clients are unchanged. The delivery preset is per
+account on the device, like the scan carry, and shown with a clear on the panel, the condition
+carried values were granted on. The preset's collection is sent only once the collections list
+has arrived and names it, the scan form's `keptCollectionId` rule, so a press never files a copy
+where the panel shows none. Only a preset naming a collection waits for the list, so a failed
+collections request does not stop the add.
+
 The token retired at revision e5d608a3183d: a copy is an item of its book's instance, so the
 instance tells copies from duplicates, written only by `POST /api/books/{id}/copies`.
 `/duplicates` answers one row per instance, and a merge folds instances by the collapse rule
@@ -22787,15 +22797,15 @@ Settled by the owner. `_checked_collection` already answered 400 for a collectio
 
 **Empty is None or a blank string for every policy.** Before, the merge held that and the three importers held only None, so a stored `""` was filled by enrichment and never by an import, and an incoming `""` was written by an import. Now a stored blank is a gap to every importer, and an incoming blank is skipped by every policy except where a refresh clears. Both halves are pinned per importer. Whether a blank should be storable at all is answered by [A blank text column is null](#a-blank-text-column-is-null).
 
-**Refresh keeps exactly its nine columns:** `title`, `subtitle`, `author`, `publisher`, `year`, `description`, `language`, `page_count`, `cover_url`. Why those nine is [Refresh rewrites nine columns and leaves four](#refresh-rewrites-nine-columns-and-leaves-four). Its per column rules are unchanged: five cleared when the source is silent, `title`, `language` and `page_count` kept, the cover replaced or cleared unless the Member uploaded one. The cover writes through the same rule as the scalars, as a column a refresh clears, below its upload guard.
+**Refresh keeps exactly its ten columns:** `title`, `subtitle`, `author`, `publisher`, `year`, `description`, `language`, `page_count`, `contents_note`, `cover_url`. Why those ten is [Refresh rewrites ten columns and leaves four](#refresh-rewrites-ten-columns-and-leaves-four). Its per column rules: five cleared when the source is silent, `title`, `language`, `page_count` and `contents_note` kept, the cover replaced or cleared unless the Member uploaded one. The cover writes through the same rule as the scalars, as a column a refresh clears, below its upload guard.
 
 **`fill_gaps` refuses a name outside `WORK_DETAIL` and `format`.** That is what the three importers name: CSV publisher, year, page_count and format, MARC a subset of `WORK_DETAIL`, OPDS `author`. The CSV importer fills `format`, a copy detail, because a Member's own shelf export describes their copy, so `WORK_DETAIL` alone would refuse a write the tree makes today. The copy's other details are refused: no importer names one, and a file naming `collection_id` or a location on a matched Book would be filing it, possibly another Member's public one. The first version admitted every column another row may fill less the cover, so an importer naming `collection_id` passed with every arm green. `format` is spelled as a literal rather than read through `COPY_DETAIL`, because the book columns test holds the documented inert moves on no module reading another cell. Which columns each importer names stays at the importer.
 
 **What stays with the caller, and why.** Fetching the cover and the commit: the create and copy paths share the cover store, and two callers run it on a thread from a coroutine while one runs it inline. The refresh handler still asks `covers.is_local` before the write, to decide whether to fetch, which is what it did before. OPDS ownership stays in the OPDS filler: its gap is `UNKNOWN`, not an empty value.
 
-## Refresh rewrites nine columns and leaves four
+## Refresh rewrites ten columns and leaves four
 
-`PUT /{id}/refresh` rewrites the nine columns listed in [One module applies outside evidence to an existing Book](#one-module-applies-outside-evidence-to-an-existing-book), from the record the Book's own ISBN finds, and leaves `categories`, `series_name`, `series_index` and `google_books_id` as they are. A test holds the nine against a literal and gives the record a value for each of the four, so a column joining or leaving a refresh is a diff to it.
+`PUT /{id}/refresh` rewrites the ten columns listed in [One module applies outside evidence to an existing Book](#one-module-applies-outside-evidence-to-an-existing-book), from the record the Book's own ISBN finds, and leaves `categories`, `series_name`, `series_index` and `google_books_id` as they are. A test holds the ten against a literal and gives the record a value for each of the four, so a column joining or leaving a refresh is a diff to it.
 
 * **`categories`**: a refresh selects no Catalogue record, so what that record says about the subject stays evidence until a Member confirms one in the picker. One click enrichment follows the same rule (owner's ruling, 2026-10-15): `POST /{id}/enrich` takes a record no Member selected, so it writes what a refresh writes, less `title`, and leaves `categories`, the series fields and `google_books_id` to `POST /{id}/enrich/apply`. One rule for both unselected paths: `evidence.SELECTED_ONLY` is derived from `REFRESHED`, so they cannot drift apart. The same rule holds the record's Classifications out of a refresh: see [The Library of Congress is fetched over plaintext HTTP, knowingly](#the-library-of-congress-is-fetched-over-plaintext-http-knowingly) and [The Catalogue record is a type, and the two dialects are gone](#the-catalogue-record-is-a-type-and-the-two-dialects-are-gone).
 * **`series_name` and `series_index`**: often curated by hand, and a source's grouping is not better than the Member's. A refresh is a rewrite rather than a gap fill, so writing them would undo that curation on every press.
@@ -32035,3 +32045,227 @@ Ticket 915.
   and `tallies.count_printed` takes no book. **`shelf.private_among` gains its second caller
   here** (lead's ruling), beside the circulation prune: the count has no viewer, as the prune
   has none.
+
+### A copy names its volume, for staff only (2026-12-13)
+
+Ticket 867.
+
+- **A copy's volume is free text on the copy row**, not a structured part record as Evergreen
+  keeps: one line, with no ordering, filing or finding by it.
+- **Withheld from every public surface for now, as a copy's condition is** (lead's ruling):
+  publishing it in library mode beside the location and call number is a later owner call. Staff
+  see it beside the title on the loans and overdue lists and in the desk's patron row; the patron
+  record and printed notices name the title only.
+- **A new copy starts with no volume**: a copy added from Bd. 3's page does not inherit Bd. 3,
+  since another object may be another volume.
+
+### A scanned list becomes a selection (2026-12-13)
+
+Ticket 864.
+
+- **A scanned list resolves through `circulation.copies_each_names`**, the desk's reading of a
+  code batched, on the member's Shelf: every ownership the member sees answers, as maintenance's
+  scan does, and a code naming nothing visible or unreadable by its shape is listed back as
+  unknown rather than refusing the list. A code longer than any scan is dropped before the reader.
+- **An ISBN selects every visible copy of it, and the ISBNs of one list at most `SELECTION_MAX`
+  (500) copies together, the oldest first** (lead's ruling), since a title's copies are unbounded
+  and a selection holds 500. An ISBN whose visible copies all fall past the cap is in neither the
+  selection nor the unknown list, rather than reported as naming nothing.
+
+### Patron registration: the duplicate warning, patron fields and a preferred name (2026-12-13)
+
+Ticket 880. Lead's rulings.
+
+- **The duplicate warning is opt in per request and sent by the form** (`warn_of_duplicates`), so
+  bulk registration, and any client that does not know the flag, is never refused two namesakes.
+  The warning is about the body it was shown for: the form registers anyway only when the surname,
+  given names and email are unchanged since the warning, and asks again otherwise.
+- **The member's door matches the name alone, never an email address**: a match there would tell a
+  member that somebody uses that address. The refusal says only that the patron may already be
+  registered, at both doors, with a code and a count of at most five, never a name, an id or an
+  address.
+- **Patron fields are text only, one line, admin defined, at most 30**; deleting one deletes its
+  values, and member registration takes none.
+- **The preferred name is shown to staff only** (the register, the desk search, the staff record,
+  the loan form's picker), never on cards, slips or notices, which keep the registered name.
+
+### A patron chooses their courtesy mails (2026-12-13)
+
+Ticket 878.
+
+- **Three switches, on by default: pickups (ready and lapsing as one, as the library's own switch,
+  Q250), due soon, expiry.** The account mails have none: an account mail is the patron's
+  security. No "how": email is the only channel for these notices.
+- **The overdue notice has no switch, and a patron with email cannot choose the paper letter**
+  (owner, Q364 and Q363): the library chases a late loan, Koha leaves overdue notices out of its
+  messaging preferences too, and the letter of 876 exists for a patron without email.
+- **Read in each notice's selection, never at the send**, so a declined row is not counted as
+  unaddressed on the health row and is not stamped: turned back on, a pickup still ready or a loan
+  still due soon is told on the next run.
+- **The patron sets them on My card and an admin on the record**, as "forget my returned loans",
+  **but not at a Lectern** (lead's ruling). A Lectern is a shared terminal, so a passer by at a card
+  left signed in could switch a patron's mails off and nobody would learn of it until a notice
+  failed to come; the route answers a Lectern's session 403 and its card draws no boxes.
+  Forgetting stays settable there: it removes the patron's own history, which a passer by gains
+  nothing by and the patron sees on the card at once, while a mail switched off is silent by its
+  nature.
+- **An admin's change on the record is not told to the patron**, unlike a contact change (Q134):
+  no mail and no message log line. The patron reads the choice on My card, and a mail about turning
+  mails off would be the mail they declined.
+
+### An admin undoes an import batch (2026-12-14)
+
+Ticket 868. Lead's rulings where marked.
+
+- **Admin only** (lead's ruling), as the ticket says: a member cannot undo their own CSV import.
+  The list shows the newest 50 batches (lead's ruling, `routers.imports.BATCHES_LISTED`).
+- **Only a created Book is stamped with its batch**: a matched one was here before, and trashing
+  it would throw away an older record. The CSV and MARC imports stamp; a harvest is not a batch,
+  its run is, and the OPDS import is not stamped (lead's ruling: not in the ticket). The batch row
+  is written with the first created Book, so an import that only matched leaves none, and an import
+  before revision f868b1d3e5a7 stays unstamped, since nothing recorded which Books it added.
+- **`import_batches.origin` is bounded by a CHECK to its two origins** rather than degraded at the
+  read, because the column is not nullable and a degrade would have nowhere to land.
+- **The undo is the bulk verb's reversible delete, through the admin's own Shelf**, so another
+  member's private Book of the batch stays. It trashes every Book of the batch as it stands now:
+  one since confirmed owned, accessioned, labelled, edited, filed on a shelf, or carrying other
+  members' reading state from a later import that matched it goes with the rest, and a hold queue
+  on its instance is left as the bulk delete leaves one. Defensible because the trash is
+  reversible: each Book comes back on restore with all of it, and a withdrawal counted at the trash
+  is uncounted at the restore. The confirm says so in one clause. A copy that is out stays, and the
+  toast names it.
+- **A merge keeps the survivor's batch stamp only when every loser shares it** (lead's ruling);
+  otherwise it clears it (`folding._clear_a_mixed_batch`), so the undo never trashes a record that
+  was here before the import by way of a merge.
+- **The trash is set based** (lead's ruling): it counts its withdrawals once per set of copies
+  counted alike and ends file loans in one statement, for the bulk delete and the undo alike. One
+  count and one UPDATE a Book measured 35.7 s for 2,000 Books on Postgres in the builder's run,
+  about six minutes scaled to the 20,000 a file import allows; set based it measured 2.2 to 2.4 s.
+
+### The public catalogue's filters: available now and a language by name (2026-12-14)
+
+Ticket 874.
+
+- **The public available now filter is the availability switch's.** `copy_in` on
+  `/api/public/books` answers only while `availability_is_shown`, otherwise the gate's own 404,
+  because a filter keeping the titles with a copy in reads exactly what the switch withholds. The
+  feature flags publish the same conjunction so the catalogue offers the checkbox only where it is
+  answered; it tells a stranger nothing one availability ask would not.
+- **A language is offered by its name and narrows to every code stored under it.** Records carry
+  `en` beside a MARC import's `eng`, and a choice per code offered "English" twice, each narrowing
+  to half. The listings take `language` repeated, at most eight codes, each no wider than the
+  column, in one `IN` clause through `Shelf`. **The codes come only from the pages loaded**: with
+  only `en` loaded, "English" sends `en` alone, the narrowed listing never returns an `eng` title,
+  and so the choice never learns the second code. Normalising codes on the server would close
+  this; it is not done.
+
+### A patron's due dates feed is a secret address (2026-12-14)
+
+Ticket 881.
+
+Calendar apps subscribe without signing in, so the feed's address carries a 256 bit secret, kept
+as an unkeyed SHA-256 on `patron_accounts`. Opened, replaced and stopped by the patron at home
+only; a password change or reset ends it. Each event is all day on the due date in the library's
+zone, worded as the due soon notice, so a library's own text for that line applies. Every fetch
+of a live feed counts against that feed (`ratelimit.DUE_FEED_LIMIT`, the lead's ruling); a secret
+that opens nothing counts nowhere, as at the validation door, since an address key would let a
+stranger behind the shared proxy address hold every feed shut. The page offers the https address
+to paste first and the webcal link second, because some calendar apps fetch webcal over plain
+http and the secret would cross in clear. A restore of a backup taken while a feed was on revives
+that address, though the patron may have stopped or replaced it since; accepted, since only
+someone who already held the address gains, and the patron can make a new one.
+
+### Every table about a patron is declared once (2026-12-14)
+
+Ticket 929.
+
+- **A table about a patron is declared once in `patron_data.PATRON_TABLES`, and the import
+  refuses one it misses or declares twice** (owner, Q371). Erasure was a hand list that nothing
+  tied to the patron tables, and three cascaded silently; the router test's hand dict of export
+  fields is gone with it. Each declaration's class decides erasure and export together.
+- **Tables only, no column partition** (owner, Q372): erasure, export and backup work on whole
+  rows, and nothing failed for want of one.
+- **A transient table's `LEFT_OUT` line is owned by its declaration** (owner, Q373), rendered
+  into `LEFT_OUT` unchanged, so the export file reads the same.
+
+### The credentialed routes are derived, and the archive is keyed on its book owned tables (2026-12-14)
+
+Ticket 928.
+
+- **A route behind a credential dependency is derived, not listed** (owner, Q367).
+  `tests/test_nothing_private_leaves.py` walks each route's resolved dependency tree; a route
+  answers to at most one credential of `CREDENTIALS`, whose reason is written once on the
+  dependency. `UNAUTHENTICATED` keeps the credential free routes only: a secret checked in the
+  handler rather than by a dependency (the patron validation secret, the one time codes, the due
+  dates feed's path secret) stays there.
+- **The archive's table list is keyed on the book owned tables it names** (owner, Q368): those of
+  `BOOK_OWNED_TABLES | DESCRIBING_TABLES` among its string literals, so a patron or vocabulary
+  table joining the archive, or a comment inside it, re-keys no register, and a book owned table
+  still does. The key no longer sees the rest of the statement, so a list that began reading rows
+  at import would keep its key; that takes a deliberate edit and is left to review.
+- **`STATION_ROUTES` stays a hand list** (owner, Q369), the only witness against a wrong
+  `@station_route` mark, and **the Shelf registers keep their whole statement key** (owner,
+  Q370): the key forcing a re-read is deliberate.
+
+### A book's contents note: one line, searched by the one box, refreshed and never cleared (2026-12-14)
+
+Ticket 871.
+
+- **The search box and SRU's bare term search the contents note** (owner, Q365). `q` on the
+  member shelf, the public catalogue, the visit page, the stocktake and the hold search, and
+  `cql.serverChoice` and `bib.anywhere`, match title, author, ISBN and the contents note, so a
+  reader finds one story in an anthology from the one box, as Koha and Evergreen keyword search
+  cover 505.
+- **A bare SRU term is charged 11, the sum of its columns' classes, and a measurement
+  corroborates it** (owner, Q375 and Q377): on the reference corpus with a 2,000 character
+  description and contents note on every book, every word missing, a bare term costs 1.04 to
+  1.18 description comparisons, 8.3 to 9.4 units, and the same at the 10,000 character bound;
+  11 and 12 both admit five terms. **A query holds at most five bare terms, where it held twenty
+  one** (64 // 3): a phrase under `=` is one term however many words it holds, and `any` or
+  `all` make each word one. `explain` states the count, generated from the constant that charges
+  it. The rerun Q377 asked for was made on a builder with no CI job beside it; the worst legal
+  bare query stayed inside the description query's ceiling, so the note stays in the bare term.
+- **A refresh and one click enrichment write the contents note and never clear it** (lead's
+  ruling, 2026-12-14). It joins `evidence.REFRESHED` beside `language` and `page_count`, which
+  are kept when a source is silent: only MARC sources carry a note, so Google's silence is not a
+  statement. Refresh rewrites ten columns with the cover; an unselected record writes nine.
+- **The widest SRU page grew 39% for the 505, and that is accepted.** `WIDEST_RESPONSE_BYTES`
+  moved from 6,381,085 to 8,885,135 bytes for a page of 50, since a contents note may be 10,000
+  characters as a description may and the `520` already carries one. Capping the exported
+  `505 $a` below `DESCRIPTION_MAX` was the alternative; nothing a stranger gains from a full note
+  justifies a second bound.
+- **A contents note is one line of text on the instance**, with two known losses: the first
+  indicator (complete, partial, incomplete) is dropped on read and the export writes `0#`,
+  complete; and a UNIMARC 327 is read from `$a` only, so a structured 327's titles in `$b` to
+  `$i` are dropped.
+
+### The merged gate runs in shards and stops at the first red (2026-12-14)
+
+Ticket 927.
+
+- **The backend suite runs as two shards on the build node's two slots, the frontend as one
+  leg on its own node, and nothing on the one worker node** (owner, Q376). The standing
+  placement rulings hold: a full suite waits for the build node and never takes the one worker
+  node, and only the gate's frontend takes the node narrower runs are kept off. A first free
+  node placement was measured against them: a backend share on the one worker node (2Gi) would
+  likely run far past 25 minutes, and on the frontend's node (2.5Gi) likely run out of memory.
+  The frontend stays one leg because two frontend shards in turn were not measured faster than
+  the one.
+- **pytest deals the shards from its own collection, not from a host file listing.** Every
+  collected file goes to exactly one shard, and each shard counts what it dealt away as
+  collected, so the coverage register's whole run assertion and the name anchor guard judge a
+  file the other shard runs by its collection, not by the lenient parse.
+- **The shards' coverage is merged before the CRAP scorer reads it**, and the scorer reads
+  every shard's report. Whole against sharded on one sha: the same verdict (0 failing, backend
+  5490 and frontend 2779 functions); rows differ by under 0.35, in both directions, consistent
+  with run to run noise from generated input, unproven.
+- **One red leg stops the legs still going**, and a leg whose runner dies without a verdict line
+  ends the gate red at once. A shard dealt nothing collects nothing and reads red.
+- **A stacked gate leaves the production build to the tag pipeline**, which builds before
+  anything is published, runs the autopatch selftests only where the remote's real `main` to the
+  sha touches what they test, and runs the named plant sweeps only on a gate nothing failed on.
+  Its record carries a `stacked` line, and a release push refuses such a record, so a stacked
+  GREEN cannot stand in for a release commit's full gate.
+- **Under 25 minutes holds with the build node's two slots free.** One stacked gate measured 1352 s,
+  lock wait excluded, with both slots free; a held slot puts it near 39 minutes;
+  a full gate with the build was not timed.

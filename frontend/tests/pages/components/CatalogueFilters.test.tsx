@@ -60,6 +60,22 @@ describe("CatalogueFilters", () => {
     expect(options("Series")).toEqual(["Any series", "Dune", "Earthsea"]);
   });
 
+  it("offers a language stored under two codes once, by name, narrowing to both", async () => {
+    const onChange = draw([
+      { language: "fr" },
+      { language: "eng" },
+      { language: "de" },
+      { language: "en" },
+    ]);
+
+    await userEvent.selectOptions(screen.getByLabelText("Language"), "English");
+
+    expect([options("Language"), onChange.mock.lastCall?.[0]]).toEqual([
+      ["Any language", "English", "French", "German"],
+      { ...NO_CATALOGUE_FILTERS, language: ["en", "eng"] },
+    ]);
+  });
+
   it("keeps the chosen tag and series offered when the list is empty", () => {
     draw([], { ...NO_CATALOGUE_FILTERS, tag: POETRY, series: "Dune" });
 
@@ -123,12 +139,14 @@ describe("catalogueParams", () => {
         tag: POETRY,
         format: BookFormat.paperback,
         series: "Dune",
+        language: ["de"],
         sort: PublicBookSort.year_desc,
       }),
     ).toEqual({
       tags: "4",
       format: BookFormat.paperback,
       series: "Dune",
+      language: ["de"],
       sort: PublicBookSort.year_desc,
     });
   });

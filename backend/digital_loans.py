@@ -37,7 +37,8 @@ import base64
 import hashlib
 import hmac
 import logging
-from collections.abc import Iterator
+from collections import Counter
+from collections.abc import Iterator, Sequence
 from datetime import datetime, timedelta
 from enum import StrEnum
 from pathlib import Path, PurePosixPath
@@ -306,14 +307,33 @@ def end_all(db: Session, book: Book, now: datetime) -> None:
     and a member is told they hold a file that is no longer lent. The caller
     resolved the Book through the Shelf.
     """
-    ended = (
-        db.query(DigitalLoan)
-        .filter(DigitalLoan.book_id == book.id, active(now))
-        .update({DigitalLoan.given_back_at: now}, synchronize_session="fetch")
+    end_every(db, [book], now)
+
+
+def end_every(db: Session, books: Sequence[Book], now: datetime) -> None:
+    """`end_all` for many Books in one UPDATE. Uncommitted.
+
+    One statement rather than one a Book because an import undone trashes up
+    to a whole file's worth of Books in one request, and each UPDATE flushes
+    the session first. The count stays per Book, from the rows the UPDATE
+    returns. The caller resolved every Book through the Shelf: the UPDATE
+    reads ids only and checks no viewer.
+    """
+    by_id = {book.id: book for book in books}
+    if not by_id:
+        return
+    ended = Counter(
+        db.execute(
+            update(DigitalLoan)
+            .where(DigitalLoan.book_id.in_(by_id), active(now))
+            .values(given_back_at=now)
+            .returning(DigitalLoan.book_id),
+            execution_options={"synchronize_session": "fetch"},
+        ).scalars()
     )
-    if ended:
-        detail = tallies.FileEnd.WITHDRAWN.value
-        tallies.count_copy(db, tallies.Measure.FILE_GIVEN_BACK, book, now, detail=detail, by=ended)
+    detail = tallies.FileEnd.WITHDRAWN.value
+    for book_id, count in ended.items():
+        tallies.count_copy(db, tallies.Measure.FILE_GIVEN_BACK, by_id[book_id], now, detail=detail, by=count)
 
 
 def _ended_before(cutoff: datetime) -> ColumnElement[bool]:

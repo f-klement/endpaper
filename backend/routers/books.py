@@ -11,7 +11,8 @@ import logging
 from collections.abc import Awaitable, Callable, Iterable, Iterator
 from concurrent.futures import Future, wait
 from contextlib import contextmanager
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
+from enum import StrEnum
 from functools import partial
 from itertools import groupby
 from operator import attrgetter
@@ -29,7 +30,7 @@ from fastapi import (
 )
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import StreamingResponse
-from pydantic import ValidationError
+from pydantic import TypeAdapter, ValidationError
 from sqlalchemy import func, nullslast, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Query as RowQuery
@@ -106,6 +107,7 @@ from enums import (
     EXPORT_MEDIA_TYPES,
     AuthorityScheme,
     AuthoritySupplier,
+    BookCondition,
     BookFormat,
     BookIdentifierScheme,
     BookOrigin,
@@ -139,6 +141,7 @@ from models import (
     MAX_COVER_IMAGES_PER_BOOK,
     MAX_ONLINE_LINKS_PER_BOOK,
     MAX_SERIES_INDEX,
+    PURCHASE_SOURCE_MAX,
     QUOTE_TEXT_MAX,
     SERIES_NAME_MAX,
     TITLE_MAX,
@@ -153,6 +156,7 @@ from models import (
     CustomField,
     DigitalReference,
     Highlight,
+    ImportBatch,
     Instance,
     Note,
     OnlineLink,
@@ -184,6 +188,7 @@ from schemas import (
     MERGE_BOOKS_MAX,
     POPPED_BEFORE_THE_ASSIGNMENT,
     POPPED_BEFORE_THE_CONSTRUCTOR,
+    SELECTION_MAX,
     AccessDecision,
     AccessRequestOut,
     AlreadyHeldOut,
@@ -254,6 +259,8 @@ from schemas import (
     QuoteOut,
     QuoteWithBookOut,
     RefusedAssertionOut,
+    ScannedListIn,
+    ScannedListOut,
     SeriesOut,
     SuggestingVocabularyOut,
     SweepIn,
@@ -2449,6 +2456,29 @@ def scan_add(
 # reading status.
 
 
+@router.post("/bulk/selection", response_model=ScannedListOut)
+def select_scanned(payload: ScannedListIn, db: DbSession, current_user: CurrentUser) -> ScannedListOut:
+    """The copies a scanned or pasted list of codes names, to become a selection.
+
+    Each code is read as a desk scan reads it (`circulation.copies_each_names`):
+    a label or an existing number names its copy, an ISBN every copy of it,
+    whatever the ownership. Through the Shelf, so a code on a copy this member
+    may not see is unknown, exactly as a code nobody holds is. An unreadable
+    code is unknown too rather than a 400, and so is one longer than any scan
+    (`SCAN_MAX`, two codes a wedge ran together), so one misread scan does not
+    cost the rest of the list.
+
+    Writes nothing: the selection is the client's, and `POST /bulk` acts on it.
+    """
+    codes = list(dict.fromkeys(payload.codes))
+    readable = [code for code in codes if len(code) <= SCAN_MAX]
+    named = circulation.copies_each_names(Shelf.seen_by(db, current_user.id), readable, SELECTION_MAX)
+    book_ids = [book.id for code in readable for book in named[code] or ()]
+    return ScannedListOut(
+        book_ids=list(dict.fromkeys(book_ids)), unknown=[code for code in codes if named.get(code, []) == []]
+    )
+
+
 @router.post("/bulk", response_model=BulkResult)
 @refuses(403)
 def bulk_action(
@@ -2756,6 +2786,103 @@ def _bulk_assign_accession(
     return len(numbered), len(books) - len(numbered)
 
 
+def _bulk_set_condition(
+    db: Session, books: list[Book], value: str | int | None, current_user: User
+) -> tuple[int, int]:
+    """Set the selection's condition, or clear it on an empty value.
+
+    A copy marked damaged is counted as the edit route counts it
+    (`tallies.count_condition`), so a batch edit is no way around the figure.
+    """
+    condition = _member_or_none(BookCondition, value, "a condition")
+    now = datetime.now(UTC).replace(tzinfo=None)
+    befores = {book.id: book.condition for book in books}
+    updated = _set_each(books, "condition", condition)
+    for book in updated:
+        tallies.count_condition(db, book, befores[book.id], now)
+    return len(updated), len(books) - len(updated)
+
+
+def _bulk_set_lending(
+    db: Session, books: list[Book], value: str | int | None, current_user: User
+) -> tuple[int, int]:
+    """Set whether the library lends the selection, or clear it on an empty value.
+
+    A standing intention, not a state (`models.Book.lending`): a copy out on
+    loan is set like any other, as the edit route sets it.
+    """
+    lending = _member_or_none(LendingWillingness, value, "a lending choice")
+    updated = _set_each(books, "lending", lending)
+    return len(updated), len(books) - len(updated)
+
+
+def _bulk_set_format(
+    db: Session, books: list[Book], value: str | int | None, current_user: User
+) -> tuple[int, int]:
+    """Set the selection's format, or clear it on an empty value."""
+    updated = _set_each(books, "format", _member_or_none(BookFormat, value, "a format"))
+    return len(updated), len(books) - len(updated)
+
+
+def _bulk_set_purchase_source(
+    db: Session, books: list[Book], value: str | int | None, current_user: User
+) -> tuple[int, int]:
+    """Set where the selection was bought, free text as `location` is; an empty value clears it."""
+    source = _text_or_none(value)
+    # Measured before the strip, as the edit route's body measures it, so a
+    # padded value one refuses the other refuses too.
+    if source is not None and len(str(value)) > PURCHASE_SOURCE_MAX:
+        raise HTTPException(status_code=400, detail="Purchase source is too long")
+    updated = _set_each(books, "purchase_source", source)
+    return len(updated), len(books) - len(updated)
+
+
+def _bulk_set_purchased_at(
+    db: Session, books: list[Book], value: str | int | None, current_user: User
+) -> tuple[int, int]:
+    """Set when the selection was bought, an ISO date; an empty value clears it.
+
+    The edit route's body reads the date the same way, so a value one accepts
+    the other does too.
+    """
+    text = _text_or_none(value)
+    try:
+        bought = None if text is None else _ISO_DATE.validate_python(text)
+    except ValidationError:
+        raise HTTPException(status_code=400, detail=f"{value!r} is not a date") from None
+    updated = _set_each(books, "purchased_at", bought)
+    return len(updated), len(books) - len(updated)
+
+
+#: How a body's `date` field is read, for a date arriving in `BulkRequest`'s loose `value`.
+_ISO_DATE: Final = TypeAdapter(date)
+
+
+def _text_or_none(value: str | int | None) -> str | None:
+    """`value` stripped, or None where it is absent or blank: the clear every copy detail verb offers."""
+    text = str(value).strip() if value is not None else ""
+    return text or None
+
+
+def _member_or_none[Member: StrEnum](kind: type[Member], value: str | int | None, what: str) -> Member | None:
+    """The member of `kind` that `value` names, None for a blank, and a 400 for anything else."""
+    text = _text_or_none(value)
+    if text is None:
+        return None
+    try:
+        return kind(text)
+    except ValueError:
+        raise HTTPException(status_code=400, detail=f"{value!r} is not {what}") from None
+
+
+def _set_each(books: list[Book], column: str, value: object) -> list[Book]:
+    """Write `value` into `column` of each Book holding something else, and return those Books."""
+    changed = [book for book in books if getattr(book, column) != value]
+    for book in changed:
+        setattr(book, column, value)
+    return changed
+
+
 def _require_tag(db: Session, value: str | int | None, viewer_id: int) -> Tag:
     """The Tag a bulk verb names, or a refusal.
 
@@ -2872,6 +2999,11 @@ _BULK_HANDLERS: dict[BulkAction, _BulkHandler] = _dispatch_table(
         BulkAction.SET_COLLECTION: _bulk_set_collection,
         BulkAction.DELETE: _bulk_delete,
         BulkAction.ASSIGN_ACCESSION: _bulk_assign_accession,
+        BulkAction.SET_CONDITION: _bulk_set_condition,
+        BulkAction.SET_LENDING: _bulk_set_lending,
+        BulkAction.SET_FORMAT: _bulk_set_format,
+        BulkAction.SET_PURCHASE_SOURCE: _bulk_set_purchase_source,
+        BulkAction.SET_PURCHASED_AT: _bulk_set_purchased_at,
     },
     set(BulkAction),
 )
@@ -5105,24 +5237,19 @@ def _trash(db: Session, books: list[Book]) -> list[Book]:
     expires the session and forces the next book to be re-selected, and it made
     the operation non-atomic: a crash halfway left half the selection deleted.
     """
-    out = lending.unavailable_on(db, [book.id for book in books], datetime.now(UTC).replace(tzinfo=None))
-    for book in books:
-        if book.id not in out:
-            _stamp_the_trash(db, book)
-    return [book for book in books if book.id in out]
-
-
-def _stamp_the_trash(db: Session, book: Book) -> None:
-    """Stamp one Book not out as trashed, and end any loan of its file."""
-    if book.deleted_at is not None:
-        return
-
     now = datetime.now(UTC).replace(tzinfo=None)
-    book.deleted_at = now
-    tallies.count_trashed(db, book, now)
+    out = lending.unavailable_on(db, [book.id for book in books], now)
+    stamped = [book for book in books if book.id not in out and book.deleted_at is None]
+    for book in stamped:
+        book.deleted_at = now
+    # Counted and ended for the whole selection at once, never a Book at a
+    # time: an import undone hands this a whole file's worth, and each count
+    # or UPDATE flushes the session (`tallies.count_trashed`).
+    tallies.count_trashed(db, stamped, now)
     # A loan of its file ends: left running, it could not be given back, and a
     # restore would bring it back active. Ending one charges nothing.
-    digital_loans.end_all(db, book, now)
+    digital_loans.end_every(db, stamped, now)
+    return [book for book in books if book.id in out]
 
 
 def _purgeable_by(book: Book, user: User, *, deliberate: bool) -> bool:
@@ -5308,6 +5435,35 @@ def empty_trash(db: DbSession, current_user: CurrentUser) -> PurgeResult:
         _purge(book, db)
     db.commit()
     return PurgeResult(purged=len(books))
+
+
+@router.delete("/import-batches/{batch_id}", response_model=BulkResult)
+@refuses(404)
+def trash_import_batch(
+    batch_id: RowId,
+    db: DbSession,
+    current_user: Annotated[User, Depends(require_admin)],
+) -> BulkResult:
+    """Move every Book one CSV or MARC import added to the trash: the undo of an import.
+
+    Admin only. The same reversible delete as `DELETE /{book_id}`, so each Book
+    comes back by `POST /{book_id}/restore`. Only the Books the import created
+    are its batch (`models.ImportBatch`): a Book it matched and filled gaps in
+    was here before it and stays.
+
+    `updated` counts the Books trashed and `unchanged` a copy that is out,
+    which stays for `_trash`'s reason. A Book of the batch already in the trash
+    or purged is not counted, nor one another member has made private, which
+    the admin's own shelf leaves out: `skipped` is always 0, since the batch
+    names no ids the caller chose. Repeating the call trashes nothing more.
+    """
+    if db.get(ImportBatch, batch_id) is None:
+        raise HTTPException(status_code=404, detail="No import batch has that id.")
+    books = Shelf.seen_by(db, current_user.id).where(Book.import_batch_id == batch_id).all()
+    hold_instances(db, book_ids=[book.id for book in books])
+    stayed = len(_trash(db, books))
+    db.commit()
+    return BulkResult(updated=len(books) - stayed, unchanged=stayed, skipped=0)
 
 
 # ── Files reported missing, across the shelf ──────────────────────────────────
@@ -5587,6 +5743,24 @@ def get_book(book: BookForRead, db: DbSession, current_user: CurrentUser) -> Boo
 #: a client regeneration.
 _WORK_FIELDS: Final = book_columns.COPIED_FROM_THE_BOOK
 
+#: The most copies one press of "add another copy" makes. A class set or a
+#: delivery of one title is tens; a hundred bounds the rows, accession numbers
+#: and tally entries one request writes, and a typed extra zero is refused
+#: rather than filed as a thousand books.
+COPIES_AT_ONCE_MAX: Final = 100
+
+#: How many copies to add, a query parameter rather than a field of
+#: `CopyCreate`: that body is what each copy *is* (`book_columns.COPY_DETAIL`
+#: is exactly its fields), and how many there are is a fact about the press.
+_HowMany = Annotated[
+    int,
+    Query(
+        ge=1,
+        le=COPIES_AT_ONCE_MAX,
+        description="How many copies to add, each with the same details. One when absent.",
+    ),
+]
+
 
 @router.get("/{book_id}/copies", response_model=list[BookOut])
 @station_route
@@ -5617,8 +5791,15 @@ def add_copy(
     book: BookForWrite,
     db: DbSession,
     current_user: CurrentUser,
+    count: _HowMany = 1,
 ) -> BookOut:
-    """Record that the library holds another copy of this book.
+    """Record that the library holds another copy of this book, or `count` of them.
+
+    **Several at once is a delivery**: every copy gets the same details from
+    the body, and each is its own row with its own accession number, as `count`
+    presses would make. The answer is the first of them, the lowest id, which
+    is where `GET /{id}/copies` starts them, and that route lists them all.
+    All or none: they are written in one transaction.
 
     The deliberate half of the ISBN collision. Scanning a book already on the
     shelf answers 409 exactly as it always has, because the overwhelmingly
@@ -5643,27 +5824,34 @@ def add_copy(
     _checked_collection(db, payload.collection_id, current_user.id)
     _refuse_marked_filing(db, payload.collection_id, [], current_user)
 
-    copy = Book(
-        # The same instance, never a copy of its description: an edit of the
-        # title from either item is then an edit of both.
-        instance=book.instance,
-        **{field: getattr(book, field) for field in _WORK_FIELDS},
-        **payload.model_dump(),
-        is_private=book.is_private,
-        added_by_user_id=current_user.id,
-        # Somebody adding a copy is holding it, which is the same reason
-        # `ownership` defaults to OWNED on a scan.
-        ownership=OwnershipStatus.OWNED,
-    )
-    copy.tags = list(book.tags)
-    db.add(copy)
-    # For `_create_book`'s reason: numbered in the transaction that adds it.
-    db.flush()
     at = datetime.now(UTC).replace(tzinfo=None)
-    if copy.take_accession():
-        printing.queue_labels(db, [copy.id], at)
-    tallies.count_holding(db, copy, None, at)
+    copies = [
+        Book(
+            # The same instance, never a copy of its description: an edit of
+            # the title from either item is then an edit of both.
+            instance=book.instance,
+            **{field: getattr(book, field) for field in _WORK_FIELDS},
+            **payload.model_dump(),
+            is_private=book.is_private,
+            added_by_user_id=current_user.id,
+            # Somebody adding a copy is holding it, which is the same reason
+            # `ownership` defaults to OWNED on a scan.
+            ownership=OwnershipStatus.OWNED,
+            tags=list(book.tags),
+        )
+        for _ in range(count)
+    ]
+    db.add_all(copies)
+    # For `_create_book`'s reason: numbered in the transaction that adds it.
+    # One flush, so the ids and the accession numbers follow the order added.
+    db.flush()
+    # One queue for the delivery, so its labels print on one sheet
+    # (`printing.queue_labels`).
+    printing.queue_labels(db, [each.id for each in copies if each.take_accession()], at)
+    for each in copies:
+        tallies.count_holding(db, each, None, at)
     db.commit()
+    copy = copies[0]
     db.refresh(copy)
 
     # The copy shares its instance's cover, a held file included, so nothing
@@ -6546,7 +6734,7 @@ async def refresh_metadata(book: BookForWrite, db: DbSession, current_user: Curr
     assert result.record is not None  # noqa: S101  narrowing, not validation
     record = result.record
 
-    # Nine columns, which ones and how is `evidence.Policy.REFRESH`. The
+    # Which columns, and how, is `evidence.Policy.REFRESH` over `evidence.REFRESHED`. The
     # ceiling on all of them is `catalogue.Record.__post_init__`, so a value too
     # wide arrives as `None` and reads like a source without that field.
     #

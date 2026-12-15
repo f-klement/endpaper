@@ -138,6 +138,18 @@ describe("hasAbout", () => {
     ).toBe(true);
   });
 
+  it("is true for a contents note alone", () => {
+    expect(
+      hasAbout(
+        makeBook({
+          description: null,
+          categories: [],
+          contents_note: "Dune ; Dune Messiah",
+        }),
+      ),
+    ).toBe(true);
+  });
+
   it("is false on a hand typed book, which is then given no handle at all", () => {
     // A section that offers no action and holds nothing is not a section.
     expect(hasAbout(makeBook({ description: null, categories: [] }))).toBe(

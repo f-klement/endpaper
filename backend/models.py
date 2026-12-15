@@ -1220,6 +1220,9 @@ CALL_NUMBER_MAX = 120
 #: Its stored filing key (`Book.call_number_key`): the number grown by at most
 #: what a filing rule adds, as `CLASSIFICATION_SORT_KEY_MAX` is.
 CALL_NUMBER_KEY_MAX = CALL_NUMBER_MAX + filing.MAX_KEY_GROWTH
+#: Which volume or part a copy is (`Book.volume`): a short mark such as
+#: `Bd. 3` or `Disc 2`, never a title, so far narrower than a call number.
+VOLUME_MAX = 60
 #: ISO 4217, which is three letters and will not become four. **`_LENGTH`, not
 #: `_MAX`**: this is the one of these that bounds both ends, so a field naming it
 #: writes `min_length` and `max_length` from it and a `_MAX` name would
@@ -1254,6 +1257,14 @@ PATRON_CATEGORY_NAME_MAX = 40
 #: Room for `PatronCategory.name_folded`: full case folding turns one code
 #: point into at most three, so three times the name is the worst case.
 PATRON_CATEGORY_KEY_MAX = PATRON_CATEGORY_NAME_MAX * 3
+#: A field an admin defines for every patron (ticket 880): "School", "Date
+#: of birth". A label beside a box, so a category's width.
+PATRON_FIELD_NAME_MAX = PATRON_CATEGORY_NAME_MAX
+PATRON_FIELD_KEY_MAX = PATRON_CATEGORY_KEY_MAX
+#: One value of such a field: a line, not a note.
+PATRON_FIELD_VALUE_MAX = 200
+#: How many fields a library defines: a form, not a database of its own.
+PATRON_FIELDS_MAX = 30
 #: The bounds on an overdue rule, each wide enough for any library and narrow
 #: enough to refuse a typo: an amount per period of a thousand euros, a cap of
 #: a hundred thousand, a month of grace. Read by `ck_fee_rules_*` and by the
@@ -1298,6 +1309,7 @@ BLANK_IS_NULL: Final[tuple[str, ...]] = (
     "publisher",
     "description",
     "series_name",
+    "contents_note",
 )
 
 
@@ -1411,6 +1423,51 @@ class Harvest(Base):
     continues_harvest_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
 
 
+class ImportBatch(Base):
+    """One CSV or MARC file import that created Books, so an admin can trash them together.
+
+    **Written with the first Book the import creates, never before**, so an
+    import that only matched writes no row: there is nothing of it to undo.
+    `books.import_batch_id` names it on each created Book and on no matched
+    one, since trashing a Book the import only filled gaps in would throw away
+    a record that was here before it. A harvest is not a batch: its run is
+    `harvests`, which its Books already name.
+
+    `books_added` is the count at the import's commit, an audit fact: a Book of
+    the batch trashed or purged since leaves it as it was.
+    """
+
+    __tablename__ = "import_batches"
+    # Bounded to the two origins a batch is written for, so a restored row
+    # holding any other value is refused at the insert rather than read back:
+    # the column is not nullable, so a degrade would have nowhere to land.
+    # `excluding` names every other member, so a member added to `RecordOrigin`
+    # leaves the installed list as it is.
+    __table_args__ = (
+        CheckConstraint(
+            _enum_check(
+                "origin",
+                RecordOrigin,
+                excluding=tuple(
+                    member
+                    for member in RecordOrigin
+                    if member not in (RecordOrigin.CSV_IMPORT, RecordOrigin.MARC_IMPORT)
+                ),
+            ),
+            name="ck_import_batches_origin",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    #: `RecordOrigin.CSV_IMPORT` or `RecordOrigin.MARC_IMPORT`, the value the
+    #: batch's Books carry in `record_origin`.
+    origin: Mapped[RecordOrigin] = mapped_column(DegradingEnum(RecordOrigin, 20), nullable=False)
+    # Not indexed, for `harvests.run_by_user_id`'s reason: nothing queries by it.
+    run_by_user_id: Mapped[int | None] = mapped_column(Integer, ForeignKey("users.id"), nullable=True)
+    started_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
+    books_added: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+
+
 class Instance(Base):
     """What a Book is a copy of: the description every item of it shares.
 
@@ -1451,6 +1508,10 @@ class Instance(Base):
     publisher: Mapped[str | None] = mapped_column(String(PUBLISHER_MAX), nullable=True)
     year: Mapped[int | None] = mapped_column(Integer, nullable=True)
     description: Mapped[str | None] = mapped_column(Text, nullable=True)
+    #: The contents note, MARC `505`: what the volume holds, as one line of text
+    #: (`marc_fields.Fields.contents_note`). `Text` and bounded by
+    #: `DESCRIPTION_MAX` at the schema, for the reason that constant gives.
+    contents_note: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     # Enrichment fields, filled on demand from Google Books, which carries them
     # far more often than Open Library does. `categories` is the one the
@@ -1705,6 +1766,7 @@ class Book(Base):
     publisher: hybrid_property[str | None] = _described("publisher")
     year: hybrid_property[int | None] = _described("year")
     description: hybrid_property[str | None] = _described("description")
+    contents_note: hybrid_property[str | None] = _described("contents_note")
     page_count: hybrid_property[int | None] = _described("page_count")
     language: hybrid_property[str | None] = _described("language")
     categories: hybrid_property[str | None] = _described("categories")
@@ -1876,6 +1938,12 @@ class Book(Base):
     # files the copy where its label no longer says (`shelf._shelf_order`).
     call_number_key: Mapped[str | None] = mapped_column(String(CALL_NUMBER_KEY_MAX), nullable=True)
 
+    # Which volume or part of its title this copy is, as a member writes it on
+    # the shelf: `Bd. 3`, `Disc 2` (ticket 867, Koha's `enumchron`, an
+    # Evergreen part). Free text, ordering nothing and filing nothing: the copy
+    # list and the copy panel show it. Null, the usual case, is the whole work.
+    volume: Mapped[str | None] = mapped_column(String(VOLUME_MAX), nullable=True)
+
     # When a member last confirmed that this copy's spine label, and its item
     # label, came out of the printer: `POST /api/labels/printed` is the one
     # door that sets either, and null means nobody has said so. Stamped on the
@@ -1901,6 +1969,15 @@ class Book(Base):
     # `__table_args__`. Indexed for "what did this run add".
     harvest_id: Mapped[int | None] = mapped_column(
         Integer, ForeignKey("harvests.id", name="fk_books_harvest_id"), nullable=True, index=True
+    )
+    # The CSV or MARC import that created this row, or null. Set only on a row
+    # the import created, never on a matched one (`ImportBatch`). Indexed for
+    # "trash what this import added".
+    import_batch_id: Mapped[int | None] = mapped_column(
+        Integer,
+        ForeignKey("import_batches.id", name="fk_books_import_batch_id"),
+        nullable=True,
+        index=True,
     )
     # The OAI identifier of the record a harvest created this row from, and
     # null on every other row. **What a re-run matches first**
@@ -2592,6 +2669,10 @@ class Patron(Base):
     # insert; `patrons` folds the search term with the same `fold_patron_name`.
     surname_folded: Mapped[str] = mapped_column(String(PATRON_NAME_KEY_MAX), nullable=False)
     given_names_folded: Mapped[str | None] = mapped_column(String(PATRON_NAME_KEY_MAX), nullable=True)
+    #: The name the patron asks to be called by (ticket 880), shown beside the
+    #: registered one wherever staff read the name. Never on a card or a
+    #: notice, which carry the name the library registered.
+    preferred_name: Mapped[str | None] = mapped_column(String(PATRON_NAME_MAX), nullable=True)
     email: Mapped[str | None] = mapped_column(String(320), nullable=True)
     phone: Mapped[str | None] = mapped_column(String(PATRON_PHONE_MAX), nullable=True)
     street: Mapped[str | None] = mapped_column(String(PATRON_STREET_MAX), nullable=True)
@@ -2620,6 +2701,18 @@ class Patron(Base):
     forgets_returned_loans: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False, server_default="0"
     )
+    # Which courtesy mails the patron takes (ticket 878), each on unless they
+    # or the desk turned it off. Read by the notice's own selection in
+    # `notifications`, so a declined row is never selected, never counted as
+    # unaddressed and never stamped: turned back on, a pickup still ready is
+    # told. The overdue notice and every account mail (codes, changes) have
+    # no switch here: the library chases a late loan, and an account mail is
+    # the patron's security.
+    wants_pickup_mail: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, server_default="1")
+    wants_due_soon_mail: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True, server_default="1"
+    )
+    wants_expiry_mail: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, server_default="1")
 
     @validates("surname")
     def _fold_the_surname(self, _key: str, surname: str) -> str:
@@ -2700,8 +2793,55 @@ class PatronCategory(Base):
 
 def fold_category_name(name: str) -> str:
     """What two category names are compared by: full case folding, so
-    `Straße` and `STRASSE` are one name, which `lower()` would keep apart."""
+    `Straße` and `STRASSE` are one name, which `lower()` would keep apart.
+    A patron field's name is compared the same way."""
     return name.casefold()
+
+
+class PatronField(Base):
+    """A field an admin defines for every patron's record (ticket 880): "School".
+
+    **Admin only, as the record is.** Text alone, one line per patron. Deleted
+    rather than retired, since nothing but its values names it: deleting it
+    deletes every value with it. `name_folded` is `fold_category_name` of the
+    name and unique, so the form never shows two boxes under one label.
+    """
+
+    __tablename__ = "patron_fields"
+    __table_args__ = (UniqueConstraint("name_folded", name="uq_patron_fields_name_folded"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    name: Mapped[str] = mapped_column(String(PATRON_FIELD_NAME_MAX), nullable=False)
+    name_folded: Mapped[str] = mapped_column(String(PATRON_FIELD_KEY_MAX), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+
+    @validates("name")
+    def _fold_the_name(self, _key: str, name: str) -> str:
+        """Keep `name_folded` in step with every ORM write of `name`."""
+        self.name_folded = fold_category_name(name)
+        return name
+
+
+class PatronFieldValue(Base):
+    """One patron's value of one `PatronField`. A field left empty has no row.
+
+    Part of the record: an admin reads it on `PatronOut.extra_fields`, and the
+    export carries it there. Deleted with the patron (`patrons.erase`) and
+    with its field (`patrons.delete_field`).
+    """
+
+    __tablename__ = "patron_field_values"
+    __table_args__ = (UniqueConstraint("patron_id", "field_id", name="uq_patron_field_values_patron_field"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    patron_id: Mapped[int] = mapped_column(Integer, ForeignKey("patrons.id"), nullable=False)
+    field_id: Mapped[int] = mapped_column(
+        Integer,
+        ForeignKey("patron_fields.id", name="fk_patron_field_values_field_id"),
+        nullable=False,
+        index=True,
+    )
+    value: Mapped[str] = mapped_column(String(PATRON_FIELD_VALUE_MAX), nullable=False)
 
 
 class WithdrawnCardNumber(Base):
@@ -2882,6 +3022,7 @@ class PatronAccount(Base):
     __tablename__ = "patron_accounts"
     __table_args__ = (
         CheckConstraint(_enum_check("password_set_via", PasswordSetVia), name="ck_patron_accounts_set_via"),
+        Index("uq_patron_accounts_due_feed_digest", "due_feed_digest", unique=True),
         {"sqlite_autoincrement": True},
     )
 
@@ -2906,6 +3047,12 @@ class PatronAccount(Base):
     #: `patron_access.code_digest` of the code, never the code.
     pending_email_digest: Mapped[str | None] = mapped_column(String(64), nullable=True)
     pending_email_expires_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    #: SHA-256 of the secret in the address of the patron's due dates feed
+    #: (`patron_access.open_feed`), or None while they have none. Unkeyed, as
+    #: `ValidationCaller.secret_hash` is: the secret is 256 random bits made
+    #: here. Cleared by a password change or reset, so a new password also
+    #: ends a feed somebody else subscribed to.
+    due_feed_digest: Mapped[str | None] = mapped_column(String(64), nullable=True)
 
 
 class PatronCode(Base):
@@ -5581,7 +5728,8 @@ class DigitalLoan(Base):
     **A loan ends by itself at `ends_at`**: active means not returned and not
     yet ended, read against the clock (`digital_loans.active`), so nothing
     has to run for a loan to expire. `given_back_at` is an early end only: the
-    borrower's return, or the Book or its file leaving lending (`digital_loans.end_all`).
+    borrower's return, or the Book or its file leaving lending (`digital_loans.end_all`,
+    or `end_every` for a Book going to the trash).
 
     **`mark` is what the delivered file carries** (`marking.py`, owner Q149):
     random, so nothing outside this row ties a leaked copy to a member, and a
@@ -7409,7 +7557,7 @@ class PrintJobItem(Base):
 
     **Exactly one of the three**, and each is deleted with what it names, so
     a patron erased or a copy deleted leaves no item behind
-    (`patrons.erase` deletes the patron's pickups and the patron). A closed
+    (`patrons.erase` deletes a patron's items itself, `patron_data`). A closed
     pickup's row is kept by `pickups`, so its item stays here and
     `printing` reads it as gone.
     """

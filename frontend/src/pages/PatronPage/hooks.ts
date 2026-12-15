@@ -17,24 +17,30 @@ import { useEffect, useSyncExternalStore } from "react";
 
 import {
   getPatronContactQueryKey,
+  getPatronDueFeedQueryKey,
   getPatronFeesQueryKey,
   getPatronHoldsQueryKey,
   getPatronListQueryKey,
   getPatronLoansQueryKey,
   usePatronAskEmailChange,
   usePatronCancelHold,
+  usePatronCloseDueFeed,
   usePatronConfirmEmailChange,
   usePatronContact,
+  usePatronDueFeed,
   usePatronEditContact,
   usePatronFees,
   usePatronHolds,
+  usePatronLibraryCard,
   usePatronList,
   usePatronListRemove,
   usePatronLoans,
   usePatronMe,
+  usePatronOpenDueFeed,
   usePatronRenew,
   usePatronSetForgetting,
   usePatronSetHoldDates,
+  usePatronSetNotices,
   usePatronSignIn,
   usePatronSignOut,
 } from "../../api/generated/endpoints/patron/patron";
@@ -42,10 +48,13 @@ import type {
   PatronCardOut,
   PatronContactIn,
   PatronContactOut,
+  PatronDueFeedOut,
   PatronHoldDates,
   PatronHoldOut,
+  PatronLibraryCardOut,
   PatronListedOut,
   PatronMeOut,
+  PatronNotices,
   PatronOwnFeesOut,
   PatronSignIn,
 } from "../../api/generated/model";
@@ -265,6 +274,10 @@ export interface UsePatronCardResult {
   setForgetting: (forgets: boolean) => void;
   isSettingForgetting: boolean;
   forgettingError: unknown;
+  /** Choose which courtesy mails the patron takes, all three at once. */
+  setNotices: (notices: PatronNotices) => void;
+  isSettingNotices: boolean;
+  noticesError: unknown;
 }
 
 /** What the card shows of the renewal in flight or last refused, off its mutation. */
@@ -283,7 +296,7 @@ function renewalState(renewal: {
 }
 
 /**
- * The signed in patron's own loans, and the two writes they make to them.
+ * The signed in patron's own loans, and the writes they make to their card.
  * Asked only while signed in, under `/api/patron/`, so `forgetPatronAnswers`
  * drops it with everything else at sign out.
  */
@@ -312,6 +325,12 @@ export function usePatronCard(signedIn: boolean): UsePatronCardResult {
         queryClient.setQueryData(getPatronLoansQueryKey(), out),
     },
   });
+  const notices = usePatronSetNotices({
+    mutation: {
+      onSuccess: (out) =>
+        queryClient.setQueryData(getPatronLoansQueryKey(), out),
+    },
+  });
 
   return {
     card: signedIn ? loans.data : undefined,
@@ -322,6 +341,9 @@ export function usePatronCard(signedIn: boolean): UsePatronCardResult {
       forgetting.mutate({ data: { forgets_returned_loans: forgets } }),
     isSettingForgetting: forgetting.isPending,
     forgettingError: forgetting.error,
+    setNotices: (data) => notices.mutate({ data }),
+    isSettingNotices: notices.isPending,
+    noticesError: notices.error,
   };
 }
 
@@ -591,5 +613,80 @@ export function usePatronMyContact(
     confirmRefusal: confirming.isError
       ? emailRefusalOf(confirming.error, "wrongCode")
       : null,
+  };
+}
+
+export interface UsePatronLibraryCardResult {
+  card: PatronLibraryCardOut | undefined;
+  error: unknown;
+}
+
+/**
+ * The signed in patron's whole card number and its Code 128 bars, for the
+ * desk to scan off their phone (ticket 881). **At home only**: the server
+ * refuses it to a session opened at a Lectern, and the Lectern's panel never
+ * draws the component that asks.
+ */
+export function usePatronOwnLibraryCard(
+  signedIn: boolean,
+): UsePatronLibraryCardResult {
+  const card = usePatronLibraryCard({
+    query: { enabled: signedIn, retry: false },
+  });
+  return { card: signedIn ? card.data : undefined, error: card.error };
+}
+
+export interface UsePatronDueFeedResult {
+  /** Whether a feed is on; undefined while the first answer is out. */
+  on: boolean | undefined;
+  error: unknown;
+  /** The new address's path, held only until the page leaves or the feed changes: the server never says it again. */
+  path: string | null;
+  /** A new address, ending the one before. */
+  open: () => void;
+  isOpening: boolean;
+  /** End the feed, so its address answers nothing. */
+  close: () => void;
+  isClosing: boolean;
+  failed: boolean;
+}
+
+/**
+ * The patron's due dates feed (ticket 881), **at home only**, as
+ * `usePatronOwnLibraryCard`. The address is in the one answer that opens it,
+ * so it is read off that mutation's data and never written to the state
+ * query, whose own answer never names it.
+ */
+export function usePatronOwnDueFeed(signedIn: boolean): UsePatronDueFeedResult {
+  const queryClient = useQueryClient();
+  const state = usePatronDueFeed({
+    query: { enabled: signedIn, retry: false },
+  });
+  const settle = (out: PatronDueFeedOut) =>
+    queryClient.setQueryData(getPatronDueFeedQueryKey(), {
+      on: out.on,
+      path: null,
+    });
+  // `gcTime: 0`: the answer holds the secret, so it leaves the cache with the component.
+  const opening = usePatronOpenDueFeed({
+    mutation: { gcTime: 0, onSuccess: settle },
+  });
+  const closing = usePatronCloseDueFeed({
+    mutation: {
+      onSuccess: () => {
+        opening.reset();
+        settle({ on: false });
+      },
+    },
+  });
+  return {
+    on: signedIn ? state.data?.on : undefined,
+    error: state.error,
+    path: opening.data?.path ?? null,
+    open: () => opening.mutate(),
+    isOpening: opening.isPending,
+    close: () => closing.mutate(),
+    isClosing: closing.isPending,
+    failed: opening.isError || closing.isError,
   };
 }

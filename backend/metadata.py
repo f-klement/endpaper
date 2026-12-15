@@ -1082,6 +1082,7 @@ def _dnb_record(
         # 2026-08-24. Reading it costs a function call and stops being a
         # special case that has to be remembered.
         description=fields.description(),
+        contents_note=fields.contents_note(),
         language=fields.language(),
         page_count=pages_from_extent(fields.extent()),
         # No cover in a MARC record. Open Library serves one by ISBN for a good
@@ -1240,6 +1241,7 @@ def _k10plus_record(
         publisher=fields.publisher(),
         year=fields.year(),
         description=fields.description(),
+        contents_note=fields.contents_note(),
         language=fields.language(),
         page_count=pages_from_extent(fields.extent()),
         series_name=series_name,
@@ -3734,6 +3736,7 @@ _UNIMARC_FIELDS: Final[dict[str, tuple[str, Callable[[_Subfields], _Subfields]]]
     "200": ("245", _unimarc_title),
     "210": ("260", functools.partial(_unimarc_renamed, {"a": "a", "c": "b", "d": "c"})),
     "215": ("300", functools.partial(_unimarc_renamed, {"a": "a", "c": "b", "d": "c", "e": "e"})),
+    "327": ("505", functools.partial(_unimarc_renamed, {"a": "a"})),
     "330": ("520", functools.partial(_unimarc_renamed, {"a": "a"})),
     "600": ("600", _unimarc_subject_name),
     "606": ("650", _unimarc_subject),

@@ -215,11 +215,82 @@ def _named(shelf: Shelf, code: str, reading: accession.Reading) -> Shelf:
     ISBN is unreadable, which is what its check digit is for.
     """
     if reading == "isbn":
-        return shelf.where(Book.isbn.in_(isbn.equivalent_forms(accession.without_wedge_noise(code))))
-    typed = accession.without_wedge_noise(code) if reading == "accession" else accession.existing_number(code)
+        return shelf.where(Book.isbn.in_(_isbn_forms(code)))
+    typed = _label_of(code, reading)
     if typed is None:
         raise UnreadableCode(code)
     return shelf.labelled(typed)
+
+
+def copies_each_names(
+    shelf: Shelf, codes: Collection[str], isbn_copies_max: int
+) -> dict[str, list[Book] | None]:
+    """The copies on `shelf` each of `codes` names, oldest first, by `_named`'s rule, in two statements.
+
+    For a list scanned or pasted to make a selection (ticket 864), so every
+    ownership answers, as maintenance's scan does. A code naming nothing
+    visible, or unreadable by its shape, names the empty list: the answer never
+    tells a private copy's label from one nobody holds. **The ISBNs together
+    name at most `isbn_copies_max` copies**, the oldest, since a title's copies
+    are unbounded and labels name one copy each. An ISBN whose visible copies
+    all fall past that cap names None rather than the empty list, because it
+    does name copies: a third statement, run only when the cap is met, tells
+    the two apart.
+    """
+    labels, forms = _read_codes(codes)
+    by_label = shelf.labelled(*labels.values()).all(Book.id.asc()) if labels else []
+    named: dict[str, list[Book] | None] = {code: [] for code in codes}
+    for code, typed in labels.items():
+        named[code] = [book for book in by_label if typed in (book.accession, book.existing_number)]
+    named.update(_copies_of_isbns(shelf, forms, isbn_copies_max))
+    return named
+
+
+def _read_codes(codes: Collection[str]) -> tuple[dict[str, str], dict[str, set[str]]]:
+    """Each code read by shape: the labels as `Shelf.labelled` reads them, and the ISBNs as every stored form.
+
+    A code that is neither is in neither, so it names nothing.
+    """
+    labels: dict[str, str] = {}
+    forms: dict[str, set[str]] = {}
+    for code in codes:
+        reading = accession.classify(code)
+        if reading == "isbn":
+            forms[code] = set(_isbn_forms(code))
+        elif (typed := _label_of(code, reading)) is not None:
+            labels[code] = typed
+    return labels, forms
+
+
+def _copies_of_isbns(
+    shelf: Shelf, forms: dict[str, set[str]], isbn_copies_max: int
+) -> dict[str, list[Book] | None]:
+    """The copies each ISBN in `forms` names, at most `isbn_copies_max` together, oldest first.
+
+    Once the cap is met an ISBN naming nothing inside it may still name copies
+    past it, so each such ISBN some visible copy carries answers None, never
+    the empty list a caller reports as naming nothing.
+    """
+    wanted = set().union(*forms.values())
+    by_isbn = shelf.where(Book.isbn.in_(wanted)).limited(isbn_copies_max, Book.id.asc()) if wanted else []
+    named: dict[str, list[Book] | None] = {
+        code: [book for book in by_isbn if book.isbn in spelt] for code, spelt in forms.items()
+    }
+    if len(by_isbn) < isbn_copies_max:
+        return named
+    unseen = {code: forms[code] for code, found in named.items() if not found}
+    held = {row[0] for row in shelf.where(Book.isbn.in_(set().union(*unseen.values()))).select(Book.isbn)}
+    return named | {code: None for code, spelt in unseen.items() if spelt & held}
+
+
+def _isbn_forms(code: str) -> list[str]:
+    """Every stored spelling of the ISBN `code` reads as."""
+    return isbn.equivalent_forms(accession.without_wedge_noise(code))
+
+
+def _label_of(code: str, reading: accession.Reading) -> str | None:
+    """`code` as `Shelf.labelled` reads a label or an existing number, or None where no copy may carry it."""
+    return accession.without_wedge_noise(code) if reading == "accession" else accession.existing_number(code)
 
 
 #: One key of the terms: a patron category and a collection, None for the

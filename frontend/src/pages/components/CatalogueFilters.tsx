@@ -6,6 +6,7 @@ import {
   type PublicTagOut,
 } from "../../api/generated/model";
 import { tagName, useTranslation, type MessageKey } from "../../i18n";
+import { languageName } from "../../lib/languageName";
 import { FORMAT_LABELS } from "../types";
 
 /** What a reader of a catalogue without an account narrowed it to. */
@@ -14,6 +15,11 @@ export interface CatalogueFilterValues {
   tag: PublicTagOut | null;
   format: BookFormat | null;
   series: string | null;
+  /**
+   * The codes of the one language chosen, each matched whole: a language a
+   * reader picks once may be stored under several codes, `en` beside `eng`.
+   */
+  language: string[] | null;
   sort: PublicBookSort;
 }
 
@@ -21,6 +27,7 @@ export const NO_CATALOGUE_FILTERS: CatalogueFilterValues = {
   tag: null,
   format: null,
   series: null,
+  language: null,
   sort: PublicBookSort.title_asc,
 };
 
@@ -32,12 +39,14 @@ export function catalogueParams(values: CatalogueFilterValues): {
   tags?: string;
   format?: BookFormat;
   series?: string;
+  language?: string[];
   sort: PublicBookSort;
 } {
   return {
     tags: values.tag === null ? undefined : String(values.tag.id),
     format: values.format ?? undefined,
     series: values.series ?? undefined,
+    language: values.language ?? undefined,
     sort: values.sort,
   };
 }
@@ -52,16 +61,17 @@ const SORT_LABELS: Record<PublicBookSort, MessageKey> = {
   [PublicBookSort.series]: "sort.series",
 };
 
-/** The two fields of a record the tag and series choices are read off. */
+/** The fields of a record the tag, series and language choices are read off. */
 interface Faceted {
   tags?: PublicTagOut[];
   series_name?: string | null;
+  language?: string | null;
 }
 
 interface CatalogueFiltersProps {
   value: CatalogueFilterValues;
   onChange: (next: CatalogueFilterValues) => void;
-  /** The records loaded so far, which the tag and series choices are read off. */
+  /** The records loaded so far, which the tag, series and language choices are read off. */
   books: readonly Faceted[];
   /** A filter only one catalogue has, drawn after the shared ones. */
   children?: ReactNode;
@@ -75,7 +85,7 @@ interface CatalogueFiltersProps {
  * listings refuse the rest for one reason: a filter or a sort over a withheld
  * column reads that column one request at a time.
  *
- * **The tag and series choices come from the records already loaded**, as no
+ * **The tag, series and language choices come from the records already loaded**, as no
  * route a reader without an account may call lists the tags. So the choices
  * grow as more pages load, and the one chosen stays offered when the list it
  * narrowed no longer shows it.
@@ -87,7 +97,7 @@ export default function CatalogueFilters({
   children,
 }: CatalogueFiltersProps) {
   const { t, locale } = useTranslation();
-  const { tags, series } = choicesOf(books, value);
+  const { tags, series, languages } = choicesOf(books, value, locale);
 
   return (
     <div
@@ -139,6 +149,20 @@ export default function CatalogueFilters({
         ))}
       </Choice>
       <Choice
+        label={t("public.fact.language")}
+        value={nameOfChosen(value.language, locale)}
+        onChange={(chosen) =>
+          onChange({ ...value, language: codesNamed(languages, chosen) })
+        }
+      >
+        <option value="">{t("catalogueFilters.anyLanguage")}</option>
+        {languages.map(({ name }) => (
+          <option key={name} value={name}>
+            {name}
+          </option>
+        ))}
+      </Choice>
+      <Choice
         label={t("library.sortLabel")}
         value={value.sort}
         onChange={(chosen) =>
@@ -183,8 +207,15 @@ function Choice({
   );
 }
 
+/** What each select offers. */
+interface Choices {
+  tags: PublicTagOut[];
+  series: string[];
+  languages: LanguageChoice[];
+}
+
 /**
- * The distinct tags and series of the loaded records, each sorted by name, the
+ * The distinct tags, series and languages of the loaded records, each sorted, the
  * chosen ones kept among them: a search that empties the list would otherwise
  * take the chosen option away and leave the select naming none while the
  * filter still narrows.
@@ -192,17 +223,78 @@ function Choice({
 function choicesOf(
   books: readonly Faceted[],
   chosen: CatalogueFilterValues,
-): { tags: PublicTagOut[]; series: string[] } {
+  locale: string,
+): Choices {
   const tags = new Map<number, PublicTagOut>(
     chosen.tag === null ? [] : [[chosen.tag.id, chosen.tag]],
   );
-  const series = new Set<string>(chosen.series === null ? [] : [chosen.series]);
   for (const book of books) {
     for (const tag of book.tags ?? []) tags.set(tag.id, tag);
-    if (book.series_name) series.add(book.series_name);
   }
   return {
     tags: [...tags.values()].toSorted((a, b) => a.name.localeCompare(b.name)),
-    series: [...series].toSorted((a, b) => a.localeCompare(b)),
+    series: distinct(
+      books.map((book) => book.series_name),
+      chosen.series,
+    ),
+    languages: languagesOf(
+      books.map((book) => book.language),
+      chosen.language,
+      locale,
+    ),
   };
+}
+
+/** One language a reader may pick: the name shown, and every code stored under it. */
+interface LanguageChoice {
+  name: string;
+  codes: string[];
+}
+
+/**
+ * One choice per name a reader sees, sorted by that name, the chosen codes
+ * among them. Keyed by the name rather than the code, since a catalogue holding
+ * `en` beside a MARC import's `eng` would otherwise offer "English" twice, each
+ * narrowing to half of it.
+ */
+function languagesOf(
+  codes: readonly (string | null | undefined)[],
+  chosen: string[] | null,
+  locale: string,
+): LanguageChoice[] {
+  const named = new Map<string, Set<string>>();
+  for (const code of [...(chosen ?? []), ...codes]) {
+    if (!code) continue;
+    const name = languageName(code, locale);
+    named.set(name, (named.get(name) ?? new Set<string>()).add(code));
+  }
+  const choices = [...named].map(([name, found]) => ({
+    name,
+    codes: [...found].toSorted((a, b) => a.localeCompare(b)),
+  }));
+  return choices.toSorted((a, b) => a.name.localeCompare(b.name));
+}
+
+/** The name the chosen codes are offered under, or "" for any language. */
+function nameOfChosen(codes: string[] | null, locale: string): string {
+  const code = codes?.[0];
+  return code === undefined ? "" : languageName(code, locale);
+}
+
+/** Every code stored under the language named, or none for any language. */
+function codesNamed(
+  languages: readonly LanguageChoice[],
+  name: string,
+): string[] | null {
+  return languages.find((language) => language.name === name)?.codes ?? null;
+}
+
+/** The distinct values present, the chosen one among them, sorted. */
+function distinct(
+  values: readonly (string | null | undefined)[],
+  chosen: string | null,
+): string[] {
+  const found = new Set<string>(chosen === null ? [] : [chosen]);
+  for (const value of values) if (value) found.add(value);
+  return [...found].toSorted((a, b) => a.localeCompare(b));
 }

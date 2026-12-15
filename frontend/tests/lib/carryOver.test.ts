@@ -15,7 +15,11 @@ import {
 import { TEXT_CEILINGS } from "../../src/lib/bookBounds";
 import {
   calendarDate,
+  NO_PRESET,
   nothingCarried,
+  readDeliveryPreset,
+  rememberDeliveryPreset,
+  type DeliveryPreset,
   readCarried,
   rememberCarried,
   withoutVanished,
@@ -175,6 +179,46 @@ describe("readCarried", () => {
   it("writes silently rather than failing the add when storage refuses", () => {
     whileStorageRefuses("setItem", () => {
       expect(() => rememberCarried(ME, EVERYTHING)).not.toThrow();
+    });
+  });
+});
+
+describe("the delivery preset", () => {
+  const PRESET: DeliveryPreset = {
+    collectionId: 3,
+    purchaseSource: "Hugendubel",
+    priceMinor: 1299,
+    currency: "EUR",
+    purchasedAt: "2026-12-01",
+  };
+
+  it("is kept for the account that set it and no other", () => {
+    rememberDeliveryPreset(ME, PRESET);
+
+    expect([readDeliveryPreset(ME), readDeliveryPreset(SOMEBODY_ELSE)]).toEqual(
+      [PRESET, NO_PRESET],
+    );
+  });
+
+  it("stores no key once cleared", () => {
+    rememberDeliveryPreset(ME, PRESET);
+    rememberDeliveryPreset(ME, NO_PRESET);
+
+    expect(localStorage.length).toBe(0);
+  });
+
+  it("reads a stored price or currency the endpoint refuses as none", () => {
+    localStorage.setItem(
+      "carryOver.delivery",
+      JSON.stringify({
+        [ME]: { ...PRESET, priceMinor: -5, currency: "euro" },
+      }),
+    );
+
+    expect(readDeliveryPreset(ME)).toEqual({
+      ...PRESET,
+      priceMinor: null,
+      currency: "",
     });
   });
 });

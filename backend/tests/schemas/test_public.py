@@ -129,6 +129,10 @@ WITHHELD: dict[str, str] = {
         "mark of the copy as `location` is, and withheld for its reason; library "
         "mode publishes a held copy's as `LibraryBookOut.call_numbers`"
     ),
+    "volume": (
+        "which part of the work this household's copy is, a detail of one copy "
+        "as `condition` is, and withheld for its reason"
+    ),
     "added_at": "when this household acquired it",
     "accession": (
         "the number on this household's label for the object, which is how it "

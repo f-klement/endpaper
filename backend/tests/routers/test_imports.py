@@ -1105,3 +1105,82 @@ class TestAFailureAfterARowMatchedABookThisImportCreatedAnswers500:
         res = upload(client, admin["headers"], csv_bytes(mort, mort), create_missing=True)
 
         assert res.status_code == 500
+
+
+def batch_rows(client, admin_headers) -> list[tuple[str, str | None, int, int]]:
+    """The admin's batch list, newest first: origin, who ran it, added, on the shelf."""
+    res = client.get("/api/imports/batches", headers=admin_headers)
+    assert res.status_code == 200, res.text
+    return [(row["origin"], row["run_by"], row["books_added"], row["books_on_shelf"]) for row in res.json()]
+
+
+def newest_batch(client, admin_headers) -> int:
+    """The id of the import batch the admin's list names first."""
+    return client.get("/api/imports/batches", headers=admin_headers).json()[0]["id"]
+
+
+class TestAnImportIsABatch:
+    """The Books one import creates are one batch in the admin's list; a Book it
+    only matched was here before it and is not counted."""
+
+    def test_the_books_an_import_creates_are_one_batch_and_a_matched_one_is_not_in_it(
+        self, client, admin, make_book
+    ):
+        make_book(admin["headers"], title="Dune")
+
+        upload(
+            client,
+            admin["headers"],
+            csv_bytes(
+                goodreads_row("Dune", "read"), goodreads_row("Mort", "read"), goodreads_row("Eric", "read")
+            ),
+            create_missing=True,
+        )
+
+        assert batch_rows(client, admin["headers"]) == [("csv_import", "admin", 2, 2)]
+
+    def test_an_import_that_creates_nothing_records_no_batch(self, client, admin, make_book):
+        make_book(admin["headers"], title="Dune")
+
+        upload(client, admin["headers"], csv_bytes(goodreads_row("Dune", "read")), create_missing=True)
+
+        assert batch_rows(client, admin["headers"]) == []
+
+    def test_two_imports_are_two_batches(self, client, admin):
+        upload(client, admin["headers"], csv_bytes(goodreads_row("Mort", "read")), create_missing=True)
+        upload(client, admin["headers"], csv_bytes(goodreads_row("Eric", "read")), create_missing=True)
+
+        assert batch_rows(client, admin["headers"]) == [("csv_import", "admin", 1, 1)] * 2
+
+
+class TestTheBatchesAreListed:
+    def test_newest_first_with_who_ran_it_and_what_is_still_on_the_shelf(self, client, admin, member, db):
+        upload(
+            client,
+            member["headers"],
+            csv_bytes(goodreads_row("Mort", "read"), goodreads_row("Eric", "read")),
+            create_missing=True,
+        )
+        upload(client, admin["headers"], csv_bytes(goodreads_row("Sourcery", "read")), create_missing=True)
+        mort = next(book for book in db.query(Book).all() if book.title == "Mort")
+        client.delete(f"/api/books/{mort.id}", headers=admin["headers"])
+
+        assert batch_rows(client, admin["headers"]) == [
+            ("csv_import", "admin", 1, 1),
+            ("csv_import", "member", 2, 1),
+        ]
+
+    def test_another_member_s_private_book_is_not_counted_on_the_shelf(self, client, admin, member, db):
+        upload(
+            client,
+            member["headers"],
+            csv_bytes(goodreads_row("Mort", "read"), goodreads_row("Eric", "read")),
+            create_missing=True,
+        )
+        mort = next(book for book in db.query(Book).all() if book.title == "Mort")
+        client.patch(f"/api/books/{mort.id}/privacy", json={"is_private": True}, headers=member["headers"])
+
+        assert batch_rows(client, admin["headers"]) == [("csv_import", "member", 2, 1)]
+
+    def test_a_member_may_not_list_them(self, client, member):
+        assert client.get("/api/imports/batches", headers=member["headers"]).status_code == 403

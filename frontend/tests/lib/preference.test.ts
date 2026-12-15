@@ -82,6 +82,7 @@ const THE_KEYS_IN_READERS_BROWSERS = {
   carriedOwnership: "carryOver.ownership",
   carriedPurchaseSource: "carryOver.purchaseSource",
   carriedPurchasedAt: "carryOver.purchasedAt",
+  deliveryPreset: "carryOver.delivery",
   bookDetailSections: "bookDetailSections",
   settingsSections: "settingsSections",
 };

@@ -241,6 +241,10 @@ const KEYS: Record<string, readonly unknown[]> = {
   // register search above but under `/api/patron-search`, so a catalogue write
   // leaves it; a patron write drops it through `EVERY_PATRON_SEARCH`.
   findPatrons: patrons.getFindPatronsQueryKey({ q: "pat" }),
+  // The fields an admin defines for every patron, admin only. Under
+  // `/api/patrons`, so a catalogue write leaves it; only its own routes write
+  // one (`usePatronFieldDefinitions`).
+  listPatronFields: patrons.getListPatronFieldsQueryKey(),
   // The signed in patron's own loans. Under `/api/patron`, so a catalogue write
   // leaves it. `usePatronCard` asks it again after a renewal and replaces it
   // with the answer to the forgetting switch; `usePatron` removes it with
@@ -269,6 +273,19 @@ const KEYS: Record<string, readonly unknown[]> = {
   // the answer of an edit or a confirmed code into it and asks it again after
   // an email ask; `usePatron` removes it with `patronMe` when the token goes.
   patronContact: patron.getPatronContactQueryKey(),
+  // The signed in patron's whole card number and its bars, at home only.
+  // Under `/api/patron`, so a catalogue write leaves it; nothing writes it, and
+  // `usePatron` removes it with `patronMe` when the token goes.
+  patronLibraryCard: patron.getPatronLibraryCardQueryKey(),
+  // Whether the signed in patron has a due dates feed, at home only. Under
+  // `/api/patron`, so a catalogue write leaves it. `usePatronOwnDueFeed`
+  // writes its opens and stops into it, never the address; `usePatron` removes
+  // it with `patronMe` when the token goes.
+  patronDueFeed: patron.getPatronDueFeedQueryKey(),
+  // A due dates feed itself, fetched by a calendar app and never by the page,
+  // which builds no query on it. Under `/api/patron`, so a catalogue write
+  // leaves it.
+  dueDatesFeed: patron.getDueDatesFeedQueryKey("s3cret"),
   // The label sheets and the printer profiles. No write to the library can
   // make either stale; the admin's two saves write their answers into these
   // keys themselves (`useLabelSetup`).
@@ -403,6 +420,7 @@ const KEYS: Record<string, readonly unknown[]> = {
   // `/api/books`, so a catalogue write leaves it: only a harvest moves it, and
   // `useHarvestImport` asks it again after every apply and every refused read.
   resumableHarvest: imports.getResumableHarvestQueryKey(),
+  importBatches: imports.getImportBatchesQueryKey(),
   // The admin's list of scanning stations. Not under `/api/books`, so a
   // catalogue write leaves it; showing a code and revoking one refresh it
   // themselves, and a device joining is noticed by the list's own polling.
@@ -625,6 +643,9 @@ describe("the catalogue is everything derived from the books table", () => {
       // trashed moves the answer.
       "getScannedCopies",
       "getStats",
+      // The imports an admin may undo: each row counts what of its import is
+      // still on the shelf, so a trash or a restore moves it.
+      "importBatches",
       "listAuthorSuggestions",
       "listAuthors",
       "listBooks",

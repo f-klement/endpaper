@@ -959,6 +959,7 @@ _LABELS: Final[dict[str, str]] = {
     "publisher": "Publisher",
     "year": "Year",
     "description": "Description",
+    "contents_note": "Contents",
     "page_count": "Pages",
     "language": "Language",
     "categories": "Categories",
@@ -1165,6 +1166,19 @@ def _keep_the_printed_stamps(keeper: Book, losers: Sequence[Book]) -> None:
         keeper.spine_label_printed_at = max(printed)
 
 
+def _clear_a_mixed_batch(keeper: Book, losers: Sequence[Book]) -> None:
+    """Take the survivor out of its import batch when a loser was not in it.
+
+    `book_columns.ROW_KEEPING` keeps the survivor's own stamp, which holds only
+    while every row folded in came from the same import. A loser from before
+    the import, or from another one, brings rows the batch never added, and
+    trashing the batch (`routers.books.trash_import_batch`) would then trash
+    them with it. Cleared rather than kept, so the undo leaves the survivor.
+    """
+    if any(loser.import_batch_id != keeper.import_batch_id for loser in losers):
+        keeper.import_batch_id = None
+
+
 # ── The door ──────────────────────────────────────────────────────────────────
 
 
@@ -1230,6 +1244,7 @@ def fold(db: Session, keeper: Book, losers: Sequence[Book]) -> frozenset[int]:
     # and a dropped number follow.
     _keep_a_dropped_number(db, keeper, losers)
     _keep_the_printed_stamps(keeper, losers)
+    _clear_a_mixed_batch(keeper, losers)
     _take_the_losers_label(db, keeper, losers)
     collapse = _collapse(db, keeper, losers)
     lost = _snapshot(collapse)

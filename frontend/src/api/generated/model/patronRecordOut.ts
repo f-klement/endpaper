@@ -34,6 +34,7 @@ export interface PatronRecordOut {
   open_loans: RecordLoanOut[];
   owed_minor: number;
   paid_by_others: PaidByAnotherOut[];
+  preferred_name?: string | null;
   refused_requests: RefusedRequestOut[];
   renews_free: boolean;
   surname: string;

@@ -13,6 +13,7 @@ import { Page, PageHeader, PatronForm, SearchBar } from "../components";
 import { useLibraryMode } from "../../app/hooks";
 import {
   usePatronCategories,
+  usePatronFields,
   usePatronSearch,
   useRegisterPatron,
   type UsePatronSearchResult,
@@ -515,6 +516,7 @@ function OpenForm({
   const categories = usePatronCategories(
     libraryMode && editing.kind !== "closed",
   );
+  const fields = usePatronFields(editing.kind !== "closed");
   if (editing.kind === "closed") return null;
   if (editing.kind === "new") {
     return (
@@ -534,6 +536,7 @@ function OpenForm({
         }
         onClose={onClose}
         categories={categories}
+        fields={fields}
       />
     );
   }
@@ -550,6 +553,11 @@ function OpenForm({
       isSaving={writes.isUpdating}
       error={writes.updateError}
       initialForgets={patron.forgets_returned_loans ?? false}
+      initialMails={{
+        wants_pickup_mail: patron.wants_pickup_mail ?? true,
+        wants_due_soon_mail: patron.wants_due_soon_mail ?? true,
+        wants_expiry_mail: patron.wants_expiry_mail ?? true,
+      }}
       onSubmit={(body) =>
         writes.update(patron, body, (saved) => {
           onClose();
@@ -558,6 +566,7 @@ function OpenForm({
       }
       onClose={onClose}
       categories={categories}
+      fields={fields}
     />
   );
 }

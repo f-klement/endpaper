@@ -859,8 +859,10 @@ class TestAForgottenPassword:
 
 CARD = "/api/patron/loans"
 FORGETTING = "/api/patron/forgetting"
+NOTICES = "/api/patron/notices"
+_NOTICE_FIELDS = ("wants_pickup_mail", "wants_due_soon_mail", "wants_expiry_mail")
 
-#: What a patron's own card may never say, of them or of a copy: contact
+#: What the loans card (`/api/patron/loans`) may never say, of them or of a copy: contact
 #: details, the card number, the fee category (ticket 841), where a copy stands, and who
 #: charged, took, waived, gave back or voided money, or why (ticket 831, owner Q144);
 #: who declared a loan lost or recorded its claim, and where a replacement's
@@ -1251,6 +1253,36 @@ class TestMyCard:
         assert (res.status_code, res.json()["forgets_returned_loans"]) == (200, True)
         assert db.get(Loan, loan).loaned_to_patron_id is None
 
+    def test_a_patron_turns_off_a_courtesy_mail_and_the_desk_reads_it(self, client, admin, db, two):
+        res = client.put(
+            NOTICES,
+            json={"wants_pickup_mail": True, "wants_due_soon_mail": False, "wants_expiry_mail": True},
+            headers=_session(client, "anna.k"),
+        )
+
+        record = client.get(f"/api/patrons/{two[0]}", headers=admin["headers"] | HTTPS).json()
+        assert (res.json()["notices"]["wants_due_soon_mail"], record["wants_due_soon_mail"]) == (False, False)
+
+    def test_the_desk_turns_off_a_courtesy_mail_and_the_patron_reads_it(self, client, admin, db, two):
+        client.patch(
+            f"/api/patrons/{two[0]}", json={"wants_pickup_mail": False}, headers=admin["headers"] | HTTPS
+        )
+
+        notices = client.get(CARD, headers=_session(client, "anna.k")).json()["notices"]
+        assert notices == {"wants_pickup_mail": False, "wants_due_soon_mail": True, "wants_expiry_mail": True}
+
+    def test_a_session_opened_at_a_lectern_may_not_change_the_mails(self, client, admin, db, two):
+        hall = _lectern_token(client, admin)
+        headers = _bearer(_sign_in_at(client, hall)) | _at(hall)
+
+        res = client.put(NOTICES, json=dict.fromkeys(_NOTICE_FIELDS, False), headers=headers)
+
+        db.expire_all()
+        patron = db.get(Patron, two[0])
+        assert res.status_code == 403
+        kept = {field: getattr(patron, field) for field in _NOTICE_FIELDS}
+        assert kept == dict.fromkeys(_NOTICE_FIELDS, True)
+
     def test_no_card_response_carries_contact_card_number_category_or_place(self, client, admin, db, two):
         loan = _lend(db, admin["user"]["id"], two[0], "Out", location="Hall B")
         # The category's own terms, so the card's limits are read through it.
@@ -1264,6 +1296,7 @@ class TestMyCard:
             client.get(CARD, headers=headers).text,
             client.post(f"{CARD}/{loan}/renew", headers=headers).text,
             client.put(FORGETTING, json={"forgets_returned_loans": False}, headers=headers).text,
+            client.put(NOTICES, json=dict.fromkeys(_NOTICE_FIELDS, False), headers=headers).text,
         ]
 
         values = (
@@ -1315,8 +1348,9 @@ def _category_of(db, patron_id: int) -> int:
 def _fields_served_under_a_session() -> set[str]:
     """Every field name of every model a session route answers with, nested models included.
 
-    Less the contact routes', which exist to serve a patron their own contact at
-    home and are pinned by `TestMyContact`.
+    Less the contact routes' and the library card's, which exist to serve a
+    patron their own contact and whole card number at home and are pinned by
+    `TestMyContact` and `TestMyCardOnMyPhone`.
     """
     seen: set[str] = set()
     pending = [
@@ -1325,6 +1359,7 @@ def _fields_served_under_a_session() -> set[str]:
         if isinstance(route, APIRoute)
         and route.response_model is not None
         and not route.path.startswith(CONTACT)
+        and (route.path, route.methods) != (LIBRARY_CARD, {"GET"})
     ]
     assert len(pending) >= 3
     while pending:
@@ -3026,3 +3061,176 @@ class TestTheMessageLog:
         _forgot(client, "anna.k")
 
         assert _logged(db) == []
+
+
+LIBRARY_CARD = "/api/patron/library-card"
+FEED = "/api/patron/due-dates-feed"
+DUE_DATES = "/api/patron/due-dates"
+CHANGE = {"old_password": GOOD, "password": NEW, "password_again": NEW}
+
+
+def _home_only_routes() -> list[tuple[str, str]]:
+    return [(method, path) for method, path in _session_routes() if path in {LIBRARY_CARD, FEED}]
+
+
+def _subscribe(client, headers) -> str:
+    res = client.post(FEED, headers=headers)
+    assert res.status_code == 200, res.text
+    return res.json()["path"]
+
+
+def _events(client, path) -> list[tuple[str, str]]:
+    """The feed at `path` as each event's day and summary, fetched as a calendar app does: no session."""
+    res = client.get(path, headers=HTTPS)
+    assert (res.status_code, res.headers["content-type"].split(";")[0]) == (200, "text/calendar"), res.text
+    lines = res.text.replace("\r\n ", "").split("\r\n")
+    days = [line.removeprefix("DTSTART;VALUE=DATE:") for line in lines if line.startswith("DTSTART;")]
+    summaries = [line.removeprefix("SUMMARY:") for line in lines if line.startswith("SUMMARY:")]
+    return list(zip(days, summaries, strict=True))
+
+
+def _due(when: datetime) -> tuple[str, str]:
+    """A day as the feed names it and as the English due soon line writes it."""
+    return when.strftime("%Y%m%d"), f"{when.day} {when:%B} {when.year}"
+
+
+class TestMyCardOnMyPhone:
+    def test_a_patron_at_home_reads_their_whole_card_and_its_bars(self, client, joined):
+        res = client.get(LIBRARY_CARD, headers=_session(client))
+
+        # Code 128 B for `C1`, a bar first: the start, `C`, `1`, the check symbol, the stop.
+        start, c, one, check = [2, 1, 1, 2, 1, 4], [1, 3, 1, 3, 2, 1], [1, 2, 3, 2, 2, 1], [1, 1, 2, 4, 1, 2]
+        stop = [2, 3, 3, 1, 1, 1, 2]
+        assert res.json() == {"card_number": "C1", "bars": start + c + one + check + stop}
+
+    def test_the_card_and_the_feed_routes_are_a_403_to_a_session_opened_at_a_lectern(
+        self, client, admin, db, joined
+    ):
+        hall = _lectern_token(client, admin)
+        headers = _bearer(_sign_in_at(client, hall)) | _at(hall)
+
+        routes = _home_only_routes()
+
+        answers = {client.request(method, path, headers=headers).status_code for method, path in routes}
+
+        assert answers == {403}
+        assert {method for method, _ in routes} == {"GET", "POST", "DELETE"}
+        assert db.scalars(select(PatronAccount.due_feed_digest)).one() is None
+
+
+class TestMyDueDatesFeed:
+    def test_the_feed_lists_the_patrons_own_open_loans_on_their_due_days(self, client, admin, db, two):
+        adder = admin["user"]["id"]
+        due = db.get(Loan, _lend(db, adder, two[0], "Anna's out")).due_at
+        _lend(db, adder, two[0], "Anna's back", back_days_ago=2)
+        _lend(db, adder, two[1], "Ben's out")
+        day, written = _due(due)
+
+        events = _events(client, _subscribe(client, _session(client, "anna.k")))
+
+        assert events == [(day, f"Anna's out: due {written}")]
+
+    def test_two_subscribed_patrons_each_read_only_their_own_loans(self, client, admin, db, library):
+        adder = admin["user"]["id"]
+        # A patron with no account first, so no patron's id equals its account's.
+        walk_in = _patron(client, admin, db, "C0", "Walk In")
+        anna = _patron(client, admin, db, "C1", "Anna Kern", "anna.k")
+        ben = _patron(client, admin, db, "C2", "Ben Ode", "ben.o")
+        _lend(db, adder, walk_in, "Walk in's out")
+        _lend(db, adder, ben, "Ben's out")
+        day, written = _due(db.get(Loan, _lend(db, adder, anna, "Anna's out")).due_at)
+        paths = [_subscribe(client, _session(client, name)) for name in ("anna.k", "ben.o")]
+
+        feeds = [_events(client, path) for path in paths]
+
+        assert feeds == [[(day, f"Anna's out: due {written}")], [(day, f"Ben's out: due {written}")]]
+
+    def test_a_copy_removed_since_is_listed_untitled(self, client, admin, db, two):
+        loan = db.get(Loan, _lend(db, admin["user"]["id"], two[0], "Gone now"))
+        loan.book.deleted_at = now()
+        db.commit()
+        day, written = _due(loan.due_at)
+
+        events = _events(client, _subscribe(client, _session(client, "anna.k")))
+
+        assert events == [(day, f"Untitled: due {written}")]
+
+    def test_the_address_is_answered_once_and_the_state_never_names_it(self, client, joined):
+        headers = _session(client)
+        before = client.get(FEED, headers=headers).json()
+        path = _subscribe(client, headers)
+
+        after = client.get(FEED, headers=headers)
+
+        assert (before, after.json()) == ({"on": False, "path": None}, {"on": True, "path": None})
+        assert path.rsplit("/", 1)[1] not in after.text
+
+    def test_a_new_address_ends_the_one_before(self, client, joined):
+        headers = _session(client)
+        first = _subscribe(client, headers)
+        second = _subscribe(client, headers)
+
+        answers = [client.get(path, headers=HTTPS).status_code for path in (first, second)]
+
+        assert answers == [404, 200]
+
+    def test_stopping_the_feed_ends_its_address(self, client, joined):
+        headers = _session(client)
+        path = _subscribe(client, headers)
+
+        assert client.delete(FEED, headers=headers).status_code == 204
+        assert client.get(path, headers=HTTPS).status_code == 404
+        assert client.get(FEED, headers=headers).json()["on"] is False
+
+    def test_a_password_change_ends_the_feed(self, client, joined):
+        headers = _session(client)
+        path = _subscribe(client, headers)
+
+        assert client.post("/api/patron/password", json=CHANGE, headers=headers).status_code == 204
+        assert client.get(path, headers=HTTPS).status_code == 404
+
+    def test_a_reset_ends_the_feed(self, client, admin, joined, mail):
+        path = _subscribe(client, _session(client))
+
+        assert _reset(client, _desk_slip(client, admin, joined)).status_code == 204
+        assert client.get(path, headers=HTTPS).status_code == 404
+
+    def test_the_stored_digest_opens_nothing(self, client, db, joined):
+        path = _subscribe(client, _session(client))
+        stored = db.scalars(select(PatronAccount.due_feed_digest)).one()
+
+        assert client.get(f"{DUE_DATES}/{stored}", headers=HTTPS).status_code == 404
+        assert client.get(path, headers=HTTPS).status_code == 200
+
+    def test_the_feed_is_never_kept_by_a_cache(self, client, joined):
+        path = _subscribe(client, _session(client))
+
+        assert client.get(path, headers=HTTPS).headers["cache-control"] == "private, no-store"
+
+    def test_outside_library_mode_the_address_is_not_found(self, client, db, joined):
+        path = _subscribe(client, _session(client))
+        settings_store.set_value(db, SettingKey.LIBRARY_MODE, "false")
+
+        assert client.get(path, headers=HTTPS).status_code == 404
+
+    def test_misses_count_nowhere_so_a_stranger_never_holds_a_live_feed_shut(
+        self, client, joined, monkeypatch
+    ):
+        two = SlidingWindowLimiter(RateLimit(max_attempts=2, window_seconds=3600))
+        monkeypatch.setattr(routers.patron, "due_feed_limiter", two)
+        path = _subscribe(client, _session(client))
+
+        nothing = [f"{DUE_DATES}/nothing{index}" for index in range(3)]
+
+        codes = [client.get(where, headers=HTTPS).status_code for where in [*nothing, path]]
+
+        assert codes == [404, 404, 404, 200]
+
+    def test_a_live_feed_is_limited_per_feed(self, client, joined, monkeypatch):
+        two = SlidingWindowLimiter(RateLimit(max_attempts=2, window_seconds=3600))
+        monkeypatch.setattr(routers.patron, "due_feed_limiter", two)
+        path = _subscribe(client, _session(client))
+
+        codes = [client.get(where, headers=HTTPS).status_code for where in (path, path, f"{path}x", path)]
+
+        assert codes == [200, 200, 404, 429]

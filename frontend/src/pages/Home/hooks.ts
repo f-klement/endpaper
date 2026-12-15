@@ -47,6 +47,7 @@ import {
   useListLocations,
   useListBooksInfinite,
   useListTags,
+  useSelectScanned,
 } from "../../api/generated/endpoints/books/books";
 import { useListCollections } from "../../api/generated/endpoints/collections/collections";
 import { useMyOverdue as useMyOverdueQuery } from "../../api/generated/endpoints/loans/loans";
@@ -77,6 +78,7 @@ import {
   type LocationOut,
   type OverdueSender,
   type PageBookOut,
+  type ScannedListOut,
   type SenderHealth,
   type SettingsOut,
   type TagOut,
@@ -416,9 +418,16 @@ export interface UseBookSelectionResult {
   toggle: (bookId: number) => void;
   selectAll: (bookIds: number[]) => void;
   clear: () => void;
+  /** Add the copies a scanned or pasted list of codes names to the selection. */
+  selectListed: (codes: string[]) => void;
+  /** What the last list named, null until one answers. */
+  listed: ScannedListOut | null;
+  isListing: boolean;
+  listError: unknown;
 
   apply: (ownership: OwnershipStatus) => void;
   /** Any of the other bulk verbs: tagging, status, location, collection,
+   * the copy details,
    * deletion. */
   run: (action: BulkAction, value?: string | number) => void;
   isApplying: boolean;
@@ -472,6 +481,15 @@ export function useBookSelection(): UseBookSelectionResult {
     },
   });
 
+  // A list adds to the selection rather than replacing it, so a shelf can be
+  // scanned in several batches. Writes nothing on the server.
+  const listing = useSelectScanned({
+    mutation: {
+      onSuccess: (found) =>
+        setSelected((current) => new Set([...current, ...found.book_ids])),
+    },
+  });
+
   const run = useCallback(
     (action: BulkAction, value?: string | number) => {
       if (selected.size === 0) return;
@@ -486,7 +504,8 @@ export function useBookSelection(): UseBookSelectionResult {
     setIsSelecting(false);
     setSelected(new Set());
     general.reset();
-  }, [general]);
+    listing.reset();
+  }, [general, listing]);
 
   return {
     isSelecting,
@@ -504,6 +523,12 @@ export function useBookSelection(): UseBookSelectionResult {
     // has seen would send ids the reader never looked at.
     selectAll: (bookIds) => setSelected(new Set(bookIds)),
     clear: () => setSelected(new Set()),
+    selectListed: (codes) => {
+      if (codes.length > 0) listing.mutate({ data: { codes } });
+    },
+    listed: listing.data ?? null,
+    isListing: listing.isPending,
+    listError: listing.error,
 
     // Ownership used to go to a second endpoint with an identical body and an
     // identical result. It is the same verb as the rest now.

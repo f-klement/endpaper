@@ -3935,6 +3935,18 @@ class TestEachCopyEventIsCounted:
         assert res.status_code == 200, res.text
         assert self._counted(db) == ["added", "damaged"]
 
+    def test_a_copy_marked_damaged_in_bulk_is_counted_damaged(self, client, admin, make_book, db):
+        book = make_book(admin["headers"], ownership="owned")
+
+        res = client.post(
+            "/api/books/bulk",
+            json={"book_ids": [book["id"]], "action": "set_condition", "value": "damaged"},
+            headers=admin["headers"],
+        )
+
+        assert res.status_code == 200, res.text
+        assert self._counted(db) == ["added", "damaged"]
+
     def test_a_copy_withdrawn_with_a_reason_is_counted_under_it(self, client, admin, make_book, db):
         book = make_book(admin["headers"], ownership="owned")
 

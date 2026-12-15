@@ -233,6 +233,28 @@ class TestOnlyPublicRowsAreShown:
         assert response.json()["title"] == "Public Book"
 
 
+class TestTheSearchFindsABookByItsContentsNote:
+    """Owner, Q365: the visit page's search box reads the contents note too."""
+
+    def test_a_title_in_a_public_books_note_finds_it(self, client, db, station, shelf):
+        _library(db)
+        db.get(Book, shelf["public"]).contents_note = "The gift of the magi ; The ransom of Red Chief"
+        db.commit()
+
+        found = items(client.get(BOOKS, params={"q": "ransom of red"}, headers=station))
+
+        assert [book["id"] for book in found] == [shelf["public"]]
+
+    def test_the_station_members_own_private_note_is_not_found(self, client, db, station, shelf):
+        """The station's member owns the private book; the room's view is the
+        public one all the same."""
+        _library(db)
+        db.get(Book, shelf["private"]).contents_note = "The secret garden party"
+        db.commit()
+
+        assert items(client.get(BOOKS, params={"q": "secret garden"}, headers=station)) == []
+
+
 class TestTheCopiesOnTheShelves:
     def test_a_lent_copy_is_counted_and_not_in(self, client, db, admin, station, shelf):
         _library(db)
@@ -520,6 +542,18 @@ class TestTheSortIsThePublicOne:
     def test_newest_is_refused(self, client, db, station, shelf):
         _library(db)
         assert client.get(BOOKS, params={"sort": "newest"}, headers=station).status_code == 422
+
+
+class TestTheLanguageFilter:
+    def test_it_keeps_the_titles_catalogued_in_that_language(self, client, db, admin, station):
+        _library(db)
+        german = Book(title="Der Process", language="de", added_by_user_id=admin["user"]["id"])
+        db.add_all([german, Book(title="The Trial", language="en", added_by_user_id=admin["user"]["id"])])
+        db.commit()
+
+        found = items(client.get(BOOKS, params={"language": "de"}, headers=station))
+
+        assert [row["id"] for row in found] == [german.id]
 
 
 class TestEveryVisitRouteIsGated:

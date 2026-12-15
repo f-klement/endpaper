@@ -24,4 +24,9 @@ export const BulkAction = {
   set_collection: "set_collection",
   delete: "delete",
   assign_accession: "assign_accession",
+  set_condition: "set_condition",
+  set_lending: "set_lending",
+  set_format: "set_format",
+  set_purchase_source: "set_purchase_source",
+  set_purchased_at: "set_purchased_at",
 } as const;

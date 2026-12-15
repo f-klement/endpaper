@@ -35,5 +35,6 @@ export interface FeatureFlagsOut {
   google_books_ready?: boolean;
   library_mode?: boolean;
   patron_accounts_offered?: boolean;
+  public_availability_shown?: boolean;
   public_catalogue_published?: boolean;
 }

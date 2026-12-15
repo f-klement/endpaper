@@ -30,6 +30,8 @@ import type {
   PatronCodeOut,
   PatronCreate,
   PatronExportOut,
+  PatronFieldIn,
+  PatronFieldOut,
   PatronFind,
   PatronFindOut,
   PatronInvite,
@@ -1756,6 +1758,462 @@ export function usePlanCards<
   return withQueryKey(query, queryOptions.queryKey);
 }
 
+export const getListPatronFieldsUrl = () => {
+  return `/api/patrons/fields`;
+};
+
+/**
+ * The fields an admin defined for every patron (ticket 880), by name.
+ * @summary List Patron Fields
+ */
+export const listPatronFields = async (
+  options?: Parameters<typeof customFetch>[1],
+): Promise<PatronFieldOut[]> => {
+  return customFetch<PatronFieldOut[]>(getListPatronFieldsUrl(), {
+    ...options,
+    method: "GET",
+  });
+};
+
+export const getListPatronFieldsQueryKey = () => {
+  return [`/api/patrons/fields`] as const;
+};
+
+export const getListPatronFieldsQueryOptions = <
+  TData = Awaited<ReturnType<typeof listPatronFields>>,
+  TError = Refusal,
+>(options?: {
+  query?: Partial<
+    UseQueryOptions<Awaited<ReturnType<typeof listPatronFields>>, TError, TData>
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}) => {
+  const { query: queryOptions, request: requestOptions } = options ?? {};
+
+  const queryKey = queryOptions?.queryKey ?? getListPatronFieldsQueryKey();
+
+  const queryFn: QueryFunction<
+    Awaited<ReturnType<typeof listPatronFields>>
+  > = ({ signal }) => listPatronFields({ signal, ...requestOptions });
+
+  return { queryKey, queryFn, ...queryOptions } as UseQueryOptions<
+    Awaited<ReturnType<typeof listPatronFields>>,
+    TError,
+    TData
+  > & { queryKey: DataTag<QueryKey, TData, TError> };
+};
+
+export type ListPatronFieldsQueryResult = NonNullable<
+  Awaited<ReturnType<typeof listPatronFields>>
+>;
+export type ListPatronFieldsQueryError = Refusal;
+
+/**
+ * The fields an admin defined for every patron (ticket 880), by name.
+ * @summary List Patron Fields
+ */
+export function useListPatronFields<
+  TData = Awaited<ReturnType<typeof listPatronFields>>,
+  TError = Refusal,
+>(
+  options: {
+    query: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof listPatronFields>>,
+        TError,
+        TData
+      >
+    > &
+      Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof listPatronFields>>,
+          TError,
+          Awaited<ReturnType<typeof listPatronFields>>
+        >,
+        "initialData"
+      >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): DefinedUseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * The fields an admin defined for every patron (ticket 880), by name.
+ * @summary List Patron Fields
+ */
+export function useListPatronFields<
+  TData = Awaited<ReturnType<typeof listPatronFields>>,
+  TError = Refusal,
+>(
+  options?: {
+    query?: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof listPatronFields>>,
+        TError,
+        TData
+      >
+    > &
+      Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof listPatronFields>>,
+          TError,
+          Awaited<ReturnType<typeof listPatronFields>>
+        >,
+        "initialData"
+      >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * The fields an admin defined for every patron (ticket 880), by name.
+ * @summary List Patron Fields
+ */
+export function useListPatronFields<
+  TData = Awaited<ReturnType<typeof listPatronFields>>,
+  TError = Refusal,
+>(
+  options?: {
+    query?: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof listPatronFields>>,
+        TError,
+        TData
+      >
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * The fields an admin defined for every patron (ticket 880), by name.
+ * @summary List Patron Fields
+ */
+export function useListPatronFields<
+  TData = Awaited<ReturnType<typeof listPatronFields>>,
+  TError = Refusal,
+>(
+  options?: {
+    query?: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof listPatronFields>>,
+        TError,
+        TData
+      >
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+} {
+  const queryOptions = getListPatronFieldsQueryOptions(options);
+
+  const query = useQuery(queryOptions, queryClient) as UseQueryResult<
+    TData,
+    TError
+  > & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+export const getCreatePatronFieldUrl = () => {
+  return `/api/patrons/fields`;
+};
+
+/**
+ * Define a field for every patron. 409 `field_name_taken` for a name in
+ * use, and `fields_full` past `PATRON_FIELDS_MAX`.
+ * @summary Create Patron Field
+ */
+export const createPatronField = async (
+  patronFieldIn: PatronFieldIn,
+  options?: Parameters<typeof customFetch>[1],
+): Promise<PatronFieldOut> => {
+  return customFetch<PatronFieldOut>(getCreatePatronFieldUrl(), {
+    ...options,
+    method: "POST",
+    headers: getHeaders(
+      { "Content-Type": "application/json" },
+      options?.headers,
+    ),
+    body: JSON.stringify(patronFieldIn),
+  });
+};
+
+export const getCreatePatronFieldMutationKey = () =>
+  ["createPatronField"] as const;
+
+export const getCreatePatronFieldMutationOptions = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof createPatronField>>,
+    TError,
+    CreatePatronFieldMutationVariables,
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof createPatronField>>,
+  TError,
+  CreatePatronFieldMutationVariables,
+  TContext
+> => {
+  const mutationKey = getCreatePatronFieldMutationKey();
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof createPatronField>>,
+    CreatePatronFieldMutationVariables
+  > = (props) => {
+    const { data } = props ?? {};
+
+    return createPatronField(data, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type CreatePatronFieldMutationResult = NonNullable<
+  Awaited<ReturnType<typeof createPatronField>>
+>;
+export type CreatePatronFieldMutationBody = PatronFieldIn;
+export type CreatePatronFieldMutationError = Refusal | HTTPValidationError;
+export type CreatePatronFieldMutationVariables = { data: PatronFieldIn };
+
+/**
+ * Define a field for every patron. 409 `field_name_taken` for a name in
+ * use, and `fields_full` past `PATRON_FIELDS_MAX`.
+ * @summary Create Patron Field
+ */
+export const useCreatePatronField = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(
+  options?: {
+    mutation?: UseMutationOptions<
+      Awaited<ReturnType<typeof createPatronField>>,
+      TError,
+      CreatePatronFieldMutationVariables,
+      TContext
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseMutationResult<
+  Awaited<ReturnType<typeof createPatronField>>,
+  TError,
+  CreatePatronFieldMutationVariables,
+  TContext
+> => {
+  return useMutation(getCreatePatronFieldMutationOptions(options), queryClient);
+};
+export const getDeletePatronFieldUrl = (fieldId: number) => {
+  return `/api/patrons/fields/${fieldId}`;
+};
+
+/**
+ * Delete a field and every patron's value of it (`patrons.delete_field`).
+ * @summary Delete Patron Field
+ */
+export const deletePatronField = async (
+  fieldId: number,
+  options?: Parameters<typeof customFetch>[1],
+): Promise<void> => {
+  return customFetch<void>(getDeletePatronFieldUrl(fieldId), {
+    ...options,
+    method: "DELETE",
+  });
+};
+
+export const getDeletePatronFieldMutationKey = () =>
+  ["deletePatronField"] as const;
+
+export const getDeletePatronFieldMutationOptions = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof deletePatronField>>,
+    TError,
+    DeletePatronFieldMutationVariables,
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof deletePatronField>>,
+  TError,
+  DeletePatronFieldMutationVariables,
+  TContext
+> => {
+  const mutationKey = getDeletePatronFieldMutationKey();
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof deletePatronField>>,
+    DeletePatronFieldMutationVariables
+  > = (props) => {
+    const { fieldId } = props ?? {};
+
+    return deletePatronField(fieldId, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type DeletePatronFieldMutationResult = NonNullable<
+  Awaited<ReturnType<typeof deletePatronField>>
+>;
+
+export type DeletePatronFieldMutationError = Refusal | HTTPValidationError;
+export type DeletePatronFieldMutationVariables = { fieldId: number };
+
+/**
+ * Delete a field and every patron's value of it (`patrons.delete_field`).
+ * @summary Delete Patron Field
+ */
+export const useDeletePatronField = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(
+  options?: {
+    mutation?: UseMutationOptions<
+      Awaited<ReturnType<typeof deletePatronField>>,
+      TError,
+      DeletePatronFieldMutationVariables,
+      TContext
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseMutationResult<
+  Awaited<ReturnType<typeof deletePatronField>>,
+  TError,
+  DeletePatronFieldMutationVariables,
+  TContext
+> => {
+  return useMutation(getDeletePatronFieldMutationOptions(options), queryClient);
+};
+export const getRenamePatronFieldUrl = (fieldId: number) => {
+  return `/api/patrons/fields/${fieldId}`;
+};
+
+/**
+ * Rename a field; every patron's value keeps it. 409 `field_name_taken` as on defining one.
+ * @summary Rename Patron Field
+ */
+export const renamePatronField = async (
+  fieldId: number,
+  patronFieldIn: PatronFieldIn,
+  options?: Parameters<typeof customFetch>[1],
+): Promise<PatronFieldOut> => {
+  return customFetch<PatronFieldOut>(getRenamePatronFieldUrl(fieldId), {
+    ...options,
+    method: "PATCH",
+    headers: getHeaders(
+      { "Content-Type": "application/json" },
+      options?.headers,
+    ),
+    body: JSON.stringify(patronFieldIn),
+  });
+};
+
+export const getRenamePatronFieldMutationKey = () =>
+  ["renamePatronField"] as const;
+
+export const getRenamePatronFieldMutationOptions = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof renamePatronField>>,
+    TError,
+    RenamePatronFieldMutationVariables,
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof renamePatronField>>,
+  TError,
+  RenamePatronFieldMutationVariables,
+  TContext
+> => {
+  const mutationKey = getRenamePatronFieldMutationKey();
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof renamePatronField>>,
+    RenamePatronFieldMutationVariables
+  > = (props) => {
+    const { fieldId, data } = props ?? {};
+
+    return renamePatronField(fieldId, data, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type RenamePatronFieldMutationResult = NonNullable<
+  Awaited<ReturnType<typeof renamePatronField>>
+>;
+export type RenamePatronFieldMutationBody = PatronFieldIn;
+export type RenamePatronFieldMutationError = Refusal | HTTPValidationError;
+export type RenamePatronFieldMutationVariables = {
+  fieldId: number;
+  data: PatronFieldIn;
+};
+
+/**
+ * Rename a field; every patron's value keeps it. 409 `field_name_taken` as on defining one.
+ * @summary Rename Patron Field
+ */
+export const useRenamePatronField = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(
+  options?: {
+    mutation?: UseMutationOptions<
+      Awaited<ReturnType<typeof renamePatronField>>,
+      TError,
+      RenamePatronFieldMutationVariables,
+      TContext
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseMutationResult<
+  Awaited<ReturnType<typeof renamePatronField>>,
+  TError,
+  RenamePatronFieldMutationVariables,
+  TContext
+> => {
+  return useMutation(getRenamePatronFieldMutationOptions(options), queryClient);
+};
 export const getSearchPatronsUrl = () => {
   return `/api/patrons/search`;
 };
@@ -2217,6 +2675,8 @@ export const getUpdatePatronUrl = (patronId: number) => {
  * A new card number is refused as at registration, and **withdraws the old
  * one for good**, as a replacement does. The patron's own number sent back
  * unchanged is asked nothing, so a form that sends every field edits a name.
+ * A value sent for a field an admin defined is set, or cleared by null;
+ * one for a field that does not exist is a 409 `field_unavailable`.
  * Turning on "forgets returned loans" takes the patron off every loan already
  * back, at once, as it does from the patron's own card.
  *
@@ -2299,6 +2759,8 @@ export type UpdatePatronMutationVariables = {
  * A new card number is refused as at registration, and **withdraws the old
  * one for good**, as a replacement does. The patron's own number sent back
  * unchanged is asked nothing, so a form that sends every field edits a name.
+ * A value sent for a field an admin defined is set, or cleared by null;
+ * one for a field that does not exist is a 409 `field_unavailable`.
  * Turning on "forgets returned loans" takes the patron off every loan already
  * back, at once, as it does from the patron's own card.
  *

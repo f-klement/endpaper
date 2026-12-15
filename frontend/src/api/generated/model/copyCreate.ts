@@ -38,4 +38,5 @@ export interface CopyCreate {
   purchase_price_minor?: number | null;
   purchase_source?: string | null;
   purchased_at?: string | null;
+  volume?: string | null;
 }

@@ -152,6 +152,23 @@ describe("PatronsPage", () => {
     expect(screen.getByText(/^Out since /)).toBeInTheDocument();
   });
 
+  it("names which volume of a title the patron has out", async () => {
+    const loan = {
+      id: 3,
+      book_id: 42,
+      title: "Dune",
+      volume: "Bd. 3",
+      loaned_at: "2026-03-01T10:00:00Z",
+      due_at: null,
+    };
+    api.on(SEARCH, { body: [makePatron({ open_loans: [loan] })] }, "POST");
+    renderWithProviders(<PatronsPage isAdmin />);
+
+    searchFor("ada");
+
+    expect(await screen.findByText(/^Bd\. 3/)).toBeInTheDocument();
+  });
+
   it("puts the term in no URL, where a request log would keep it", async () => {
     api.on(SEARCH, { body: [makePatron()] }, "POST");
     renderWithProviders(<PatronsPage isAdmin />);
@@ -292,6 +309,26 @@ describe("PatronsPage", () => {
       city: "Wien",
       expires_on: "2099-12-31",
     });
+  });
+
+  it("opens the edit of a record with due soon mail off with that box unchecked", async () => {
+    api.on(
+      SEARCH,
+      { body: [makePatron({ wants_due_soon_mail: false })] },
+      "POST",
+    );
+    renderWithProviders(<PatronsPage isAdmin />);
+    const user = userEvent.setup();
+    searchFor("ada");
+
+    await user.click(await screen.findByRole("button", { name: "Edit" }));
+
+    expect(
+      screen.getByRole("checkbox", { name: "A loan is due soon" }),
+    ).not.toBeChecked();
+    expect(
+      screen.getByRole("checkbox", { name: "The registration ends soon" }),
+    ).toBeChecked();
   });
 
   it("says the patron was mailed which contact details changed", async () => {

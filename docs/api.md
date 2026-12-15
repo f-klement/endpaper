@@ -141,7 +141,7 @@ first would be a request for the book with id "authors".
 declaration order, so `/search` would otherwise be a request for the book with id
 "search". `/export` is there for the same reason.
 
-`q` matches title, author or ISBN, case-insensitively. `tags` is a comma-separated list of
+`q` matches title, author, ISBN or contents note, case-insensitively. `tags` is a comma-separated list of
 ids combined with **AND**; non-numeric entries are ignored. `status=unread` matches books
 with no `user_books` row as well as rows set to `unread`. `sort` accepts `title_asc`, `title_desc`, `author`, `year_asc`, `year_desc`, `newest` and
 `series`. Series order sorts by name then index, with unserialised books **last**: mixing
@@ -571,7 +571,7 @@ unique among uncopied rows so writing one could collide with a book already here
 Candidates are read only evidence. A Member selects one through `POST /enrich/apply` before
 its categories, series, Google Books volume id or Classifications reach the book. Automatic
 enrichment writes what Refresh Metadata writes, less the title: subtitle, author, publisher,
-year, description, language, page count and cover. Neither writes the others nor reports
+year, description, language, page count, contents note and cover. Neither writes the others nor reports
 them in `updated_fields`, because nobody chose the record. The volume id says which volume
 the book is, and a wrong one silently drops the book out of the store identifier backfill.
 The exception is a record found by the book's own Google Books volume id and carrying that
@@ -1574,6 +1574,12 @@ shows the card fee due, is mailed once with the end date, stamped on
 `patrons.expiry_notified_on`; a renewal moving the end makes it due a notice again. Its
 standing record is `expiry`, counted the same way.
 
+**A patron's choice of mails.** Each of the pickup, due soon and expiry notices passes over a
+patron who turned it off (`patrons.wants_pickup_mail`, `wants_due_soon_mail`,
+`wants_expiry_mail`, all on by default). The patron sets them with `PUT /api/patron/notices`,
+which takes all three and answers the card; an admin sends any of them on
+`PATCH /api/patrons/{id}`. The overdue notice has no such switch.
+
 **A channel's standing record** is `GET /api/settings/sender-health`, admin only, one
 `{sender, last_run_at, sent, reason, detail, failing_since, failures, broken}` per channel
 that is switched on, and one per patron notice (`patron_mail`, `pickup_ready`,
@@ -2451,7 +2457,7 @@ evaluated on the server, so a publish row left on while library mode is off serv
 
 | Method | Path | Access | Notes |
 |---|---|---|---|
-| GET | `/api/public/books` | **public** | Search the published catalogue. **404** when nothing is published |
+| GET | `/api/public/books` | **public** | Search the published catalogue, by text, tag, format, series and `language` (repeated, any of the codes), and `copy_in=true` for the titles with an owned copy in now. **404** when nothing is published, and for `copy_in` while the availability switch is off |
 | GET | `/api/public/books/{book_id}` | **public** | One record. **404** for a book that is private, trashed or absent |
 | GET | `/api/public/books/{book_id}/availability` | **public** | `on_shelf`, `on_loan` or `not_for_loan` for the title (`not_for_loan` when every such copy is on a reserved shelf), any copy the library owns and has in counting as on the shelf, an ebook or an audiobook file as much as a printed copy: the copies the catalogue in the building counts. **404** while its own switch is off, and for every reason the record route gives one |
 | POST | `/api/public/visits` | **public** | Counts one virtual visit (HRS7) and answers 204 with no body. Counts nothing when `Sec-Fetch-Site` is present and not `same-origin`, so another site's page cannot post it. Behind the same switches and rate limit. **A script can still raise the figure** within that limit: it is a count of page loads, not of people |
@@ -2614,8 +2620,10 @@ that would spend more is refused. One comparison costs **1 unit** through most i
 **8** through `dc.description`, which measured an order of magnitude dearer than the rest.
 `dc.subject` costs 8 plus one unit for each tag per book above one, averaged over the public
 catalogue, because it compares every tag of every book: 17 where books carry ten tags on
-average. `cql.serverChoice` and `bib.anywhere` compare three columns, so one
-comparison through either costs **3**.
+average. `cql.serverChoice` and `bib.anywhere` compare title, author and ISBN at 1 each and the
+contents note at 8, so one comparison through either costs **11** and a query holds at most
+five terms through them, the count `explain` states. A term is one comparison, counted as the
+next paragraph says: a phrase under `=` is one, however many words it holds.
 
 **`=` compares a term once; `any` and `all` compare once per word.** So
 `dc.description all "a study of the keepers of chartreuse windmills"` is eight words,

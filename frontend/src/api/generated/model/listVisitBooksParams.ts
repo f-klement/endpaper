@@ -14,6 +14,8 @@ export type ListVisitBooksParams = {
   tags?: string | null;
   format?: BookFormat | null;
   series?: string | null;
+  /** Only records catalogued in one of these language codes. Repeat for more than one. */
+  language?: string[] | null;
   sort?: PublicBookSort;
   /** Only the titles with an owned copy in now. */
   copy_in?: boolean;

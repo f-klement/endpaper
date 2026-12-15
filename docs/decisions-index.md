@@ -26,7 +26,7 @@ repeat the argument.
 <!-- index: begin -->
 | Section | Entry | Words |
 |---|---|---|
-|  | [Backend](decisions.md#backend) | 36,664 |
+|  | [Backend](decisions.md#backend) | 36,798 |
 | Backend | [`bcrypt` directly, not `passlib`](decisions.md#bcrypt-directly-not-passlib) | 98 |
 | Backend | [Settings are functions, not module constants](decisions.md#settings-are-functions-not-module-constants) | 59 |
 | Backend | [`DATA_DIR` exists at all](decisions.md#data_dir-exists-at-all) | 22 |
@@ -111,7 +111,7 @@ repeat the argument.
 | Backend | [A copy carries its own collection, and the group spans them](decisions.md#a-copy-carries-its-own-collection-and-the-group-spans-them) | 391 |
 | Backend | [A collection is not an import option, and not a grant scope](decisions.md#a-collection-is-not-an-import-option-and-not-a-grant-scope) | 162 |
 | Backend | [A copy is a row, not a count column](decisions.md#a-copy-is-a-row-not-a-count-column) | 480 |
-| Backend | [Deliberate copies and accidental duplicates are told apart by a token](decisions.md#deliberate-copies-and-accidental-duplicates-are-told-apart-by-a-token) | 154 |
+| Backend | [Deliberate copies and accidental duplicates are told apart by a token](decisions.md#deliberate-copies-and-accidental-duplicates-are-told-apart-by-a-token) | 288 |
 | Backend | [The copy group is a shared label, not a self-referencing foreign key](decisions.md#the-copy-group-is-a-shared-label-not-a-self-referencing-foreign-key) | 157 |
 | Backend | [The copy's cover file is copied, not shared](decisions.md#the-copys-cover-file-is-copied-not-shared) | 113 |
 | Backend | [`_create_book` frees every holder of the ISBN, not the first one](decisions.md#_create_book-frees-every-holder-of-the-isbn-not-the-first-one) | 302 |
@@ -912,7 +912,7 @@ repeat the argument.
 |  | [The Google adapter hands on a list, and the list is the split of the join](decisions.md#the-google-adapter-hands-on-a-list-and-the-list-is-the-split-of-the-join) | 156 |
 |  | [An id in the path is a 404, an id in the body is a 400](decisions.md#an-id-in-the-path-is-a-404-an-id-in-the-body-is-a-400) | 129 |
 |  | [One module applies outside evidence to an existing Book](decisions.md#one-module-applies-outside-evidence-to-an-existing-book) | 598 |
-|  | [Refresh rewrites nine columns and leaves four](decisions.md#refresh-rewrites-nine-columns-and-leaves-four) | 495 |
+|  | [Refresh rewrites ten columns and leaves four](decisions.md#refresh-rewrites-ten-columns-and-leaves-four) | 495 |
 |  | [A blank text column is null](decisions.md#a-blank-text-column-is-null) | 320 |
 |  | [One rule decides who may be told a vocabulary entry exists](decisions.md#one-rule-decides-who-may-be-told-a-vocabulary-entry-exists) | 455 |
 |  | [One reader for the pipeline file, and the shell runners keep theirs, held equal](decisions.md#one-reader-for-the-pipeline-file-and-the-shell-runners-keep-theirs-held-equal) | 507 |
@@ -1343,7 +1343,7 @@ repeat the argument.
 | A Book is an item; its description is an instance (2026-11-23) | [The revision and a restore version a cover by its bytes](decisions.md#the-revision-and-a-restore-version-a-cover-by-its-bytes) | 44 |
 | A Book is an item; its description is an instance (2026-11-23) | [The revision keeps a losing cover as an image; a merge sweeps it](decisions.md#the-revision-keeps-a-losing-cover-as-an-image-a-merge-sweeps-it) | 99 |
 | A Book is an item; its description is an instance (2026-11-23) | [Each revision commits on its own](decisions.md#each-revision-commits-on-its-own) | 64 |
-|  | [A library forks and types its own catalogue sources (2026-11-25)](decisions.md#a-library-forks-and-types-its-own-catalogue-sources-2026-11-25) | 9,418 |
+|  | [A library forks and types its own catalogue sources (2026-11-25)](decisions.md#a-library-forks-and-types-its-own-catalogue-sources-2026-11-25) | 12,075 |
 | A library forks and types its own catalogue sources (2026-11-25) | [A fork is an overlay that keeps the shipped door](decisions.md#a-fork-is-an-overlay-that-keeps-the-shipped-door) | 213 |
 | A library forks and types its own catalogue sources (2026-11-25) | [A fork edits the timeout alone, up to the existing ceiling](decisions.md#a-fork-edits-the-timeout-alone-up-to-the-existing-ceiling) | 191 |
 | A library forks and types its own catalogue sources (2026-11-25) | [A fork, a revert and a list reset exist in library mode only](decisions.md#a-fork-a-revert-and-a-list-reset-exist-in-library-mode-only) | 238 |
@@ -1388,4 +1388,15 @@ repeat the argument.
 | A library forks and types its own catalogue sources (2026-11-25) | [A patron reports a problem with a record (2026-12-13)](decisions.md#a-patron-reports-a-problem-with-a-record-2026-12-13) | 239 |
 | A library forks and types its own catalogue sources (2026-11-25) | [Overdue notices on paper (2026-12-13)](decisions.md#overdue-notices-on-paper-2026-12-13) | 319 |
 | A library forks and types its own catalogue sources (2026-11-25) | [Device and print figures of the library statistics (2026-12-13)](decisions.md#device-and-print-figures-of-the-library-statistics-2026-12-13) | 292 |
+| A library forks and types its own catalogue sources (2026-11-25) | [A copy names its volume, for staff only (2026-12-13)](decisions.md#a-copy-names-its-volume-for-staff-only-2026-12-13) | 117 |
+| A library forks and types its own catalogue sources (2026-11-25) | [A scanned list becomes a selection (2026-12-13)](decisions.md#a-scanned-list-becomes-a-selection-2026-12-13) | 124 |
+| A library forks and types its own catalogue sources (2026-11-25) | [Patron registration: the duplicate warning, patron fields and a preferred name (2026-12-13)](decisions.md#patron-registration-the-duplicate-warning-patron-fields-and-a-preferred-name-2026-12-13) | 178 |
+| A library forks and types its own catalogue sources (2026-11-25) | [A patron chooses their courtesy mails (2026-12-13)](decisions.md#a-patron-chooses-their-courtesy-mails-2026-12-13) | 294 |
+| A library forks and types its own catalogue sources (2026-11-25) | [An admin undoes an import batch (2026-12-14)](decisions.md#an-admin-undoes-an-import-batch-2026-12-14) | 384 |
+| A library forks and types its own catalogue sources (2026-11-25) | [The public catalogue's filters: available now and a language by name (2026-12-14)](decisions.md#the-public-catalogues-filters-available-now-and-a-language-by-name-2026-12-14) | 170 |
+| A library forks and types its own catalogue sources (2026-11-25) | [A patron's due dates feed is a secret address (2026-12-14)](decisions.md#a-patrons-due-dates-feed-is-a-secret-address-2026-12-14) | 184 |
+| A library forks and types its own catalogue sources (2026-11-25) | [Every table about a patron is declared once (2026-12-14)](decisions.md#every-table-about-a-patron-is-declared-once-2026-12-14) | 108 |
+| A library forks and types its own catalogue sources (2026-11-25) | [The credentialed routes are derived, and the archive is keyed on its book owned tables (2026-12-14)](decisions.md#the-credentialed-routes-are-derived-and-the-archive-is-keyed-on-its-book-owned-tables-2026-12-14) | 190 |
+| A library forks and types its own catalogue sources (2026-11-25) | [A book's contents note: one line, searched by the one box, refreshed and never cleared (2026-12-14)](decisions.md#a-books-contents-note-one-line-searched-by-the-one-box-refreshed-and-never-cleared-2026-12-14) | 393 |
+| A library forks and types its own catalogue sources (2026-11-25) | [The merged gate runs in shards and stops at the first red (2026-12-14)](decisions.md#the-merged-gate-runs-in-shards-and-stops-at-the-first-red-2026-12-14) | 386 |
 <!-- index: end -->

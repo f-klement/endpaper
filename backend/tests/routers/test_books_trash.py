@@ -32,6 +32,7 @@ import pytest
 from models import Book
 from routers.books import IN_TRASH
 from tests.corpus import REPO
+from tests.routers.test_imports import csv_bytes, goodreads_row, newest_batch, upload
 
 #: The client module that reads the add door's code, for the Settings cards and
 #: the Scan page alike.
@@ -745,3 +746,109 @@ class TestACopyPutAsideStaysOutOfTheTrash:
         db.expire_all()
         counted = (response.json()["updated"], response.json()["unchanged"])
         assert (counted, db.get(Book, book["id"]).deleted_at) == ((1, 1), None)
+
+
+class TestTrashingAnImportBatch:
+    """`DELETE /api/books/import-batches/{id}`: the undo of an import."""
+
+    @staticmethod
+    def imported(client, headers, admin, *titles: str) -> int:
+        """Import `titles` as new Books as `headers`; the batch the admin's list names."""
+        rows = [goodreads_row(title, "read") for title in titles]
+        assert upload(client, headers, csv_bytes(*rows), create_missing=True).status_code == 200
+        return newest_batch(client, admin["headers"])
+
+    @staticmethod
+    def on_the_shelf(client, headers) -> list[str]:
+        return sorted(book["title"] for book in client.get("/api/books", headers=headers).json()["items"])
+
+    def test_it_trashes_what_the_import_added_and_leaves_what_it_matched(self, client, admin, make_book, db):
+        make_book(admin["headers"], title="Dune")
+        make_book(admin["headers"], title="Hyperion")
+        upload(
+            client,
+            admin["headers"],
+            csv_bytes(
+                goodreads_row("Dune", "read"), goodreads_row("Mort", "read"), goodreads_row("Eric", "read")
+            ),
+            create_missing=True,
+        )
+        batch = newest_batch(client, admin["headers"])
+
+        res = client.delete(f"/api/books/import-batches/{batch}", headers=admin["headers"])
+
+        assert res.json() == {"updated": 2, "unchanged": 0, "skipped": 0}
+        assert self.on_the_shelf(client, admin["headers"]) == ["Dune", "Hyperion"]
+
+    def test_a_trashed_book_of_the_batch_comes_back_by_the_restore(self, client, admin, db):
+        batch = self.imported(client, admin["headers"], admin, "Mort")
+        client.delete(f"/api/books/import-batches/{batch}", headers=admin["headers"])
+        mort = db.query(Book).one()
+
+        client.post(f"/api/books/{mort.id}/restore", headers=admin["headers"])
+
+        assert self.on_the_shelf(client, admin["headers"]) == ["Mort"]
+
+    def test_trashing_it_again_trashes_nothing_more(self, client, admin, db):
+        batch = self.imported(client, admin["headers"], admin, "Mort")
+        client.delete(f"/api/books/import-batches/{batch}", headers=admin["headers"])
+
+        res = client.delete(f"/api/books/import-batches/{batch}", headers=admin["headers"])
+
+        assert res.json() == {"updated": 0, "unchanged": 0, "skipped": 0}
+
+    def test_another_member_s_private_book_of_the_batch_stays(self, client, admin, member, db):
+        batch = self.imported(client, member["headers"], admin, "Mort", "Eric")
+        mort = next(book for book in db.query(Book).all() if book.title == "Mort")
+        client.patch(f"/api/books/{mort.id}/privacy", json={"is_private": True}, headers=member["headers"])
+
+        client.delete(f"/api/books/import-batches/{batch}", headers=admin["headers"])
+
+        assert self.on_the_shelf(client, member["headers"]) == ["Mort"]
+
+    def test_a_copy_that_is_out_stays_and_is_counted_unchanged(self, client, admin, member, db):
+        batch = self.imported(client, admin["headers"], admin, "Mort", "Eric")
+        mort = next(book for book in db.query(Book).all() if book.title == "Mort")
+        lent = {"book_id": mort.id, "loaned_to_user_id": member["user"]["id"]}
+        assert client.post("/api/loans", json=lent, headers=admin["headers"]).status_code == 201
+
+        res = client.delete(f"/api/books/import-batches/{batch}", headers=admin["headers"])
+
+        assert res.json() == {"updated": 1, "unchanged": 1, "skipped": 0}
+        assert self.on_the_shelf(client, admin["headers"]) == ["Mort"]
+
+    def test_a_merge_survivor_holding_an_older_record_stays(self, client, admin, make_book, db):
+        older = make_book(admin["headers"], title="Sourcery")
+        batch = self.imported(client, admin["headers"], admin, "Mort")
+        mort = next(book for book in db.query(Book).all() if book.title == "Mort")
+        merged = client.post(
+            "/api/books/merge",
+            json={"book_ids": [mort.id, older["id"]], "keep_id": mort.id},
+            headers=admin["headers"],
+        )
+        assert merged.status_code == 200, merged.text
+
+        client.delete(f"/api/books/import-batches/{batch}", headers=admin["headers"])
+
+        assert self.on_the_shelf(client, admin["headers"]) == ["Mort"]
+
+    def test_a_copy_added_by_hand_to_a_book_of_the_batch_stays(self, client, admin, db):
+        batch = self.imported(client, admin["headers"], admin, "Mort")
+        mort = db.query(Book).one()
+        copy = client.post(f"/api/books/{mort.id}/copies", json={}, headers=admin["headers"]).json()
+
+        client.delete(f"/api/books/import-batches/{batch}", headers=admin["headers"])
+
+        copies = client.get(f"/api/books/{copy['id']}/copies", headers=admin["headers"]).json()
+        assert [book["id"] for book in copies] == [copy["id"]]
+
+    def test_a_member_may_not_trash_a_batch(self, client, admin, member, db):
+        batch = self.imported(client, admin["headers"], admin, "Mort")
+
+        res = client.delete(f"/api/books/import-batches/{batch}", headers=member["headers"])
+
+        assert res.status_code == 403
+        assert self.on_the_shelf(client, admin["headers"]) == ["Mort"]
+
+    def test_an_unknown_batch_is_404(self, client, admin):
+        assert client.delete("/api/books/import-batches/99", headers=admin["headers"]).status_code == 404

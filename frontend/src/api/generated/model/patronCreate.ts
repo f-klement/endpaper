@@ -5,6 +5,7 @@
  * Catalogue, lend and track a collection of books, on the shelf and in files, shared by the people who use it.
  * OpenAPI spec version: 1.0.0
  */
+import type { PatronFieldValueIn } from "./patronFieldValueIn.ts";
 
 /**
  * A patron registered by an admin: the desk's registration and the fee terms.
@@ -15,13 +16,20 @@ export interface PatronCreate {
   city?: string | null;
   email?: string | null;
   expires_on?: string | null;
+  /** @maxItems 30 */
+  extra_fields?: PatronFieldValueIn[];
   fee_exempt?: boolean;
   forgets_returned_loans?: boolean;
   given_names?: string | null;
   house_number?: string | null;
   phone?: string | null;
   postcode?: string | null;
+  preferred_name?: string | null;
   street?: string | null;
   /** @maxLength 120 */
   surname: string;
+  wants_due_soon_mail?: boolean;
+  wants_expiry_mail?: boolean;
+  wants_pickup_mail?: boolean;
+  warn_of_duplicates?: boolean;
 }

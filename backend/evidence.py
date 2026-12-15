@@ -67,7 +67,7 @@ class Policy(Enum):
     REFRESH = "refresh"
 
 
-#: The columns a refresh rewrites besides the cover, which with it are nine.
+#: The columns a refresh rewrites besides the cover, which with it are ten.
 #:
 #: It writes `title`, which the other policies leave alone as work identity,
 #: because the record was found by this Book's own ISBN. Why it skips
@@ -82,6 +82,7 @@ REFRESHED: Final[tuple[str, ...]] = (
     "description",
     "language",
     "page_count",
+    "contents_note",
 )
 
 #: The work's details a record nobody selected does not write: `categories`, the
@@ -96,9 +97,11 @@ SELECTED_ONLY: Final[tuple[str, ...]] = tuple(
 )
 
 #: The columns a refresh clears when the source no longer asserts them: five of
-#: `REFRESHED`, and the cover unless the Member uploaded it. The other three keep
-#: what the Book had: `title` because the column is not nullable, `language` and
-#: `page_count` because a source lacking one should not delete it.
+#: `REFRESHED`, and the cover unless the Member uploaded it. The other four keep
+#: what the Book had: `title` because the column is not nullable, `language`,
+#: `page_count` and `contents_note` because a source lacking one should not
+#: delete it. Only MARC sources carry a contents note, so Google's silence on
+#: one says nothing (lead's ruling of 2026-12-14).
 _CLEARED_BY_REFRESH: Final = frozenset(
     {"subtitle", "author", "publisher", "year", "description", "cover_url"}
 )

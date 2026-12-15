@@ -16,6 +16,7 @@ import CustomFieldsSection from "./components/CustomFieldsSection";
 import FeesSection from "./components/FeesSection";
 import HarvestImport from "./components/HarvestImport";
 import HarvestSection from "./components/HarvestSection";
+import ImportBatchesSection from "./components/ImportBatchesSection";
 import KoreaderHighlightImport from "./components/KoreaderHighlightImport";
 import LabelSetupSection from "./components/LabelSetupSection";
 import LegalPagesSection from "./components/LegalPagesSection";
@@ -24,6 +25,7 @@ import LibraryCardSection from "./components/LibraryCardSection";
 import LibraryProfileSection from "./components/LibraryProfileSection";
 import LibraryImport from "./components/LibraryImport";
 import MarcImport from "./components/MarcImport";
+import PatronFieldsSection from "./components/PatronFieldsSection";
 import PatronValidationSection from "./components/PatronValidation";
 import StoreIdentifiersSection from "./components/StoreIdentifiersSection";
 import StoreImport from "./components/StoreImport";
@@ -35,12 +37,14 @@ import {
   useCustomFields,
   useFees,
   useHarvestImport,
+  useImportBatchUndo,
   useKoreaderHighlightImport,
   useLabelSetup,
   useLegalPages,
   useLibraryProfile,
   useLibraryImport,
   useMarcImport,
+  usePatronFieldDefinitions,
   useStoreIdentifierBackfill,
   useStoreImport,
   useVocabularies,
@@ -57,10 +61,10 @@ import {
  * additive and changes no book, exactly as inventing a tag is.
  *
  * Only the field **delete**, the classification schemes card, the subject
- * vocabularies card, the label sheets card and the fees card are admin only,
- * which is why the settings record is asked for at all here: it decides
- * whether those are drawn, so they appear where they would work rather than
- * answering 403 when pressed.
+ * vocabularies card, the label sheets card, the patron details card, the fees
+ * card and the undo of an import are admin only, which is why the settings
+ * record is asked for at all here: it decides whether those are drawn, so they
+ * appear where they would work rather than answering 403 when pressed.
  *
  * The covers card reads next to the import because it is what an import leaves
  * undone: a CSV carries no cover, so a library that arrived that way has none.
@@ -109,6 +113,8 @@ export default function LibrarySettingsPage() {
   const schemes = useClassificationSchemes(settings !== undefined);
   const vocabularies = useVocabularies(settings !== undefined);
   const labelSetup = useLabelSetup(settings !== undefined);
+  const patronFields = usePatronFieldDefinitions(settings !== undefined);
+  const importUndo = useImportBatchUndo(settings !== undefined);
   const harvestImport = useHarvestImport(
     harvestRepositoryOf(libraryMode, settings),
   );
@@ -208,6 +214,16 @@ export default function LibrarySettingsPage() {
         </SettingsSection>
       )}
 
+      {/* After the imports it undoes. */}
+      {settings !== undefined && (
+        <ImportBatchesSection
+          batches={importUndo.batches}
+          isTrashing={importUndo.isTrashing}
+          error={importUndo.error}
+          onTrash={importUndo.trash}
+        />
+      )}
+
       <LibraryModeAdminSections
         libraryMode={libraryMode}
         settingsState={settingsState}
@@ -258,6 +274,19 @@ export default function LibrarySettingsPage() {
         onRename={customFields.rename}
         onRemove={customFields.remove}
       />
+
+      {/* Admin only, in any mode: every patron route is admin only, and a
+          household keeps patrons too. */}
+      {settings !== undefined && (
+        <PatronFieldsSection
+          fields={patronFields.fields}
+          isBusy={patronFields.isBusy}
+          error={patronFields.error}
+          onDefine={patronFields.define}
+          onRename={patronFields.rename}
+          onRemove={patronFields.remove}
+        />
+      )}
 
       {/* Admin only, unlike the fields above: every write to a scheme is, and
           a scheme's rule orders the whole library's shelves. */}

@@ -222,6 +222,7 @@ export const en = {
   "book.approvalCopyStaysPublic":
     "A copy lent with an admin's approval stays public. An admin can file it elsewhere first.",
   "book.description": "Description",
+  "book.contentsNote": "Contents",
   "book.categories": "Categories",
   "book.notFound": "Book not found.",
   "book.remove": "Move to Trash",
@@ -356,6 +357,7 @@ export const en = {
   "enrich.field.publisher": "publisher",
   "enrich.field.year": "year",
   "enrich.field.description": "description",
+  "enrich.field.contents_note": "contents note",
   "enrich.field.page_count": "page count",
   "enrich.field.language": "language",
   "enrich.field.categories": "categories",
@@ -614,6 +616,19 @@ export const en = {
   "customFields.valuePlaceholder": "Leave empty to clear",
   // The link opens away from this app, so it says so before it is pressed.
   "customFields.opensElsewhere": "Opens in a new tab",
+  "patronFields.title": "Patron details",
+  "patronFields.explain":
+    "Details the library keeps on every patron record beyond the ones Endpaper has a box for. Each is one line of text, filled in on the patron form.",
+  "patronFields.none": "No patron details defined yet",
+  "patronFields.nameLabel": "Detail name",
+  "patronFields.namePlaceholder": "School class",
+  "patronFields.addButton": "Add detail",
+  "patronFields.renameLabel": "New name for {name}",
+  "patronFields.deleteConfirm":
+    "Delete {name}? Its value is removed from every patron record, and this cannot be undone.",
+  "patronFields.refused.nameTaken": "Another detail already has this name.",
+  "patronFields.refused.full":
+    "No more details can be defined. Delete one to add another.",
 
   // ── Classification schemes ──────────────────────────────────────────────
   // The four built in schemes and a library's own. A rule is how a scheme's
@@ -1523,9 +1538,9 @@ export const en = {
   "settings.public.confirmBody":
     "Anyone who can reach this server will be able to search it and read one record per book, with no account and no password.",
   "settings.public.confirmShown":
-    "Shown: title, author, publisher, year, ISBN, language, pages, format, series, description, tags and classifications.",
+    "Shown: title, author, publisher, year, ISBN, language, pages, format, series, description, contents note, tags and classifications.",
   "settings.public.confirmWithheld":
-    "Not shown: who owns a book, whether you will lend it, who has read it, where it is shelved, what it cost, and every note.",
+    "Not shown: who owns a book, whether you will lend it, who has read it, where it is shelved, what it cost, and every note a member wrote.",
   "settings.public.confirmPrivate":
     "Private books stay private, and so does everything in the trash.",
   "settings.public.confirmIndexing":
@@ -2057,6 +2072,7 @@ export const en = {
   "catalogueFilters.anyTag": "Any tag",
   "catalogueFilters.anyFormat": "Any format",
   "catalogueFilters.anySeries": "Any series",
+  "catalogueFilters.anyLanguage": "Any language",
   "visit.search": "Search the catalogue...",
   "visit.searchLabel": "Search the catalogue",
   "visit.copyIn": "Only titles on the shelf now",
@@ -2488,6 +2504,15 @@ export const en = {
   "patrons.registering": "Registering...",
   "patrons.surname": "Surname",
   "patrons.givenNames": "Given names",
+  "patrons.preferredName": "Preferred name",
+  "patrons.preferredNameHint":
+    "The name the patron asks to be called by. Cards and notices keep the registered name.",
+  "patrons.extraFields": "Other details",
+  "patrons.extraFieldValue": "{name}: {value}",
+  "patrons.refused.fieldUnavailable":
+    "One of the other details no longer exists. Close the form and open it again.",
+  "patrons.refused.possibleDuplicate":
+    "This patron may already be registered. Search the register first, or register again to register anyway.",
   "patrons.cardNumber": "Card number",
   "patrons.cardNumberHint":
     "Letters and digits, joined by at most a full stop, a slash or a hyphen. Letters are saved as capitals.",
@@ -2507,6 +2532,10 @@ export const en = {
   "patrons.forgetsReturnedLoans": "Forgets returned loans",
   "patrons.forgetsReturnedLoansHint":
     "Each loan loses this patron when it comes back; loans already back lose them on saving. The patron can set this on their own card too.",
+  "patrons.mails.heading": "Courtesy mails",
+  "patrons.mails.pickup": "A copy put aside is ready, and lapses soon",
+  "patrons.mails.dueSoon": "A loan is due soon",
+  "patrons.mails.expiry": "The registration ends soon",
   "patrons.expiresOn": "Registered until",
   // The patron's fee terms, drawn only in library mode. The category is an
   // admin's word and never reaches the patron.
@@ -2809,6 +2838,31 @@ export const en = {
   "patron.recordName": "Name on the record: {name}",
   "patron.cardEnding": "Card ending {digits}",
 
+  // ── A patron's card on their phone and due dates feed, at home only ─────
+  "patron.libraryCard.title": "Library card",
+  "patron.libraryCard.hint": "Show this at the desk in place of the card.",
+  "patron.libraryCard.bars": "Barcode of card number {number}",
+  "patron.libraryCard.couldNotLoad": "Could not load the library card.",
+  "patron.dueFeed.title": "Due dates in a calendar",
+  "patron.dueFeed.explain":
+    "A private address a calendar app can subscribe to, with the due date of each loan.",
+  "patron.dueFeed.make": "Make an address",
+  "patron.dueFeed.address": "Calendar address",
+  "patron.dueFeed.private":
+    "This address is shown once. Keep it private: whoever has it sees the titles on loan, and so does the calendar service it is given to.",
+  "patron.dueFeed.paste":
+    "Paste this address, starting https, where your calendar app subscribes to a calendar by address.",
+  "patron.dueFeed.copy": "Copy the address",
+  "patron.dueFeed.copied": "Copied.",
+  "patron.dueFeed.subscribe": "Open in a calendar app",
+  "patron.dueFeed.on": "A calendar address is in use.",
+  "patron.dueFeed.renewHint":
+    "A new address stops the one before; Stop ends it without a new one.",
+  "patron.dueFeed.renew": "Make a new address",
+  "patron.dueFeed.stop": "Stop",
+  "patron.dueFeed.couldNotLoad": "Could not load the calendar address.",
+  "patron.dueFeed.couldNotChange": "Could not change it. Please try again.",
+
   // ── A patron's own contact details, at home only ────────────────────────
   "patron.contact.title": "Contact details",
   "patron.contact.email": "Email: {email}",
@@ -2917,6 +2971,14 @@ export const en = {
   "patron.forget.confirm":
     "Forget {count} returned loans now? Their names leave this card for good and cannot be brought back.",
   "patron.forget.couldNotSave": "Could not change this setting.",
+  "patron.mails.heading": "Mail me",
+  "patron.mails.pickup":
+    "When a copy I asked for is ready, and before it goes back",
+  "patron.mails.dueSoon": "A few days before a loan is due",
+  "patron.mails.expiry": "Before my registration ends",
+  "patron.mails.explain":
+    "Overdue reminders and mails about your account cannot be turned off here. The library decides whether each of these goes out at all.",
+  "patron.mails.couldNotSave": "Could not change which mails you get.",
   // The titles a patron waits for: their own place as a number, nobody else's.
   "patron.waiting.title": "Waiting for",
   "patron.waiting.none": "Not waiting for anything.",
@@ -3198,6 +3260,20 @@ export const en = {
   "bulk.chooseTag": "Choose a tag",
   "bulk.locationPrompt": "Where are these books?",
   "bulk.apply": "Apply",
+  "bulk.setCondition": "Set condition",
+  "bulk.setLending": "Set lending",
+  "bulk.setFormat": "Set format",
+  "bulk.setPurchaseSource": "Set where bought",
+  "bulk.purchaseSourcePrompt": "Where were these books bought?",
+  "bulk.setPurchasedAt": "Set purchase date",
+  "bulk.fromList": "Select from a list",
+  "bulk.listLabel": "Scanned or pasted codes",
+  "bulk.listHint":
+    "Labels, existing numbers or ISBNs, one per line. Each adds the copies it names to the selection.",
+  "bulk.listTooLong": "At most {max} codes at once.",
+  "bulk.listSelect": "Add to the selection",
+  "bulk.listResult": "Copies named by the list: {count}.",
+  "bulk.listUnknown": "Not found: {codes}",
 
   // ── Rapid intake ────────────────────────────────────────────────────────
   "rapid.title": "Rapid mode",
@@ -3510,6 +3586,8 @@ export const en = {
   "copy.purchaseSourcePlaceholder": "The Oxfam on the high street",
   "copy.callNumber": "This copy's own call number",
   "copy.callNumberPlaceholder": "Leave empty to use the title's",
+  "copy.volume": "Volume or part",
+  "copy.volumePlaceholder": "Vol. 3, Disc 2",
   "copy.existingNumber": "Existing number",
   "copy.existingNumberHint":
     "The number already stamped or written in this copy, if it has one. A scan finds the copy by it.",
@@ -3764,6 +3842,15 @@ export const en = {
   "copies.addFailed": "That copy could not be added.",
   "copies.loadFailed": "The other copies of this book could not be loaded.",
   "copies.badge": "{count} copies",
+  "copies.howMany": "How many copies to add",
+  "copies.addSeveral": "Add {count} copies",
+  "copies.preset.heading": "Details for every new copy",
+  "copies.preset.none":
+    "Adding a delivery? Set its collection, supplier, price and date once, and every copy added here gets them.",
+  "copies.preset.applies": "Every copy added here gets: {details}",
+  "copies.preset.set": "Set delivery details",
+  "copies.preset.edit": "Change",
+  "copies.preset.clear": "Clear",
 
   // ── Further images of this copy ─────────────────────────────────────────
   // The images panel on the book page, beside the files.
@@ -3939,6 +4026,23 @@ export const en = {
     "{count} records carry an ISBN that only a book in the trash holds, and nothing was written for them. Put it back, or have the member who added it, or an admin if nobody did, delete it for good, and import again:",
   "marc.resultAmbiguous":
     "{count} records match two or more books on this shelf, and nothing was written for them rather than guessing between them:",
+
+  // ── Undo an import ───────────────────────────────────────────────────
+  "importBatches.title": "Undo an import",
+  "importBatches.explain":
+    "Each CSV or MARC import that added books, newest first. Trashing one moves every book it added to the trash, where each can be put back. A book it only matched was here before it and stays. A book trashed, merged with another or made private since is not counted as still on the shelf.",
+  "importBatches.none": "No import has added books yet.",
+  "importBatches.row":
+    "{origin} on {date} by {who}: {onShelf} of {added} books still on the shelf",
+  "importBatches.rowNobody":
+    "{origin} on {date}: {onShelf} of {added} books still on the shelf",
+  "importBatches.trash": "Trash its books",
+  "importBatches.confirmTitle": "Trash this import?",
+  "importBatches.confirmBody":
+    "The {count} books of this import still on the shelf go to the trash, even one edited, labelled or shelved since. Each can be put back from there.",
+  "importBatches.trashed": "{count} books moved to the trash.",
+  "importBatches.trashedSomeOut":
+    "{updated} books moved to the trash, {unchanged} left because out on loan.",
 
   // ── Calibre library import ─────────────────────────────────────────
   "calibre.title": "Bring a Calibre library across",
@@ -4259,6 +4363,7 @@ export const en = {
   "public.signIn": "Sign in",
   "public.setUpDevice": "Set up this device",
   "public.search": "Search this catalogue...",
+  "public.onTheShelfNow": "On the shelf now",
   "public.searchLabel": "Search this catalogue",
   "public.resultCount": "{count} books",
   "public.resultCountOne": "1 book",
@@ -4992,7 +5097,8 @@ export const en = {
   "stocktake.markedLost": "Marked lost",
   "stocktake.foundAgain": "Back on the shelf",
   "stocktake.search.title": "Find a copy without a code",
-  "stocktake.search.label": "A copy without a code: its title, author or ISBN",
+  "stocktake.search.label":
+    "A copy without a code: its title, author, ISBN or contents note",
   "stocktake.search.submit": "Search",
   "stocktake.search.failed": "The search failed. Try again.",
   "stocktake.search.none": "No owned copy matches.",
@@ -5308,7 +5414,7 @@ export const en = {
   "holds.queue.confirmCancel": "Cancel this hold for good",
   "holds.place.title": "Place a hold",
   "holds.place.search": "Find a title to hold",
-  "holds.place.searchPlaceholder": "Title, author or ISBN",
+  "holds.place.searchPlaceholder": "Title, author, ISBN or contents note",
   "holds.place.couldNotFind": "Could not search the catalogue.",
   "holds.place.noMatch": "No copy matches.",
   "holds.place.place": "Place hold",

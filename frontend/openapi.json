@@ -1307,6 +1307,17 @@
               }
             ]
           },
+          "contents_note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Contents Note"
+          },
           "cover_url": {
             "anyOf": [
               {
@@ -1589,6 +1600,17 @@
             "title": "Title",
             "type": "string"
           },
+          "volume": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Volume"
+          },
           "withdrawal_reason": {
             "anyOf": [
               {
@@ -1632,6 +1654,7 @@
           "publisher",
           "year",
           "description",
+          "contents_note",
           "cover_url",
           "added_at"
         ],
@@ -1733,6 +1756,18 @@
                 "type": "null"
               }
             ]
+          },
+          "contents_note": {
+            "anyOf": [
+              {
+                "maxLength": 10000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Contents Note"
           },
           "cover_url": {
             "anyOf": [
@@ -2012,6 +2047,18 @@
               }
             ]
           },
+          "contents_note": {
+            "anyOf": [
+              {
+                "maxLength": 10000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Contents Note"
+          },
           "description": {
             "anyOf": [
               {
@@ -2180,6 +2227,18 @@
             ],
             "title": "Title"
           },
+          "volume": {
+            "anyOf": [
+              {
+                "maxLength": 60,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Volume"
+          },
           "year": {
             "anyOf": [
               {
@@ -2325,6 +2384,18 @@
             },
             "title": "Classifications",
             "type": "array"
+          },
+          "contents_note": {
+            "anyOf": [
+              {
+                "maxLength": 10000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Contents Note"
           },
           "cover_url": {
             "anyOf": [
@@ -2506,6 +2577,18 @@
             "maxItems": 8,
             "title": "Classifications",
             "type": "array"
+          },
+          "contents_note": {
+            "anyOf": [
+              {
+                "maxLength": 10000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Contents Note"
           },
           "cover_url": {
             "anyOf": [
@@ -2831,6 +2914,17 @@
                 "type": "null"
               }
             ]
+          },
+          "contents_note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Contents Note"
           },
           "copy_count": {
             "title": "Copy Count",
@@ -3208,6 +3302,17 @@
             "title": "Title",
             "type": "string"
           },
+          "volume": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Volume"
+          },
           "withdrawal_reason": {
             "anyOf": [
               {
@@ -3251,6 +3356,7 @@
           "publisher",
           "year",
           "description",
+          "contents_note",
           "cover_url",
           "added_at",
           "active_loan",
@@ -3361,7 +3467,12 @@
           "set_location",
           "set_collection",
           "delete",
-          "assign_accession"
+          "assign_accession",
+          "set_condition",
+          "set_lending",
+          "set_format",
+          "set_purchase_source",
+          "set_purchased_at"
         ],
         "title": "BulkAction",
         "type": "string"
@@ -4869,6 +4980,18 @@
               }
             ],
             "title": "Purchased At"
+          },
+          "volume": {
+            "anyOf": [
+              {
+                "maxLength": 60,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Volume"
           }
         },
         "title": "CopyCreate",
@@ -7067,6 +7190,11 @@
             "title": "Patron Accounts Offered",
             "type": "boolean"
           },
+          "public_availability_shown": {
+            "default": false,
+            "title": "Public Availability Shown",
+            "type": "boolean"
+          },
           "public_catalogue_published": {
             "default": false,
             "title": "Public Catalogue Published",
@@ -8957,6 +9085,58 @@
         "title": "IdentifierBackfillOut",
         "type": "object"
       },
+      "ImportBatchOut": {
+        "description": "One CSV or MARC import that added Books, which an admin may trash together.",
+        "properties": {
+          "books_added": {
+            "description": "Books the import added, counted at its commit",
+            "minimum": 0.0,
+            "title": "Books Added",
+            "type": "integer"
+          },
+          "books_on_shelf": {
+            "description": "Of those, the ones on the shelf now as the caller sees it: not trashed or purged since, and not another member's private Book",
+            "minimum": 0.0,
+            "title": "Books On Shelf",
+            "type": "integer"
+          },
+          "id": {
+            "title": "Id",
+            "type": "integer"
+          },
+          "origin": {
+            "$ref": "#/components/schemas/RecordOrigin",
+            "description": "`csv_import` or `marc_import`"
+          },
+          "run_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The username of the member who ran it",
+            "title": "Run By"
+          },
+          "started_at": {
+            "format": "date-time",
+            "title": "Started At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "origin",
+          "run_by",
+          "started_at",
+          "books_added",
+          "books_on_shelf"
+        ],
+        "title": "ImportBatchOut",
+        "type": "object"
+      },
       "ImportPreviewOut": {
         "description": "What the file turned out to be, before anything is written.\n\nExists because a column guessed wrong is invisible until after the import,\nand after the import is too late: the fix is deleting a few hundred books.\nThe reader sees which header filled which field, and the first few rows as\nthe parser actually read them.",
         "properties": {
@@ -10274,6 +10454,17 @@
             },
             "title": "Classifications",
             "type": "array"
+          },
+          "contents_note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Contents Note"
           },
           "cover_url": {
             "anyOf": [
@@ -13535,6 +13726,9 @@
             ],
             "title": "Loan Limit"
           },
+          "notices": {
+            "$ref": "#/components/schemas/PatronNotices"
+          },
           "open": {
             "items": {
               "$ref": "#/components/schemas/PatronCardLoanOut"
@@ -13574,6 +13768,7 @@
           "history_total",
           "history_days",
           "forgets_returned_loans",
+          "notices",
           "loan_limit",
           "request_limit",
           "refused_requests",
@@ -13941,6 +14136,15 @@
             ],
             "title": "Expires On"
           },
+          "extra_fields": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/PatronFieldValueIn"
+            },
+            "maxItems": 30,
+            "title": "Extra Fields",
+            "type": "array"
+          },
           "fee_exempt": {
             "default": false,
             "title": "Fee Exempt",
@@ -13999,6 +14203,18 @@
             ],
             "title": "Postcode"
           },
+          "preferred_name": {
+            "anyOf": [
+              {
+                "maxLength": 120,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Preferred Name"
+          },
           "street": {
             "anyOf": [
               {
@@ -14015,12 +14231,57 @@
             "maxLength": 120,
             "title": "Surname",
             "type": "string"
+          },
+          "wants_due_soon_mail": {
+            "default": true,
+            "title": "Wants Due Soon Mail",
+            "type": "boolean"
+          },
+          "wants_expiry_mail": {
+            "default": true,
+            "title": "Wants Expiry Mail",
+            "type": "boolean"
+          },
+          "wants_pickup_mail": {
+            "default": true,
+            "title": "Wants Pickup Mail",
+            "type": "boolean"
+          },
+          "warn_of_duplicates": {
+            "default": false,
+            "title": "Warn Of Duplicates",
+            "type": "boolean"
           }
         },
         "required": [
           "surname"
         ],
         "title": "PatronCreate",
+        "type": "object"
+      },
+      "PatronDueFeedOut": {
+        "description": "Whether the patron has a due dates feed, and its address in the one answer that opens it.",
+        "properties": {
+          "on": {
+            "title": "On",
+            "type": "boolean"
+          },
+          "path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Path"
+          }
+        },
+        "required": [
+          "on"
+        ],
+        "title": "PatronDueFeedOut",
         "type": "object"
       },
       "PatronEmailChangeIn": {
@@ -14433,6 +14694,92 @@
         "title": "PatronFeesOut",
         "type": "object"
       },
+      "PatronFieldIn": {
+        "description": "A field an admin defines for every patron, or its new name.",
+        "properties": {
+          "name": {
+            "maxLength": 40,
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "title": "PatronFieldIn",
+        "type": "object"
+      },
+      "PatronFieldOut": {
+        "description": "A field an admin defined for every patron (ticket 880).",
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "integer"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name"
+        ],
+        "title": "PatronFieldOut",
+        "type": "object"
+      },
+      "PatronFieldValueIn": {
+        "description": "One patron's value of one field. Null or blank clears it.",
+        "properties": {
+          "field_id": {
+            "maximum": 2147483647.0,
+            "minimum": 1.0,
+            "title": "Field Id",
+            "type": "integer"
+          },
+          "value": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Value"
+          }
+        },
+        "required": [
+          "field_id"
+        ],
+        "title": "PatronFieldValueIn",
+        "type": "object"
+      },
+      "PatronFieldValueOut": {
+        "description": "One patron's value of one field, under the field's name.",
+        "properties": {
+          "field_id": {
+            "title": "Field Id",
+            "type": "integer"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "value": {
+            "title": "Value",
+            "type": "string"
+          }
+        },
+        "required": [
+          "field_id",
+          "name",
+          "value"
+        ],
+        "title": "PatronFieldValueOut",
+        "type": "object"
+      },
       "PatronFind": {
         "description": "A member's search for the patron in front of them, sent as a body.\n\nA body for `PatronSearch`'s reason. **No limit field**: the member's cap is\n`patrons.MEMBER_SEARCH_LIMIT` and nothing a caller sends moves it.",
         "properties": {
@@ -14519,6 +14866,17 @@
           "id": {
             "title": "Id",
             "type": "integer"
+          },
+          "preferred_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Preferred Name"
           },
           "surname": {
             "title": "Surname",
@@ -14755,6 +15113,28 @@
         "title": "PatronLateLoanOut",
         "type": "object"
       },
+      "PatronLibraryCardOut": {
+        "description": "The patron's whole card number and its bars, for the desk to scan off their phone.\n\n**At home alone**: a Lectern stands in a public room, and a whole number\non a screen there lets anyone request in its holder's name, so `/me`\nsends the last four and this route refuses a Lectern's session.",
+        "properties": {
+          "bars": {
+            "items": {
+              "type": "integer"
+            },
+            "title": "Bars",
+            "type": "array"
+          },
+          "card_number": {
+            "title": "Card Number",
+            "type": "string"
+          }
+        },
+        "required": [
+          "card_number",
+          "bars"
+        ],
+        "title": "PatronLibraryCardOut",
+        "type": "object"
+      },
       "PatronListOut": {
         "description": "The titles on the patron's own private list, the latest kept first.",
         "properties": {
@@ -14857,6 +15237,17 @@
           "title": {
             "title": "Title",
             "type": "string"
+          },
+          "volume": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Volume"
           }
         },
         "required": [
@@ -15029,6 +15420,30 @@
         "title": "PatronNoteOut",
         "type": "object"
       },
+      "PatronNotices": {
+        "description": "Which courtesy mails the patron takes (ticket 878): each on until turned off.\n\nPickups covers both the ready mail and the reminder before a copy goes\nback; the overdue notice and the account mails have no switch.",
+        "properties": {
+          "wants_due_soon_mail": {
+            "title": "Wants Due Soon Mail",
+            "type": "boolean"
+          },
+          "wants_expiry_mail": {
+            "title": "Wants Expiry Mail",
+            "type": "boolean"
+          },
+          "wants_pickup_mail": {
+            "title": "Wants Pickup Mail",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "wants_pickup_mail",
+          "wants_due_soon_mail",
+          "wants_expiry_mail"
+        ],
+        "title": "PatronNotices",
+        "type": "object"
+      },
       "PatronOut": {
         "description": "A patron's whole record, as an admin reads it. Served by `routers/patrons.py` alone.",
         "properties": {
@@ -15111,6 +15526,14 @@
               }
             ],
             "title": "Expires On"
+          },
+          "extra_fields": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/PatronFieldValueOut"
+            },
+            "title": "Extra Fields",
+            "type": "array"
           },
           "fee_exempt": {
             "anyOf": [
@@ -15199,6 +15622,17 @@
             ],
             "title": "Postcode"
           },
+          "preferred_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Preferred Name"
+          },
           "street": {
             "anyOf": [
               {
@@ -15213,6 +15647,21 @@
           "surname": {
             "title": "Surname",
             "type": "string"
+          },
+          "wants_due_soon_mail": {
+            "default": true,
+            "title": "Wants Due Soon Mail",
+            "type": "boolean"
+          },
+          "wants_expiry_mail": {
+            "default": true,
+            "title": "Wants Expiry Mail",
+            "type": "boolean"
+          },
+          "wants_pickup_mail": {
+            "default": true,
+            "title": "Wants Pickup Mail",
+            "type": "boolean"
           }
         },
         "required": [
@@ -15532,6 +15981,17 @@
             "title": "Paid By Others",
             "type": "array"
           },
+          "preferred_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Preferred Name"
+          },
           "refused_requests": {
             "items": {
               "$ref": "#/components/schemas/RefusedRequestOut"
@@ -15722,6 +16182,18 @@
             ],
             "title": "Postcode"
           },
+          "preferred_name": {
+            "anyOf": [
+              {
+                "maxLength": 120,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Preferred Name"
+          },
           "street": {
             "anyOf": [
               {
@@ -15738,6 +16210,11 @@
             "maxLength": 120,
             "title": "Surname",
             "type": "string"
+          },
+          "warn_of_duplicates": {
+            "default": false,
+            "title": "Warn Of Duplicates",
+            "type": "boolean"
           }
         },
         "required": [
@@ -15779,6 +16256,17 @@
           "id": {
             "title": "Id",
             "type": "integer"
+          },
+          "preferred_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Preferred Name"
           },
           "surname": {
             "title": "Surname",
@@ -16045,6 +16533,15 @@
             ],
             "title": "Expires On"
           },
+          "extra_fields": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/PatronFieldValueIn"
+            },
+            "maxItems": 30,
+            "title": "Extra Fields",
+            "type": "array"
+          },
           "fee_exempt": {
             "default": false,
             "title": "Fee Exempt",
@@ -16103,6 +16600,18 @@
             ],
             "title": "Postcode"
           },
+          "preferred_name": {
+            "anyOf": [
+              {
+                "maxLength": 120,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Preferred Name"
+          },
           "street": {
             "anyOf": [
               {
@@ -16126,6 +16635,21 @@
               }
             ],
             "title": "Surname"
+          },
+          "wants_due_soon_mail": {
+            "default": true,
+            "title": "Wants Due Soon Mail",
+            "type": "boolean"
+          },
+          "wants_expiry_mail": {
+            "default": true,
+            "title": "Wants Expiry Mail",
+            "type": "boolean"
+          },
+          "wants_pickup_mail": {
+            "default": true,
+            "title": "Wants Pickup Mail",
+            "type": "boolean"
           }
         },
         "title": "PatronUpdate",
@@ -16224,6 +16748,14 @@
             ],
             "title": "Expires On"
           },
+          "extra_fields": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/PatronFieldValueOut"
+            },
+            "title": "Extra Fields",
+            "type": "array"
+          },
           "fee_exempt": {
             "anyOf": [
               {
@@ -16311,6 +16843,17 @@
             ],
             "title": "Postcode"
           },
+          "preferred_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Preferred Name"
+          },
           "street": {
             "anyOf": [
               {
@@ -16325,6 +16868,21 @@
           "surname": {
             "title": "Surname",
             "type": "string"
+          },
+          "wants_due_soon_mail": {
+            "default": true,
+            "title": "Wants Due Soon Mail",
+            "type": "boolean"
+          },
+          "wants_expiry_mail": {
+            "default": true,
+            "title": "Wants Expiry Mail",
+            "type": "boolean"
+          },
+          "wants_pickup_mail": {
+            "default": true,
+            "title": "Wants Pickup Mail",
+            "type": "boolean"
           }
         },
         "required": [
@@ -19731,6 +20289,52 @@
         ],
         "title": "RunState",
         "type": "string"
+      },
+      "ScannedListIn": {
+        "description": "A list of codes scanned or pasted to become a selection (ticket 864).\n\nAt most `SCANNED_LIST_CHARS_MAX` characters together, so the payload stays\nbounded although a single code may run past `SCAN_MAX`.",
+        "properties": {
+          "codes": {
+            "items": {
+              "maxLength": 32000,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 500,
+            "minItems": 1,
+            "title": "Codes",
+            "type": "array"
+          }
+        },
+        "required": [
+          "codes"
+        ],
+        "title": "ScannedListIn",
+        "type": "object"
+      },
+      "ScannedListOut": {
+        "description": "The copies a scanned list names, and the codes that named none.\n\n`book_ids` in the order the list named them, each once. `unknown` holds,\nverbatim and in list order, each code naming no copy this member may see,\nan unreadable or over long one among them: a private copy's label reads as\na label nobody holds. The ISBNs of one list name at most `SELECTION_MAX`\ncopies together, the oldest, so a selection naming more may be short; an\nISBN whose copies all fell past that cap is in neither list.",
+        "properties": {
+          "book_ids": {
+            "items": {
+              "type": "integer"
+            },
+            "title": "Book Ids",
+            "type": "array"
+          },
+          "unknown": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Unknown",
+            "type": "array"
+          }
+        },
+        "required": [
+          "book_ids",
+          "unknown"
+        ],
+        "title": "ScannedListOut",
+        "type": "object"
       },
       "SenderHealth": {
         "description": "What one switched-on channel last did, as a standing record.\n\n#82. The per run report above says what happened on the run you are looking\nat; this says what has been happening. Without it a household running mail\nand Telegram whose bot token expires gets mail delivered, the loan stamped,\neverything apparently normal, and Telegram failing hourly with nothing\nanywhere but the container log.\n\nOnly channels that are switched on are reported: a line about a webhook\nsomebody turned off a month ago is a line about nothing.",
@@ -24680,6 +25284,17 @@
             "title": "Classifications",
             "type": "array"
           },
+          "contents_note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Contents Note"
+          },
           "copies": {
             "default": 0,
             "title": "Copies",
@@ -25330,6 +25945,7 @@
           "publisher",
           "year",
           "description",
+          "contents_note",
           "page_count",
           "language",
           "categories",
@@ -26775,6 +27391,63 @@
         ]
       }
     },
+    "/api/books/bulk/selection": {
+      "post": {
+        "description": "The copies a scanned or pasted list of codes names, to become a selection.\n\nEach code is read as a desk scan reads it (`circulation.copies_each_names`):\na label or an existing number names its copy, an ISBN every copy of it,\nwhatever the ownership. Through the Shelf, so a code on a copy this member\nmay not see is unknown, exactly as a code nobody holds is. An unreadable\ncode is unknown too rather than a 400, and so is one longer than any scan\n(`SCAN_MAX`, two codes a wedge ran together), so one misread scan does not\ncost the rest of the list.\n\nWrites nothing: the selection is the client's, and `POST /bulk` acts on it.",
+        "operationId": "select_scanned",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ScannedListIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScannedListOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "Select Scanned",
+        "tags": [
+          "books"
+        ]
+      }
+    },
     "/api/books/classifications": {
       "get": {
         "description": "Every heading in the library and every Dewey division, each with a count.\n\nThe source for the classification filter panel, and the counterpart of\n`/tags` and `/locations`. Ordered here so the response is deterministic:\nheadings by scheme then number, divisions by number, both ascending, which\nfor Dewey is shelf order and for a subject vocabulary is at least stable.\nThe order a reader sees is the client's, as it is for tags.\n\n**The counting is the shelf's**, and this handler deliberately holds none of\nit. A row in `classifications` carries no member, so nothing about it says\nwho may see it, and a facet list built here with a bare query would publish\nthe subject headings of other people's private reading without returning a\nsingle Book. `Shelf.classification_facets` applies the viewer's predicate by\nconstruction, and `tests/test_shelf.py` names this exact disclosure as the\nreason its fourth pass exists.",
@@ -27589,6 +28262,86 @@
           }
         ],
         "summary": "Backfill From Identifiers",
+        "tags": [
+          "books"
+        ]
+      }
+    },
+    "/api/books/import-batches/{batch_id}": {
+      "delete": {
+        "description": "Move every Book one CSV or MARC import added to the trash: the undo of an import.\n\nAdmin only. The same reversible delete as `DELETE /{book_id}`, so each Book\ncomes back by `POST /{book_id}/restore`. Only the Books the import created\nare its batch (`models.ImportBatch`): a Book it matched and filled gaps in\nwas here before it and stays.\n\n`updated` counts the Books trashed and `unchanged` a copy that is out,\nwhich stays for `_trash`'s reason. A Book of the batch already in the trash\nor purged is not counted, nor one another member has made private, which\nthe admin's own shelf leaves out: `skipped` is always 0, since the batch\nnames no ids the caller chose. Repeating the call trashes nothing more.",
+        "operationId": "trash_import_batch",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "batch_id",
+            "required": true,
+            "schema": {
+              "maximum": 2147483647,
+              "minimum": 1,
+              "title": "Batch Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BulkResult"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "Trash Import Batch",
         "tags": [
           "books"
         ]
@@ -29154,7 +29907,7 @@
         "x-station": true
       },
       "post": {
-        "description": "Record that the library holds another copy of this book.\n\nThe deliberate half of the ISBN collision. Scanning a book already on the\nshelf answers 409 exactly as it always has, because the overwhelmingly\ncommon reason for it is a second pass through the same bookcase; this\nendpoint is the other reason, and it is reached by pressing something that\nsays so rather than by the app guessing.\n\n**`is_private` is inherited, never chosen here.** A copy of a private book\nthat came back public would disclose the book. The caller added the copy,\nso they are its owner and `PATCH /{id}/privacy` can change it afterwards.\n\n**Reading state is not copied.** Status, rating, progress, notes, quotes\nand loans all belong to a person and an object, and the new object is one\nnobody has read yet. Tags are copied: they describe the work, and\nre-picking six of them for a second paperback is exactly the friction this\nfeature exists to remove.",
+        "description": "Record that the library holds another copy of this book, or `count` of them.\n\n**Several at once is a delivery**: every copy gets the same details from\nthe body, and each is its own row with its own accession number, as `count`\npresses would make. The answer is the first of them, the lowest id, which\nis where `GET /{id}/copies` starts them, and that route lists them all.\nAll or none: they are written in one transaction.\n\nThe deliberate half of the ISBN collision. Scanning a book already on the\nshelf answers 409 exactly as it always has, because the overwhelmingly\ncommon reason for it is a second pass through the same bookcase; this\nendpoint is the other reason, and it is reached by pressing something that\nsays so rather than by the app guessing.\n\n**`is_private` is inherited, never chosen here.** A copy of a private book\nthat came back public would disclose the book. The caller added the copy,\nso they are its owner and `PATCH /{id}/privacy` can change it afterwards.\n\n**Reading state is not copied.** Status, rating, progress, notes, quotes\nand loans all belong to a person and an object, and the new object is one\nnobody has read yet. Tags are copied: they describe the work, and\nre-picking six of them for a second paperback is exactly the friction this\nfeature exists to remove.",
         "operationId": "add_copy",
         "parameters": [
           {
@@ -29165,6 +29918,20 @@
               "maximum": 2147483647,
               "minimum": 1,
               "title": "Book Id",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "How many copies to add, each with the same details. One when absent.",
+            "in": "query",
+            "name": "count",
+            "required": false,
+            "schema": {
+              "default": 1,
+              "description": "How many copies to add, each with the same details. One when absent.",
+              "maximum": 100,
+              "minimum": 1,
+              "title": "Count",
               "type": "integer"
             }
           }
@@ -36704,6 +37471,57 @@
           "holds"
         ],
         "x-station": true
+      }
+    },
+    "/api/imports/batches": {
+      "get": {
+        "description": "The latest CSV and MARC imports that added Books, newest first.\n\nAdmin only. `books_on_shelf` counts through the admin's own shelf, so a\nBook of the batch another member has made private is not counted, and\n`DELETE /api/books/import-batches/{batch_id}` skips it alike.",
+        "operationId": "import_batches",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/ImportBatchOut"
+                  },
+                  "title": "Response Import Batches",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Forbidden"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "Import Batches",
+        "tags": [
+          "imports"
+        ]
       }
     },
     "/api/imports/csv": {
@@ -44739,6 +45557,216 @@
         ]
       }
     },
+    "/api/patron/due-dates-feed": {
+      "delete": {
+        "description": "End the patron's due dates feed: its address answers 404 from now on. 403 at a Lectern.",
+        "operationId": "patron_close_due_feed",
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Not Found"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "Patron Close Due Feed",
+        "tags": [
+          "patron"
+        ]
+      },
+      "get": {
+        "description": "Whether the patron has a due dates feed, and never its address. 403 at a Lectern.",
+        "operationId": "patron_due_feed",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PatronDueFeedOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Not Found"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "Patron Due Feed",
+        "tags": [
+          "patron"
+        ]
+      },
+      "post": {
+        "description": "A new address for the patron's due dates feed, ending the one before. 403 at a Lectern.\n\n**A path, never an absolute URL**: the page puts it after the address it\nwas loaded from, so no `Host` header a caller chose reaches it.",
+        "operationId": "patron_open_due_feed",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PatronDueFeedOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Not Found"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "Patron Open Due Feed",
+        "tags": [
+          "patron"
+        ]
+      }
+    },
+    "/api/patron/due-dates/{secret}": {
+      "get": {
+        "description": "The due dates of one patron's open loans, as a calendar app subscribes to them.\n\n**No session: the secret in the address is the credential**, because a\ncalendar app cannot sign in (`patron_access.open_feed`). The request\nrecord names the route's template, never the path (`logs.route_of`), so\nour own log never holds the secret. 404 for every secret that opens\nnothing, and everywhere patron accounts are off. 429 past\n`ratelimit.DUE_FEED_LIMIT`, counted per feed; a miss counts nowhere.\n\n**`private, no-store`**, as every per person download here: a shared cache\nthat kept the document would go on serving it after the patron stopped\nthe feed or made a new address.",
+        "operationId": "due_dates_feed",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "secret",
+            "required": true,
+            "schema": {
+              "maxLength": 64,
+              "title": "Secret",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "text/calendar": {}
+            },
+            "description": "The patron's due dates."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Due Dates Feed",
+        "tags": [
+          "patron"
+        ]
+      }
+    },
     "/api/patron/fees": {
       "get": {
         "description": "The signed in patron's own money with the library: what is left, each\nfee with what was paid and forgiven on it, each late loan's estimate and\nits terms, and their receipts and refunds (ticket 831, design section 8).\n\n**Their own and nobody else's**: the fees, receipts and refunds name the\nsession's patron, and a fee's title comes off `Shelf.charged_to_patron`,\nso a private copy they borrowed is named to them and never where it\nstands. **No category, no rule key, and nobody who charged, took, waived\nor voided** (owner, Q144), nor a hand charge's reason or the fee log.\nEmpty outside library mode, where the door is 404 anyway.",
@@ -45103,6 +46131,63 @@
         ]
       }
     },
+    "/api/patron/library-card": {
+      "get": {
+        "description": "The signed in patron's whole card number and its bars, for the desk to scan. 403 at a Lectern.",
+        "operationId": "patron_library_card",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PatronLibraryCardOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Not Found"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "Patron Library Card",
+        "tags": [
+          "patron"
+        ]
+      }
+    },
     "/api/patron/list": {
       "get": {
         "description": "The titles on the signed in patron's own private list, the latest kept first.\n\n**Their own and nobody else's**: the rows are read for the session's\npatron alone. **Only the titles the public catalogue shows now**: an\nentry whose title it no longer shows is left out and kept, and is listed\nagain once a copy is public again.",
@@ -45437,6 +46522,83 @@
           }
         ],
         "summary": "Patron Me",
+        "tags": [
+          "patron"
+        ]
+      }
+    },
+    "/api/patron/notices": {
+      "put": {
+        "description": "Choose which courtesy mails the patron takes, and answer the card as it now reads (ticket 878).\n\nA mail turned off is passed over by its notice from the next run; turned\nback on, what is still due is told then. 403 at a Lectern.",
+        "operationId": "patron_set_notices",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PatronNotices"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PatronCardOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "Patron Set Notices",
         "tags": [
           "patron"
         ]
@@ -46163,6 +47325,283 @@
         ]
       }
     },
+    "/api/patrons/fields": {
+      "get": {
+        "description": "The fields an admin defined for every patron (ticket 880), by name.",
+        "operationId": "list_patron_fields",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/PatronFieldOut"
+                  },
+                  "title": "Response List Patron Fields",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Forbidden"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "List Patron Fields",
+        "tags": [
+          "patrons"
+        ]
+      },
+      "post": {
+        "description": "Define a field for every patron. 409 `field_name_taken` for a name in\nuse, and `fields_full` past `PATRON_FIELDS_MAX`.",
+        "operationId": "create_patron_field",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PatronFieldIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PatronFieldOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "Create Patron Field",
+        "tags": [
+          "patrons"
+        ]
+      }
+    },
+    "/api/patrons/fields/{field_id}": {
+      "delete": {
+        "description": "Delete a field and every patron's value of it (`patrons.delete_field`).",
+        "operationId": "delete_patron_field",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "field_id",
+            "required": true,
+            "schema": {
+              "maximum": 2147483647,
+              "minimum": 1,
+              "title": "Field Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "Delete Patron Field",
+        "tags": [
+          "patrons"
+        ]
+      },
+      "patch": {
+        "description": "Rename a field; every patron's value keeps it. 409 `field_name_taken` as on defining one.",
+        "operationId": "rename_patron_field",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "field_id",
+            "required": true,
+            "schema": {
+              "maximum": 2147483647,
+              "minimum": 1,
+              "title": "Field Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PatronFieldIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PatronFieldOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "Rename Patron Field",
+        "tags": [
+          "patrons"
+        ]
+      }
+    },
     "/api/patrons/search": {
       "post": {
         "description": "The patrons whose name, email or card number contains the term, by surname.\n\nA required term and a capped page, so no single request lists the register.\nA term blank once stripped is refused rather than matching everybody.\n\n**A POST with the term in its body**, not a GET with it in the query: a\nreverse proxy and a server both log a request line with its query, and a\nlog keeps a name where `patrons.erase` cannot reach it.",
@@ -46385,7 +47824,7 @@
         ]
       },
       "patch": {
-        "description": "Change the fields sent; null clears an optional one.\n\nA new card number is refused as at registration, and **withdraws the old\none for good**, as a replacement does. The patron's own number sent back\nunchanged is asked nothing, so a form that sends every field edits a name.\nTurning on \"forgets returned loans\" takes the patron off every loan already\nback, at once, as it does from the patron's own card.\n\nA change to a contact detail mails the patron the names of those changed,\nnever the values (Q134); `contact_notice` in the answer says whether it\nwent. The edit saves either way. A new email ends any change of address\nthe patron has waiting for its code, so a later confirm cannot undo the\ndesk's.",
+        "description": "Change the fields sent; null clears an optional one.\n\nA new card number is refused as at registration, and **withdraws the old\none for good**, as a replacement does. The patron's own number sent back\nunchanged is asked nothing, so a form that sends every field edits a name.\nA value sent for a field an admin defined is set, or cleared by null;\none for a field that does not exist is a 409 `field_unavailable`.\nTurning on \"forgets returned loans\" takes the patron off every loan already\nback, at once, as it does from the patron's own card.\n\nA change to a contact detail mails the patron the names of those changed,\nnever the values (Q134); `contact_notice` in the answer says whether it\nwent. The edit saves either way. A new email ends any change of address\nthe patron has waiting for its code, so a later confirm cannot undo the\ndesk's.",
         "operationId": "update_patron",
         "parameters": [
           {
@@ -48627,7 +50066,7 @@
     },
     "/api/public/books": {
       "get": {
-        "description": "One page of the published catalogue, a row per title (owner, Q63 of\nticket 825), as the catalogue in the building has: `total` counts titles.\n\n**The filters here are a subset of the signed in listing's, and the ones\nleft out are left out by construction rather than by omission.** `status`,\n`unrated` and `discuss`, and `ownership` and `lending`, are all facts about\na member or about the household's relationship to the object. The first\nthree would raise on this shelf anyway, because it has no viewer to read\nthem against; the last two are columns this payload does not carry, and a\nfilter over a column nobody can see is a way to read that column one query\nat a time.\n\n`collection_id` is **not** accepted, although it was in the first draft on\nthe argument that a library wants to link to one shelf. It was cut: the ids\nare consecutive, so the filter is enumerable, and what it enumerates is the\nhousehold's own grouping of its shelves, which `PublicBookOut` withholds. A\npublic way to link to one shelf wants a published name to link by.\n\n**`sort` is `PublicBookSort`, a subset**, for the same reason the filters\nare a subset: `BookSort.NEWEST` orders by `added_at`, which is withheld, and\na sort over a withheld column hands back the whole ordering of that column\nin one request. See `schemas/public.py`.",
+        "description": "One page of the published catalogue, a row per title (owner, Q63 of\nticket 825), as the catalogue in the building has: `total` counts titles.\n\n**The filters here are a subset of the signed in listing's, and the ones\nleft out are left out by construction rather than by omission.** `status`,\n`unrated` and `discuss`, and `ownership` and `lending`, are all facts about\na member or about the household's relationship to the object. The first\nthree would raise on this shelf anyway, because it has no viewer to read\nthem against; the last two are columns this payload does not carry, and a\nfilter over a column nobody can see is a way to read that column one query\nat a time.\n\n`collection_id` is **not** accepted, although it was in the first draft on\nthe argument that a library wants to link to one shelf. It was cut: the ids\nare consecutive, so the filter is enumerable, and what it enumerates is the\nhousehold's own grouping of its shelves, which `PublicBookOut` withholds. A\npublic way to link to one shelf wants a published name to link by.\n\n**`sort` is `PublicBookSort`, a subset**, for the same reason the filters\nare a subset: `BookSort.NEWEST` orders by `added_at`, which is withheld, and\na sort over a withheld column hands back the whole ordering of that column\nin one request. See `schemas/public.py`.\n\n**`copy_in` answers only while availability is shown**, and is otherwise\nthe availability route's own 404: a filter keeping the titles with a copy\nin reads exactly what that switch withholds, one query at a time. It is\nthe station's filter (`routers/visit.py`), so the two cannot disagree.\n`language` is the record's own field, which `PublicBookOut` publishes;\nit repeats, since one language may be stored under several codes.",
         "operationId": "list_public_books",
         "parameters": [
           {
@@ -48700,12 +50139,47 @@
             }
           },
           {
+            "description": "Only records catalogued in one of these language codes. Repeat for more than one.",
+            "in": "query",
+            "name": "language",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "items": {
+                    "maxLength": 10,
+                    "type": "string"
+                  },
+                  "maxItems": 8,
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only records catalogued in one of these language codes. Repeat for more than one.",
+              "title": "Language"
+            }
+          },
+          {
             "in": "query",
             "name": "sort",
             "required": false,
             "schema": {
               "$ref": "#/components/schemas/PublicBookSort",
               "default": "title_asc"
+            }
+          },
+          {
+            "description": "Only the titles with an owned copy in now, while availability is shown.",
+            "in": "query",
+            "name": "copy_in",
+            "required": false,
+            "schema": {
+              "default": false,
+              "description": "Only the titles with an owned copy in now, while availability is shown.",
+              "title": "Copy In",
+              "type": "boolean"
             }
           },
           {
@@ -54903,12 +56377,12 @@
             }
           },
           {
-            "description": "Title, author or ISBN",
+            "description": "Title, author, ISBN or contents note",
             "in": "query",
             "name": "q",
             "required": true,
             "schema": {
-              "description": "Title, author or ISBN",
+              "description": "Title, author, ISBN or contents note",
               "maxLength": 200,
               "minLength": 2,
               "title": "Q",
@@ -56194,7 +57668,7 @@
     },
     "/api/visit/books": {
       "get": {
-        "description": "One page of the catalogue, each record with its copies on the shelves.\n\n**A row per title, not per copy** (owner, Q63 of ticket 825), as the public\nlisting has: `total` counts titles, and the two listings page alike.\n\n**The public listing's filters and sorts, and no more**, for that listing's\nreasons: a filter over a withheld column reads it one query at a time, and\na sort over one hands back its whole ordering. `sort=newest` is a 422.\n\n**`copy_in` is the one filter the public listing lacks**, and it reads\nnothing this payload withholds: it keeps the rows whose `copies_in` is\nabove nought, which the reader would see on the page anyway.",
+        "description": "One page of the catalogue, each record with its copies on the shelves.\n\n**A row per title, not per copy** (owner, Q63 of ticket 825), as the public\nlisting has: `total` counts titles, and the two listings page alike.\n\n**The public listing's filters and sorts, and no more**, for that listing's\nreasons: a filter over a withheld column reads it one query at a time, and\na sort over one hands back its whole ordering. `sort=newest` is a 422.\n\n**`copy_in` answers here whatever the public availability switch says**,\nand it reads nothing this payload withholds: it keeps the rows whose\n`copies_in` is above nought, which the reader would see on the page\nanyway. The public listing takes it only while that switch is on.",
         "operationId": "list_visit_books",
         "parameters": [
           {
@@ -56264,6 +57738,29 @@
                 }
               ],
               "title": "Series"
+            }
+          },
+          {
+            "description": "Only records catalogued in one of these language codes. Repeat for more than one.",
+            "in": "query",
+            "name": "language",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "items": {
+                    "maxLength": 10,
+                    "type": "string"
+                  },
+                  "maxItems": 8,
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only records catalogued in one of these language codes. Repeat for more than one.",
+              "title": "Language"
             }
           },
           {

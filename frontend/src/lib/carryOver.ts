@@ -385,3 +385,78 @@ function keptCollectionId(
     ? null
     : collectionId;
 }
+
+/**
+ * What every copy of a delivery run is given: the collection, the supplier,
+ * the price and the day it came. Kept by the copies panel of a book's page,
+ * where a delivery is added title after title, rather than carried by the scan
+ * form, whose shelf, shop and date already are.
+ *
+ * **Per account and shown on the panel with a clear action**, the condition
+ * every carried value here is granted on: a preset applied unseen is a copy
+ * filed somewhere nobody chose.
+ */
+export interface DeliveryPreset {
+  /** Null for none, as `collectionId` is in `Carried`. */
+  collectionId: number | null;
+  purchaseSource: string;
+  /** Cents, as `CopyCreate.purchase_price_minor` takes it; null for none. */
+  priceMinor: number | null;
+  /** Three letters, upper case, or `""`. */
+  currency: string;
+  /** A calendar date, `YYYY-MM-DD`, or `""`: see `calendarDate`. */
+  purchasedAt: string;
+}
+
+/** No preset: every copy is added with nothing but what it inherits. */
+export const NO_PRESET: DeliveryPreset = Object.freeze({
+  collectionId: null,
+  purchaseSource: "",
+  priceMinor: null,
+  currency: "",
+  purchasedAt: "",
+});
+
+const CURRENCY = /^[A-Z]{3}$/;
+
+function priceMinor(value: unknown): number | null {
+  return Number.isSafeInteger(value) && (value as number) >= 0
+    ? (value as number)
+    : null;
+}
+
+/**
+ * A stored preset, field by field, or `NO_PRESET` itself when every field is
+ * blank: the carry's blank test is identity, so that is what clears the key.
+ */
+function deliveryPreset(value: unknown): DeliveryPreset {
+  if (typeof value !== "object" || value === null) return NO_PRESET;
+  const held = value as Record<string, unknown>;
+  const currency = typeof held.currency === "string" ? held.currency : "";
+  const preset: DeliveryPreset = {
+    collectionId: rowId(held.collectionId),
+    purchaseSource: shopName(held.purchaseSource),
+    priceMinor: priceMinor(held.priceMinor),
+    currency: CURRENCY.test(currency) ? currency : "",
+    purchasedAt: calendarDate(held.purchasedAt),
+  };
+  const isBlank = (Object.keys(NO_PRESET) as (keyof DeliveryPreset)[]).every(
+    (field) => preset[field] === NO_PRESET[field],
+  );
+  return isBlank ? NO_PRESET : preset;
+}
+
+const DELIVERY = declareCarry("carryOver.delivery", deliveryPreset, NO_PRESET);
+
+/** The delivery preset this account last set, or `NO_PRESET`. */
+export function readDeliveryPreset(account: number): DeliveryPreset {
+  return DELIVERY.read(account);
+}
+
+/** Keep `preset` for this account's next copies; `NO_PRESET` clears it. */
+export function rememberDeliveryPreset(
+  account: number,
+  preset: DeliveryPreset,
+): void {
+  DELIVERY.write(account, preset);
+}

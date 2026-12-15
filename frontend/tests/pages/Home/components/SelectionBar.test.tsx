@@ -1,6 +1,6 @@
 /** Tests for src/pages/Home/components/SelectionBar.tsx. */
 
-import { screen, within } from "@testing-library/react";
+import { fireEvent, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 
@@ -32,6 +32,12 @@ function renderBar(overrides: Partial<Props> = {}) {
     onApply: vi.fn<Props["onApply"]>(),
     onDone: vi.fn<Props["onDone"]>(),
     onPrintLabels: vi.fn<Props["onPrintLabels"]>(),
+    listing: {
+      listed: null,
+      isListing: false,
+      error: null,
+      onSelect: vi.fn<Props["listing"]["onSelect"]>(),
+    },
     ...overrides,
   };
   renderLocalised(<SelectionBar {...props} />);
@@ -220,6 +226,12 @@ describe("SelectionBar extra actions", () => {
         onApply={vi.fn<(ownership: OwnershipStatus) => void>()}
         onDone={vi.fn<() => void>()}
         onPrintLabels={vi.fn<() => void>()}
+        listing={{
+          listed: null,
+          isListing: false,
+          error: null,
+          onSelect: vi.fn<(codes: string[]) => void>(),
+        }}
       />,
       { locale: Locale.de },
     );
@@ -331,5 +343,141 @@ describe("SelectionBar extra actions", () => {
     );
 
     expect(props.onRun).toHaveBeenCalledWith("assign_accession");
+  });
+});
+
+/** Opens the menu of further actions, and hands back the user that did. */
+async function openMore() {
+  const user = userEvent.setup();
+  await user.click(screen.getByRole("button", { name: /More actions/ }));
+  return user;
+}
+
+describe("SelectionBar copy details", () => {
+  it("sets a condition, a lending choice and a format for the selection", async () => {
+    const props = renderBar();
+    const user = await openMore();
+
+    await user.selectOptions(screen.getByLabelText("Set condition"), "poor");
+    await user.selectOptions(screen.getByLabelText("Set lending"), "never");
+    await user.selectOptions(screen.getByLabelText("Set format"), "ebook");
+
+    expect(vi.mocked(props.onRun).mock.calls).toEqual([
+      [BulkAction.set_condition, "poor"],
+      [BulkAction.set_lending, "never"],
+      [BulkAction.set_format, "ebook"],
+    ]);
+  });
+
+  it("sends not recorded as the empty value that clears it", async () => {
+    const props = renderBar();
+    const user = await openMore();
+
+    await user.selectOptions(
+      screen.getByLabelText("Set condition"),
+      "Not recorded",
+    );
+
+    expect(props.onRun).toHaveBeenCalledWith(BulkAction.set_condition, "");
+  });
+
+  it("sets the purchase date typed into the field", async () => {
+    const props = renderBar();
+    const user = await openMore();
+
+    fireEvent.change(screen.getByLabelText("Bought on"), {
+      target: { value: "2024-05-01" },
+    });
+    await user.click(screen.getByRole("button", { name: "Set purchase date" }));
+
+    expect(props.onRun).toHaveBeenCalledWith(
+      BulkAction.set_purchased_at,
+      "2024-05-01",
+    );
+  });
+
+  it("sets where the selection was bought from the prompt", async () => {
+    const props = renderBar();
+    const user = await openMore();
+    vi.spyOn(window, "prompt").mockReturnValue("Oxfam");
+
+    await user.click(screen.getByRole("button", { name: "Set where bought" }));
+
+    expect(props.onRun).toHaveBeenCalledWith(
+      BulkAction.set_purchase_source,
+      "Oxfam",
+    );
+  });
+});
+
+describe("SelectionBar list", () => {
+  it("hands up each code of a scanned list, one per line", async () => {
+    const props = renderBar({ selectedCount: 0 });
+    const user = userEvent.setup();
+    await user.click(
+      screen.getByRole("button", { name: "Select from a list" }),
+    );
+
+    await user.type(
+      screen.getByLabelText("Scanned or pasted codes"),
+      "000000012{Enter}  K12{Enter}{Enter}",
+    );
+    await user.click(
+      screen.getByRole("button", { name: "Add to the selection" }),
+    );
+
+    expect(props.listing.onSelect).toHaveBeenCalledWith(["000000012", "K12"]);
+  });
+
+  it("names the codes the list could not find", async () => {
+    renderBar({
+      listing: {
+        listed: { book_ids: [4], unknown: ["NOBODY1", "X2"] },
+        isListing: false,
+        error: null,
+        onSelect: vi.fn<Props["listing"]["onSelect"]>(),
+      },
+    });
+
+    await userEvent
+      .setup()
+      .click(screen.getByRole("button", { name: "Select from a list" }));
+
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "Copies named by the list: 1. Not found: NOBODY1, X2",
+    );
+  });
+
+  it("refuses a list longer than one selection holds", async () => {
+    renderBar();
+    const user = userEvent.setup();
+    await user.click(
+      screen.getByRole("button", { name: "Select from a list" }),
+    );
+
+    // Pasted rather than typed: five hundred and one codes typed key by key
+    // is slow for nothing.
+    await user.click(screen.getByLabelText("Scanned or pasted codes"));
+    await user.paste(Array.from({ length: 501 }, (_, i) => `C${i}`).join("\n"));
+
+    expect(
+      screen.getByRole("button", { name: "Add to the selection" }),
+    ).toBeDisabled();
+    expect(screen.getByText("At most 500 codes at once.")).toBeInTheDocument();
+  });
+
+  it("takes a list exactly as long as one selection holds", async () => {
+    renderBar();
+    const user = userEvent.setup();
+    await user.click(
+      screen.getByRole("button", { name: "Select from a list" }),
+    );
+
+    await user.click(screen.getByLabelText("Scanned or pasted codes"));
+    await user.paste(Array.from({ length: 500 }, (_, i) => `C${i}`).join("\n"));
+
+    expect(
+      screen.getByRole("button", { name: "Add to the selection" }),
+    ).toBeEnabled();
   });
 });

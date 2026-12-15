@@ -18,4 +18,5 @@ export interface PatronLoanOut {
   in_building?: boolean;
   loaned_at: string;
   title: string;
+  volume?: string | null;
 }

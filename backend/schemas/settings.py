@@ -403,6 +403,13 @@ class FeatureFlagsOut(BaseModel):
     #: a public catalogue to show. It discloses nothing a request to
     #: `/api/public/books` would not.
     public_catalogue_published: bool = False
+    #: Whether the published catalogue says if a title is on the shelf:
+    #: `settings_store.availability_is_shown`, the answer the availability
+    #: route and the listing's `copy_in` give. False while nothing is
+    #: published. A stranger learns no more than asking one record's
+    #: availability tells them; the catalogue reads it to offer an available
+    #: now filter only where the listing would answer it.
+    public_availability_shown: bool = False
 
     # ── Patron accounts ──────────────────────────────────────────────────
     #: Whether a patron may hold an account here: library mode, HTTPS and not

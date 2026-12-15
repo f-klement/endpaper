@@ -27,6 +27,7 @@ import type {
   PatronCardOut,
   PatronContactIn,
   PatronContactOut,
+  PatronDueFeedOut,
   PatronEmailChangeIn,
   PatronEmailCodeIn,
   PatronForgetting,
@@ -34,9 +35,11 @@ import type {
   PatronHoldsOut,
   PatronJoin,
   PatronJoinedOut,
+  PatronLibraryCardOut,
   PatronListOut,
   PatronListedOut,
   PatronMeOut,
+  PatronNotices,
   PatronOwnFeesOut,
   PatronPasswordChange,
   PatronRequestIn,
@@ -596,6 +599,549 @@ export const usePatronConfirmEmailChange = <
     queryClient,
   );
 };
+export const getPatronCloseDueFeedUrl = () => {
+  return `/api/patron/due-dates-feed`;
+};
+
+/**
+ * End the patron's due dates feed: its address answers 404 from now on. 403 at a Lectern.
+ * @summary Patron Close Due Feed
+ */
+export const patronCloseDueFeed = async (
+  options?: Parameters<typeof customFetch>[1],
+): Promise<void> => {
+  return customFetch<void>(getPatronCloseDueFeedUrl(), {
+    ...options,
+    method: "DELETE",
+  });
+};
+
+export const getPatronCloseDueFeedMutationKey = () =>
+  ["patronCloseDueFeed"] as const;
+
+export const getPatronCloseDueFeedMutationOptions = <
+  TError = Refusal,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof patronCloseDueFeed>>,
+    TError,
+    void,
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof patronCloseDueFeed>>,
+  TError,
+  void,
+  TContext
+> => {
+  const mutationKey = getPatronCloseDueFeedMutationKey();
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof patronCloseDueFeed>>,
+    void
+  > = () => {
+    return patronCloseDueFeed(requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type PatronCloseDueFeedMutationResult = NonNullable<
+  Awaited<ReturnType<typeof patronCloseDueFeed>>
+>;
+
+export type PatronCloseDueFeedMutationError = Refusal;
+
+/**
+ * End the patron's due dates feed: its address answers 404 from now on. 403 at a Lectern.
+ * @summary Patron Close Due Feed
+ */
+export const usePatronCloseDueFeed = <TError = Refusal, TContext = unknown>(
+  options?: {
+    mutation?: UseMutationOptions<
+      Awaited<ReturnType<typeof patronCloseDueFeed>>,
+      TError,
+      void,
+      TContext
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseMutationResult<
+  Awaited<ReturnType<typeof patronCloseDueFeed>>,
+  TError,
+  void,
+  TContext
+> => {
+  return useMutation(
+    getPatronCloseDueFeedMutationOptions(options),
+    queryClient,
+  );
+};
+export const getPatronDueFeedUrl = () => {
+  return `/api/patron/due-dates-feed`;
+};
+
+/**
+ * Whether the patron has a due dates feed, and never its address. 403 at a Lectern.
+ * @summary Patron Due Feed
+ */
+export const patronDueFeed = async (
+  options?: Parameters<typeof customFetch>[1],
+): Promise<PatronDueFeedOut> => {
+  return customFetch<PatronDueFeedOut>(getPatronDueFeedUrl(), {
+    ...options,
+    method: "GET",
+  });
+};
+
+export const getPatronDueFeedQueryKey = () => {
+  return [`/api/patron/due-dates-feed`] as const;
+};
+
+export const getPatronDueFeedQueryOptions = <
+  TData = Awaited<ReturnType<typeof patronDueFeed>>,
+  TError = Refusal,
+>(options?: {
+  query?: Partial<
+    UseQueryOptions<Awaited<ReturnType<typeof patronDueFeed>>, TError, TData>
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}) => {
+  const { query: queryOptions, request: requestOptions } = options ?? {};
+
+  const queryKey = queryOptions?.queryKey ?? getPatronDueFeedQueryKey();
+
+  const queryFn: QueryFunction<Awaited<ReturnType<typeof patronDueFeed>>> = ({
+    signal,
+  }) => patronDueFeed({ signal, ...requestOptions });
+
+  return { queryKey, queryFn, ...queryOptions } as UseQueryOptions<
+    Awaited<ReturnType<typeof patronDueFeed>>,
+    TError,
+    TData
+  > & { queryKey: DataTag<QueryKey, TData, TError> };
+};
+
+export type PatronDueFeedQueryResult = NonNullable<
+  Awaited<ReturnType<typeof patronDueFeed>>
+>;
+export type PatronDueFeedQueryError = Refusal;
+
+/**
+ * Whether the patron has a due dates feed, and never its address. 403 at a Lectern.
+ * @summary Patron Due Feed
+ */
+export function usePatronDueFeed<
+  TData = Awaited<ReturnType<typeof patronDueFeed>>,
+  TError = Refusal,
+>(
+  options: {
+    query: Partial<
+      UseQueryOptions<Awaited<ReturnType<typeof patronDueFeed>>, TError, TData>
+    > &
+      Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof patronDueFeed>>,
+          TError,
+          Awaited<ReturnType<typeof patronDueFeed>>
+        >,
+        "initialData"
+      >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): DefinedUseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * Whether the patron has a due dates feed, and never its address. 403 at a Lectern.
+ * @summary Patron Due Feed
+ */
+export function usePatronDueFeed<
+  TData = Awaited<ReturnType<typeof patronDueFeed>>,
+  TError = Refusal,
+>(
+  options?: {
+    query?: Partial<
+      UseQueryOptions<Awaited<ReturnType<typeof patronDueFeed>>, TError, TData>
+    > &
+      Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof patronDueFeed>>,
+          TError,
+          Awaited<ReturnType<typeof patronDueFeed>>
+        >,
+        "initialData"
+      >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * Whether the patron has a due dates feed, and never its address. 403 at a Lectern.
+ * @summary Patron Due Feed
+ */
+export function usePatronDueFeed<
+  TData = Awaited<ReturnType<typeof patronDueFeed>>,
+  TError = Refusal,
+>(
+  options?: {
+    query?: Partial<
+      UseQueryOptions<Awaited<ReturnType<typeof patronDueFeed>>, TError, TData>
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * Whether the patron has a due dates feed, and never its address. 403 at a Lectern.
+ * @summary Patron Due Feed
+ */
+export function usePatronDueFeed<
+  TData = Awaited<ReturnType<typeof patronDueFeed>>,
+  TError = Refusal,
+>(
+  options?: {
+    query?: Partial<
+      UseQueryOptions<Awaited<ReturnType<typeof patronDueFeed>>, TError, TData>
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+} {
+  const queryOptions = getPatronDueFeedQueryOptions(options);
+
+  const query = useQuery(queryOptions, queryClient) as UseQueryResult<
+    TData,
+    TError
+  > & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+export const getPatronOpenDueFeedUrl = () => {
+  return `/api/patron/due-dates-feed`;
+};
+
+/**
+ * A new address for the patron's due dates feed, ending the one before. 403 at a Lectern.
+ *
+ * **A path, never an absolute URL**: the page puts it after the address it
+ * was loaded from, so no `Host` header a caller chose reaches it.
+ * @summary Patron Open Due Feed
+ */
+export const patronOpenDueFeed = async (
+  options?: Parameters<typeof customFetch>[1],
+): Promise<PatronDueFeedOut> => {
+  return customFetch<PatronDueFeedOut>(getPatronOpenDueFeedUrl(), {
+    ...options,
+    method: "POST",
+  });
+};
+
+export const getPatronOpenDueFeedMutationKey = () =>
+  ["patronOpenDueFeed"] as const;
+
+export const getPatronOpenDueFeedMutationOptions = <
+  TError = Refusal,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof patronOpenDueFeed>>,
+    TError,
+    void,
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof patronOpenDueFeed>>,
+  TError,
+  void,
+  TContext
+> => {
+  const mutationKey = getPatronOpenDueFeedMutationKey();
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof patronOpenDueFeed>>,
+    void
+  > = () => {
+    return patronOpenDueFeed(requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type PatronOpenDueFeedMutationResult = NonNullable<
+  Awaited<ReturnType<typeof patronOpenDueFeed>>
+>;
+
+export type PatronOpenDueFeedMutationError = Refusal;
+
+/**
+ * A new address for the patron's due dates feed, ending the one before. 403 at a Lectern.
+ *
+ * **A path, never an absolute URL**: the page puts it after the address it
+ * was loaded from, so no `Host` header a caller chose reaches it.
+ * @summary Patron Open Due Feed
+ */
+export const usePatronOpenDueFeed = <TError = Refusal, TContext = unknown>(
+  options?: {
+    mutation?: UseMutationOptions<
+      Awaited<ReturnType<typeof patronOpenDueFeed>>,
+      TError,
+      void,
+      TContext
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseMutationResult<
+  Awaited<ReturnType<typeof patronOpenDueFeed>>,
+  TError,
+  void,
+  TContext
+> => {
+  return useMutation(getPatronOpenDueFeedMutationOptions(options), queryClient);
+};
+export const getDueDatesFeedUrl = (secret: string) => {
+  return `/api/patron/due-dates/${secret}`;
+};
+
+/**
+ * The due dates of one patron's open loans, as a calendar app subscribes to them.
+ *
+ * **No session: the secret in the address is the credential**, because a
+ * calendar app cannot sign in (`patron_access.open_feed`). The request
+ * record names the route's template, never the path (`logs.route_of`), so
+ * our own log never holds the secret. 404 for every secret that opens
+ * nothing, and everywhere patron accounts are off. 429 past
+ * `ratelimit.DUE_FEED_LIMIT`, counted per feed; a miss counts nowhere.
+ *
+ * **`private, no-store`**, as every per person download here: a shared cache
+ * that kept the document would go on serving it after the patron stopped
+ * the feed or made a new address.
+ * @summary Due Dates Feed
+ */
+export const dueDatesFeed = async (
+  secret: string,
+  options?: Parameters<typeof customFetch>[1],
+): Promise<unknown> => {
+  return customFetch<unknown>(getDueDatesFeedUrl(secret), {
+    ...options,
+    method: "GET",
+  });
+};
+
+export const getDueDatesFeedQueryKey = (secret: string) => {
+  return [`/api/patron/due-dates/${secret}`] as const;
+};
+
+export const getDueDatesFeedQueryOptions = <
+  TData = Awaited<ReturnType<typeof dueDatesFeed>>,
+  TError = Refusal | HTTPValidationError,
+>(
+  secret: string,
+  options?: {
+    query?: Partial<
+      UseQueryOptions<Awaited<ReturnType<typeof dueDatesFeed>>, TError, TData>
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+) => {
+  const { query: queryOptions, request: requestOptions } = options ?? {};
+
+  const queryKey = queryOptions?.queryKey ?? getDueDatesFeedQueryKey(secret);
+
+  const queryFn: QueryFunction<Awaited<ReturnType<typeof dueDatesFeed>>> = ({
+    signal,
+  }) => dueDatesFeed(secret, { signal, ...requestOptions });
+
+  return {
+    queryKey,
+    queryFn,
+    enabled: secret !== null && secret !== undefined,
+    ...queryOptions,
+  } as UseQueryOptions<
+    Awaited<ReturnType<typeof dueDatesFeed>>,
+    TError,
+    TData
+  > & { queryKey: DataTag<QueryKey, TData, TError> };
+};
+
+export type DueDatesFeedQueryResult = NonNullable<
+  Awaited<ReturnType<typeof dueDatesFeed>>
+>;
+export type DueDatesFeedQueryError = Refusal | HTTPValidationError;
+
+/**
+ * The due dates of one patron's open loans, as a calendar app subscribes to them.
+ *
+ * **No session: the secret in the address is the credential**, because a
+ * calendar app cannot sign in (`patron_access.open_feed`). The request
+ * record names the route's template, never the path (`logs.route_of`), so
+ * our own log never holds the secret. 404 for every secret that opens
+ * nothing, and everywhere patron accounts are off. 429 past
+ * `ratelimit.DUE_FEED_LIMIT`, counted per feed; a miss counts nowhere.
+ *
+ * **`private, no-store`**, as every per person download here: a shared cache
+ * that kept the document would go on serving it after the patron stopped
+ * the feed or made a new address.
+ * @summary Due Dates Feed
+ */
+export function useDueDatesFeed<
+  TData = Awaited<ReturnType<typeof dueDatesFeed>>,
+  TError = Refusal | HTTPValidationError,
+>(
+  secret: string,
+  options: {
+    query: Partial<
+      UseQueryOptions<Awaited<ReturnType<typeof dueDatesFeed>>, TError, TData>
+    > &
+      Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof dueDatesFeed>>,
+          TError,
+          Awaited<ReturnType<typeof dueDatesFeed>>
+        >,
+        "initialData"
+      >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): DefinedUseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * The due dates of one patron's open loans, as a calendar app subscribes to them.
+ *
+ * **No session: the secret in the address is the credential**, because a
+ * calendar app cannot sign in (`patron_access.open_feed`). The request
+ * record names the route's template, never the path (`logs.route_of`), so
+ * our own log never holds the secret. 404 for every secret that opens
+ * nothing, and everywhere patron accounts are off. 429 past
+ * `ratelimit.DUE_FEED_LIMIT`, counted per feed; a miss counts nowhere.
+ *
+ * **`private, no-store`**, as every per person download here: a shared cache
+ * that kept the document would go on serving it after the patron stopped
+ * the feed or made a new address.
+ * @summary Due Dates Feed
+ */
+export function useDueDatesFeed<
+  TData = Awaited<ReturnType<typeof dueDatesFeed>>,
+  TError = Refusal | HTTPValidationError,
+>(
+  secret: string,
+  options?: {
+    query?: Partial<
+      UseQueryOptions<Awaited<ReturnType<typeof dueDatesFeed>>, TError, TData>
+    > &
+      Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof dueDatesFeed>>,
+          TError,
+          Awaited<ReturnType<typeof dueDatesFeed>>
+        >,
+        "initialData"
+      >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * The due dates of one patron's open loans, as a calendar app subscribes to them.
+ *
+ * **No session: the secret in the address is the credential**, because a
+ * calendar app cannot sign in (`patron_access.open_feed`). The request
+ * record names the route's template, never the path (`logs.route_of`), so
+ * our own log never holds the secret. 404 for every secret that opens
+ * nothing, and everywhere patron accounts are off. 429 past
+ * `ratelimit.DUE_FEED_LIMIT`, counted per feed; a miss counts nowhere.
+ *
+ * **`private, no-store`**, as every per person download here: a shared cache
+ * that kept the document would go on serving it after the patron stopped
+ * the feed or made a new address.
+ * @summary Due Dates Feed
+ */
+export function useDueDatesFeed<
+  TData = Awaited<ReturnType<typeof dueDatesFeed>>,
+  TError = Refusal | HTTPValidationError,
+>(
+  secret: string,
+  options?: {
+    query?: Partial<
+      UseQueryOptions<Awaited<ReturnType<typeof dueDatesFeed>>, TError, TData>
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * The due dates of one patron's open loans, as a calendar app subscribes to them.
+ *
+ * **No session: the secret in the address is the credential**, because a
+ * calendar app cannot sign in (`patron_access.open_feed`). The request
+ * record names the route's template, never the path (`logs.route_of`), so
+ * our own log never holds the secret. 404 for every secret that opens
+ * nothing, and everywhere patron accounts are off. 429 past
+ * `ratelimit.DUE_FEED_LIMIT`, counted per feed; a miss counts nowhere.
+ *
+ * **`private, no-store`**, as every per person download here: a shared cache
+ * that kept the document would go on serving it after the patron stopped
+ * the feed or made a new address.
+ * @summary Due Dates Feed
+ */
+export function useDueDatesFeed<
+  TData = Awaited<ReturnType<typeof dueDatesFeed>>,
+  TError = Refusal | HTTPValidationError,
+>(
+  secret: string,
+  options?: {
+    query?: Partial<
+      UseQueryOptions<Awaited<ReturnType<typeof dueDatesFeed>>, TError, TData>
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+} {
+  const queryOptions = getDueDatesFeedQueryOptions(secret, options);
+
+  const query = useQuery(queryOptions, queryClient) as UseQueryResult<
+    TData,
+    TError
+  > & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
 export const getPatronFeesUrl = () => {
   return `/api/patron/fees`;
 };
@@ -1397,6 +1943,174 @@ export const useJoin = <
 > => {
   return useMutation(getJoinMutationOptions(options), queryClient);
 };
+export const getPatronLibraryCardUrl = () => {
+  return `/api/patron/library-card`;
+};
+
+/**
+ * The signed in patron's whole card number and its bars, for the desk to scan. 403 at a Lectern.
+ * @summary Patron Library Card
+ */
+export const patronLibraryCard = async (
+  options?: Parameters<typeof customFetch>[1],
+): Promise<PatronLibraryCardOut> => {
+  return customFetch<PatronLibraryCardOut>(getPatronLibraryCardUrl(), {
+    ...options,
+    method: "GET",
+  });
+};
+
+export const getPatronLibraryCardQueryKey = () => {
+  return [`/api/patron/library-card`] as const;
+};
+
+export const getPatronLibraryCardQueryOptions = <
+  TData = Awaited<ReturnType<typeof patronLibraryCard>>,
+  TError = Refusal,
+>(options?: {
+  query?: Partial<
+    UseQueryOptions<
+      Awaited<ReturnType<typeof patronLibraryCard>>,
+      TError,
+      TData
+    >
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}) => {
+  const { query: queryOptions, request: requestOptions } = options ?? {};
+
+  const queryKey = queryOptions?.queryKey ?? getPatronLibraryCardQueryKey();
+
+  const queryFn: QueryFunction<
+    Awaited<ReturnType<typeof patronLibraryCard>>
+  > = ({ signal }) => patronLibraryCard({ signal, ...requestOptions });
+
+  return { queryKey, queryFn, ...queryOptions } as UseQueryOptions<
+    Awaited<ReturnType<typeof patronLibraryCard>>,
+    TError,
+    TData
+  > & { queryKey: DataTag<QueryKey, TData, TError> };
+};
+
+export type PatronLibraryCardQueryResult = NonNullable<
+  Awaited<ReturnType<typeof patronLibraryCard>>
+>;
+export type PatronLibraryCardQueryError = Refusal;
+
+/**
+ * The signed in patron's whole card number and its bars, for the desk to scan. 403 at a Lectern.
+ * @summary Patron Library Card
+ */
+export function usePatronLibraryCard<
+  TData = Awaited<ReturnType<typeof patronLibraryCard>>,
+  TError = Refusal,
+>(
+  options: {
+    query: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof patronLibraryCard>>,
+        TError,
+        TData
+      >
+    > &
+      Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof patronLibraryCard>>,
+          TError,
+          Awaited<ReturnType<typeof patronLibraryCard>>
+        >,
+        "initialData"
+      >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): DefinedUseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * The signed in patron's whole card number and its bars, for the desk to scan. 403 at a Lectern.
+ * @summary Patron Library Card
+ */
+export function usePatronLibraryCard<
+  TData = Awaited<ReturnType<typeof patronLibraryCard>>,
+  TError = Refusal,
+>(
+  options?: {
+    query?: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof patronLibraryCard>>,
+        TError,
+        TData
+      >
+    > &
+      Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof patronLibraryCard>>,
+          TError,
+          Awaited<ReturnType<typeof patronLibraryCard>>
+        >,
+        "initialData"
+      >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * The signed in patron's whole card number and its bars, for the desk to scan. 403 at a Lectern.
+ * @summary Patron Library Card
+ */
+export function usePatronLibraryCard<
+  TData = Awaited<ReturnType<typeof patronLibraryCard>>,
+  TError = Refusal,
+>(
+  options?: {
+    query?: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof patronLibraryCard>>,
+        TError,
+        TData
+      >
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * The signed in patron's whole card number and its bars, for the desk to scan. 403 at a Lectern.
+ * @summary Patron Library Card
+ */
+export function usePatronLibraryCard<
+  TData = Awaited<ReturnType<typeof patronLibraryCard>>,
+  TError = Refusal,
+>(
+  options?: {
+    query?: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof patronLibraryCard>>,
+        TError,
+        TData
+      >
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+} {
+  const queryOptions = getPatronLibraryCardQueryOptions(options);
+
+  const query = useQuery(queryOptions, queryClient) as UseQueryResult<
+    TData,
+    TError
+  > & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
 export const getPatronListUrl = () => {
   return `/api/patron/list`;
 };
@@ -2234,6 +2948,109 @@ export function usePatronMe<
   return withQueryKey(query, queryOptions.queryKey);
 }
 
+export const getPatronSetNoticesUrl = () => {
+  return `/api/patron/notices`;
+};
+
+/**
+ * Choose which courtesy mails the patron takes, and answer the card as it now reads (ticket 878).
+ *
+ * A mail turned off is passed over by its notice from the next run; turned
+ * back on, what is still due is told then. 403 at a Lectern.
+ * @summary Patron Set Notices
+ */
+export const patronSetNotices = async (
+  patronNotices: PatronNotices,
+  options?: Parameters<typeof customFetch>[1],
+): Promise<PatronCardOut> => {
+  return customFetch<PatronCardOut>(getPatronSetNoticesUrl(), {
+    ...options,
+    method: "PUT",
+    headers: getHeaders(
+      { "Content-Type": "application/json" },
+      options?.headers,
+    ),
+    body: JSON.stringify(patronNotices),
+  });
+};
+
+export const getPatronSetNoticesMutationKey = () =>
+  ["patronSetNotices"] as const;
+
+export const getPatronSetNoticesMutationOptions = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof patronSetNotices>>,
+    TError,
+    PatronSetNoticesMutationVariables,
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof patronSetNotices>>,
+  TError,
+  PatronSetNoticesMutationVariables,
+  TContext
+> => {
+  const mutationKey = getPatronSetNoticesMutationKey();
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof patronSetNotices>>,
+    PatronSetNoticesMutationVariables
+  > = (props) => {
+    const { data } = props ?? {};
+
+    return patronSetNotices(data, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type PatronSetNoticesMutationResult = NonNullable<
+  Awaited<ReturnType<typeof patronSetNotices>>
+>;
+export type PatronSetNoticesMutationBody = PatronNotices;
+export type PatronSetNoticesMutationError = Refusal | HTTPValidationError;
+export type PatronSetNoticesMutationVariables = { data: PatronNotices };
+
+/**
+ * Choose which courtesy mails the patron takes, and answer the card as it now reads (ticket 878).
+ *
+ * A mail turned off is passed over by its notice from the next run; turned
+ * back on, what is still due is told then. 403 at a Lectern.
+ * @summary Patron Set Notices
+ */
+export const usePatronSetNotices = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(
+  options?: {
+    mutation?: UseMutationOptions<
+      Awaited<ReturnType<typeof patronSetNotices>>,
+      TError,
+      PatronSetNoticesMutationVariables,
+      TContext
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseMutationResult<
+  Awaited<ReturnType<typeof patronSetNotices>>,
+  TError,
+  PatronSetNoticesMutationVariables,
+  TContext
+> => {
+  return useMutation(getPatronSetNoticesMutationOptions(options), queryClient);
+};
 export const getPatronChangePasswordUrl = () => {
   return `/api/patron/password`;
 };

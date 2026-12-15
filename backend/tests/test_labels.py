@@ -108,6 +108,19 @@ class TestTheSymbologies:
         assert bars[0][0] == pytest.approx(quiet)
         assert drawn.width - (bars[-1][0] + bars[-1][1]) == pytest.approx(quiet)
 
+    @pytest.mark.parametrize("value", ["C1", "LIB04711", "2026-0042/A"])
+    def test_the_runs_a_phone_draws_are_the_bars_a_printed_card_carries(self, value):
+        """Rebuilt as bar edges off the runs, and compared with what ReportLab draws on paper."""
+        runs = labels.code128_runs(value)
+        edges: list[tuple[object, object]] = []
+        x = float(labels.QUIET_MODULES)
+        for index, width in enumerate(runs):
+            if index % 2 == 0:
+                edges.append((pytest.approx(x), pytest.approx(width)))
+            x += width
+
+        assert _drawn_bars("code128", value, 1.0) == edges
+
 
 class TestTheStocks:
     def test_a_grid_that_overflows_its_page_down_is_refused(self):
@@ -528,6 +541,20 @@ class TestCards:
             for x, y in ((x1, y1), (x2, y2)):
                 assert not _on(placed, x, y, margin=0)
                 assert any(math.dist((x, y), corner) <= reach for corner in corners)
+
+    def test_a_card_prints_the_registered_name_and_never_the_preferred_one(self, drawn):
+        patron = Patron(
+            id=6,
+            card_number=accession.card_code(6),
+            surname="Lovelace",
+            given_names="Augusta Ada",
+            preferred_name="Robin",
+        )
+
+        labels.render_pdf(_cards([Card.of(patron)]))
+
+        assert "Augusta Ada Lovelace" in drawn["text"]
+        assert [text for text in drawn["text"] if "Robin" in text] == []
 
     def test_the_pdf_holds_no_address_email_or_phone_of_a_patron_who_has_all_three(self, drawn):
         patron = Patron(

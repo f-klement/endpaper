@@ -110,15 +110,20 @@ export interface UsePublicCatalogueResult {
  * **More pages arrive behind a button, never by scrolling**, which is the
  * page's decision rather than this hook's; what this owes it is a `loadMore`
  * that can be called from one and a `hasMore` that does not flicker.
+ *
+ * `copyIn` is the available now filter, which the server answers only while
+ * the library shows availability; the page offers it only then.
  */
 export function usePublicCatalogue(
   query: string,
   filters: CatalogueFilterValues,
+  copyIn = false,
 ): UsePublicCatalogueResult {
   const result = useListPublicBooksInfinite(
     {
       q: query || undefined,
       ...catalogueParams(filters),
+      copy_in: copyIn || undefined,
       page_size: PUBLIC_PAGE_SIZE,
     },
     {

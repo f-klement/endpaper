@@ -189,10 +189,17 @@ describe("the sibling walk has one home", () => {
   const ANCHORS =
     /\b(?:first|last)ElementChild\b|\b(?:next|previous)ElementSibling\b/;
 
+  // **Stripped only where the raw text spells an anchor**: stripping deletes
+  // prose, and an anchor it joins out of two tokens was never an identifier, so
+  // a module whose raw text holds none holds none in code. Parsing all of `src/`
+  // to strip it put the first arm reading the tree past vitest's five seconds
+  // on a starved node.
   const spellsAnAnchor = (): string[] =>
     sourceEntries()
-      .filter(([path, source]) =>
-        ANCHORS.test(withoutProse(source, langOf(path))),
+      .filter(
+        ([path, source]) =>
+          ANCHORS.test(source) &&
+          ANCHORS.test(withoutProse(source, langOf(path))),
       )
       .map(([path]) => path)
       .sort();

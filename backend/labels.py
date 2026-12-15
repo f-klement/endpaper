@@ -380,6 +380,21 @@ def module_for(symbology: str, value: str, width: float) -> float | None:
     return module if module >= MIN_MODULE else None
 
 
+def code128_runs(value: str) -> tuple[int, ...]:
+    """The widths in modules of `value`'s Code 128 bars and the spaces between them, a bar first.
+
+    For a screen to draw (a patron's card on their phone), from the encoding
+    `barcode` prints, so the phone and the printed card scan alike. Read off
+    ReportLab's decomposition, where a capital is a bar and a small letter a
+    space, `a` one module wide; the quiet zones are the drawer's. The three
+    steps are what ReportLab runs before it draws: a fresh code holds none.
+    """
+    code = Code128(value)
+    code.validate()
+    code.encode()
+    return tuple(ord(part.lower()) - ord("a") + 1 for part in code.decompose())
+
+
 # ── Text ────────────────────────────────────────────────────────────────────
 
 

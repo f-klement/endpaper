@@ -183,6 +183,12 @@ export default function Home({
           onRun={selection.run}
           onPrintLabels={() => setLabelling(selection.selectedIds)}
           onDone={selection.stop}
+          listing={{
+            listed: selection.listed,
+            isListing: selection.isListing,
+            error: selection.listError,
+            onSelect: selection.selectListed,
+          }}
         />
       )}
       <LabelPrinting bookIds={labelling} onClose={() => setLabelling(null)} />

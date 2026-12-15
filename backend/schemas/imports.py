@@ -1,6 +1,6 @@
 from pydantic import BaseModel, Field
 
-from enums import HarvestFormat
+from enums import HarvestFormat, RecordOrigin
 from import_readers import ImportReader
 from schemas.common import UtcDateTime
 
@@ -264,3 +264,20 @@ class ResumableHarvestOut(BaseModel):
     set_spec: str | None = Field(description="The set it read, which a continuation reads too")
     metadata_format: HarvestFormat = Field(description="The format it read, which a continuation reads too")
     records_seen: int = Field(ge=0, description="Record headers the truncated run itself read")
+
+
+class ImportBatchOut(BaseModel):
+    """One CSV or MARC import that added Books, which an admin may trash together."""
+
+    id: int
+    origin: RecordOrigin = Field(description="`csv_import` or `marc_import`")
+    run_by: str | None = Field(description="The username of the member who ran it")
+    started_at: UtcDateTime
+    books_added: int = Field(ge=0, description="Books the import added, counted at its commit")
+    books_on_shelf: int = Field(
+        ge=0,
+        description=(
+            "Of those, the ones on the shelf now as the caller sees it: not trashed "
+            "or purged since, and not another member's private Book"
+        ),
+    )

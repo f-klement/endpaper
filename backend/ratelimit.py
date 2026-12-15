@@ -194,6 +194,17 @@ LECTERN_TYPED_FILING_LIMIT = RateLimit(max_attempts=20, window_seconds=86400)
 # mistyped the address, or the code, room to try again.
 PATRON_EMAIL_LIMIT = RateLimit(max_attempts=10, window_seconds=3600)
 
+# A patron's due dates feed, fetched by a calendar app with no session (ticket
+# 881). **Every fetch of a live feed counts against its account**, `feed:<id>`,
+# so an address that leaked and is hammered costs one loans query every twelve
+# seconds at most, while a calendar app polls every few minutes at its
+# quickest. **A secret that opens nothing counts nowhere**, as the validation
+# door's does: it is 256 random bits, so the keyspace stops guessing, and a
+# miss costs one indexed read. An address key would let a stranger hold every
+# feed shut for as long as they kept fetching, since behind the proxy patron
+# accounts need every calendar service shares one address.
+DUE_FEED_LIMIT = RateLimit(max_attempts=300, window_seconds=3600)
+
 # An import parses a whole file and writes thousands of rows inside one
 # transaction, which holds the single SQLite writer for its duration. Nobody
 # migrates a library twice in a minute; somebody firing them back to back would
@@ -788,6 +799,8 @@ lectern_unknown_card_limiter = SlidingWindowLimiter(LECTERN_UNKNOWN_CARD_LIMIT)
 lectern_typed_filing_limiter = SlidingWindowLimiter(LECTERN_TYPED_FILING_LIMIT)
 # A signed in patron's email change, keyed `ask:<id>` and `confirm:<id>`.
 patron_email_limiter = SlidingWindowLimiter(PATRON_EMAIL_LIMIT)
+# A due dates feed's fetches, keyed `feed:<id>`; `DUE_FEED_LIMIT` says why a miss counts nowhere.
+due_feed_limiter = SlidingWindowLimiter(DUE_FEED_LIMIT)
 # The patron validation door's checks, keyed `caller:<id>`.
 patron_validation_limiter = SlidingWindowLimiter(PATRON_VALIDATION_LIMIT)
 # The same checks per patron's address, keyed `caller:<id>:<address or /64>`.

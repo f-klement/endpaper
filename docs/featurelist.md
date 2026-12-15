@@ -189,7 +189,7 @@ offline, and a full backup and restore.
 
 ## Finding things
 
-**Search** across title, author and ISBN, with filters for tags, collection,
+**Search** across title, author, ISBN and contents note, with filters for tags, collection,
 series, shelf location, format, reading status and ownership. A filter set can
 be saved as a view.
 

@@ -26,6 +26,8 @@ from models import (
     LoanRequest,
     Patron,
     PatronCategory,
+    PatronField,
+    PatronFieldValue,
     PatronListEntry,
     PatronNote,
     Pickup,
@@ -266,6 +268,22 @@ class TestErase:
         db.commit()
 
         assert [row.patron_id for row in db.query(PatronListEntry)] == [staying.id]
+
+    def test_the_patrons_field_values_go_with_them_and_anothers_stay(self, db):
+        """A value of a field an admin defined is part of the record (ticket 880)."""
+        patron = _patron(db, "C1", "Pat Lee")
+        staying = _patron(db, "C2", "Sam Roe")
+        field = PatronField(name="School", created_at=ERASED_AT)
+        db.add(field)
+        db.commit()
+        for who in (patron, staying):
+            db.add(PatronFieldValue(patron_id=who.id, field_id=field.id, value="North"))
+        db.commit()
+
+        patrons.erase(db, [patron.id], ERASED_AT)
+        db.commit()
+
+        assert [row.patron_id for row in db.query(PatronFieldValue)] == [staying.id]
 
     def test_nothing_named_is_nothing_done(self, db):
         _patron(db, "C1", "Pat Lee")

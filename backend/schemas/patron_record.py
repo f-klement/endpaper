@@ -27,6 +27,7 @@ from enums import (
     SettlementKind,
 )
 from models import PATRON_NOTE_MAX
+from patron_data import LEFT_OUT_LINES
 from schemas.common import UtcDateTime
 from schemas.desk import DeskCopyOut, DeskLendIn
 from schemas.loan import HeldForOut, LoanRequestOut
@@ -113,6 +114,7 @@ class PatronRecordOut(BaseModel):
     id: int
     surname: str
     given_names: str | None = None
+    preferred_name: str | None = None
     card_last_four: str
     expires_on: date | None = None
     #: Whether staff may renew the registration for a year with no fee
@@ -410,9 +412,9 @@ class ExportListedOut(BaseModel):
 
 #: What the export leaves out, and why, written into every file so that the
 #: admin answering an access request knows what else to say. **Each line names
-#: a field or table that exists**: a new table about a patron joins the export
-#: or this list, and `TestEveryPatronTableIsAccountedFor` in the router tests
-#: refuses one that does neither.
+#: a field or table that exists.** A table's line is its `TRANSIENT`
+#: declaration's in `patron_data.PATRON_TABLES`, which also says that every
+#: other table about a patron is a field of the export.
 LEFT_OUT: Final = (
     "Secrets: the account's password hash, each code's digest and each payment's request key. "
     "A session's token is never stored. None of them says anything about the patron, and each "
@@ -423,10 +425,7 @@ LEFT_OUT: Final = (
     "erasure removed the loans and cleared the patron from the fees, receipts and refunds.",
     "Which loan request a pickup was filed from: the request is listed under `requests` with its "
     "own dates, and the link is the desk's bookkeeping, saying nothing the two rows do not.",
-    "The print queue: `print_job_items` holds only the id of a pickup, a copy or a patron's card "
-    "waiting to print, for at most a week after it was sent, and an erasure deletes it with the patron.",
-    "Desk hold codes: `desk_hold_codes` holds only digests of the code a record showed and of the "
-    "hold it gave one device, each ending ten minutes after it was made.",
+    *LEFT_OUT_LINES,
     "The notice stamps: a loan's `patron_notified_at` and `due_soon_notified_at`, a pickup's "
     "`patron_notified_at` and `lapsing_notified_at`, and the registration's `expiry_notified_on`, "
     "when each notice reached the patron or, for the last, passed over one with no address. They are "

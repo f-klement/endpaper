@@ -442,6 +442,7 @@ const withExpiry = (expires_on: string | null) => ({ expires_on }) as PatronOut;
 const recorded = {
   surname: "Lovelace",
   given_names: "Ada",
+  preferred_name: "Addie",
   card_number: "0042",
   email: "ada@example.org",
   phone: "020 7946 0000",
@@ -462,10 +463,15 @@ describe("draftOf", () => {
   });
 
   it("opens the form on every field the patron has recorded", () => {
-    expect(draftOf({ ...recorded } as PatronOut)).toEqual({
+    const patron = {
+      ...recorded,
+      extra_fields: [{ field_id: 3, name: "School class", value: "4b" }],
+    } as PatronOut;
+    expect(draftOf(patron)).toEqual({
       ...recorded,
       category_id: "",
       fee_exempt: false,
+      extra: { 3: "4b" },
     });
   });
 
@@ -473,6 +479,7 @@ describe("draftOf", () => {
     const patron = {
       ...recorded,
       given_names: null,
+      preferred_name: null,
       email: null,
       phone: null,
       street: null,
@@ -499,6 +506,14 @@ describe("a patron's name", () => {
 
   it("leads with the surname in a list sorted by it", () => {
     expect(patronListName(ada)).toBe("Lovelace, Ada");
+  });
+
+  it("shows the name the patron asks to be called by after the registered one in a list, and never in a sentence", () => {
+    const addie = { ...ada, preferred_name: "Addie" };
+    expect([patronListName(addie), patronFullName(addie)]).toEqual([
+      "Lovelace, Ada (Addie)",
+      "Ada Lovelace",
+    ]);
   });
 
   it("is the surname alone, with no stray comma or space, where no given names are recorded", () => {

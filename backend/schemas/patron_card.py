@@ -90,6 +90,18 @@ class PaidByAnotherOut(BaseModel):
     payer_name: str | None
 
 
+class PatronNotices(BaseModel):
+    """Which courtesy mails the patron takes (ticket 878): each on until turned off.
+
+    Pickups covers both the ready mail and the reminder before a copy goes
+    back; the overdue notice and the account mails have no switch.
+    """
+
+    wants_pickup_mail: bool
+    wants_due_soon_mail: bool
+    wants_expiry_mail: bool
+
+
 class PatronCardOut(BaseModel):
     """A patron's loans: those out, and those back that the library still keeps.
 
@@ -114,6 +126,7 @@ class PatronCardOut(BaseModel):
     history_total: int
     history_days: int | None
     forgets_returned_loans: bool
+    notices: PatronNotices
     loan_limit: int | None
     request_limit: int | None
     refused_requests: list[RefusedRequestOut]

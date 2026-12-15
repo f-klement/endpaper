@@ -7263,7 +7263,8 @@ class TestABlankTextColumnIsNull:
         bodies and `Book` store by, over the same columns."""
         from models import BLANK_IS_NULL, blank_as_none
 
-        assert BLANK_IS_NULL == self.COLUMNS
+        # `contents_note` came after the revision, so no row ever stored a blank in it.
+        assert (*self.COLUMNS, "contents_note") == BLANK_IS_NULL
         for blank in [*self.BLANK.values(), *self.EVERY_WHITESPACE.values()]:
             assert blank_as_none(blank) is None
         for kept in [*self.KEPT.values(), *self.LOOKALIKES.values()]:
@@ -10588,6 +10589,30 @@ class TestACallNumberPrefixAndACopysOwnNumber:
             prefixes = connection.execute(text("SELECT call_number_prefix FROM collections")).all()
             numbers = connection.execute(text("SELECT call_number FROM books")).all()
         assert ([tuple(row) for row in prefixes], [tuple(row) for row in numbers]) == ([(None,)], [(None,)])
+
+
+class TestACopyNamesItsVolume:
+    """`f867d3a1b5c9`: which volume or part a copy is, null on every existing row."""
+
+    PREVIOUS: Final = "f876a1c3d5e7"
+    REVISION: Final = "f867d3a1b5c9"
+
+    def test_the_upgrade_names_no_volume_on_an_existing_copy(self):
+        at_revision(self.PREVIOUS)
+        with engine.begin() as connection:
+            instance = connection.execute(
+                text("INSERT INTO instances (title) VALUES ('Atlas') RETURNING id")
+            ).scalar_one()
+            connection.execute(
+                text("INSERT INTO books (instance_id, is_private) VALUES (:instance, FALSE)"),
+                {"instance": instance},
+            )
+
+        schema.upgrade_to(self.REVISION)
+
+        with engine.connect() as connection:
+            volumes = connection.execute(text("SELECT volume FROM books")).all()
+        assert [tuple(row) for row in volumes] == [(None,)]
 
 
 class TestALostLoanIsCharged:

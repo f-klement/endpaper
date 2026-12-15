@@ -50,6 +50,7 @@ from models import (
 from routers import books as books_router
 from schemas.classification import MAX_CLASSIFICATIONS_PER_BOOK
 from tests.corpus import application_modules
+from tests.routers.test_imports import batch_rows
 from tests.test_errors import postgres_shaped_error
 from vocabularies import Entry
 
@@ -1452,6 +1453,20 @@ class TestTheRoundTripThroughTheApi:
             1965,
         )
 
+    def test_a_contents_note_comes_back_through_export_and_import(self, client, admin, member, db, make_book):
+        library_mode(db)
+        make_book(admin["headers"], title="Erzählungen", contents_note="Die Verwandlung ; Ein Landarzt")
+        params = {"format": "marcxml"}
+        exported = client.get("/api/books/export", params=params, headers=admin["headers"]).text
+        db.query(Book).delete()
+        db.commit()
+
+        upload(client, member["headers"], exported.encode("utf-8"))
+
+        book_id = db.query(Book).one().id
+        res = client.get(f"/api/books/{book_id}", headers=member["headers"])
+        assert res.json()["contents_note"] == "Die Verwandlung ; Ein Landarzt"
+
 
 class TestWhatAnUploadedRecordMayStore:
     """The bounds every other writer of these columns applies, applied here.
@@ -1845,3 +1860,19 @@ class TestAFailureAfterARecordMatchedABookThisImportCreatedAnswers500:
         res = upload(client, admin["headers"], collection(mort, mort))
 
         assert res.status_code == 500
+
+
+class TestAMarcImportIsABatch:
+    def test_the_books_it_creates_are_one_marc_batch_and_a_matched_one_is_not_in_it(
+        self, client, admin, make_book, db
+    ):
+        library_mode(db)
+        make_book(admin["headers"], title="Dune", author="Frank Herbert")
+
+        upload(
+            client,
+            admin["headers"],
+            collection(a_marc_book("Dune", "Frank Herbert"), a_marc_book("Mort"), a_marc_book("Eric")),
+        )
+
+        assert batch_rows(client, admin["headers"]) == [("marc_import", "admin", 2, 2)]

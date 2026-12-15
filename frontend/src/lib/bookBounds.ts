@@ -37,6 +37,7 @@ export const TEXT_CEILINGS = {
   author: 500,
   cover_url: 500,
   description: 10000,
+  contents_note: 10000,
   isbn: 20,
   language: 10,
   location: 120,
@@ -69,6 +70,7 @@ export type BoundedNumber = keyof typeof NUMBER_RANGES;
  */
 export const CUT_TO_FIT: ReadonlySet<BoundedText> = new Set<BoundedText>([
   "author",
+  "contents_note",
   "description",
   "publisher",
   "series_name",

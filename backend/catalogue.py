@@ -273,6 +273,7 @@ _FILLED: Final = (
     "publisher",
     "year",
     "description",
+    "contents_note",
     "language",
     "page_count",
     "cover_url",
@@ -289,7 +290,7 @@ _FILLED: Final = (
 #: to keep in step. `tests/test_catalogue.py::TestARecordAgreesWithTheColumnsItFeeds`
 #: recomputes each one from `models.BOOK_COLUMNS` rather than restating it.
 #:
-#: `description` is the one whose column is `Text` and therefore declares
+#: `description` and `contents_note` are the two whose column is `Text` and so declare
 #: nothing. `DESCRIPTION_MAX` is the ceiling `BookCreate`, `BookMatch` and
 #: `BookLookup` already hold it to, and it is imported from the same module for
 #: the same reason.
@@ -299,6 +300,7 @@ _TEXT_CEILINGS: Final[dict[str, int]] = {
     "author": AUTHOR_LINE_MAX,
     "publisher": PUBLISHER_MAX,
     "description": DESCRIPTION_MAX,
+    "contents_note": DESCRIPTION_MAX,
     "language": LANGUAGE_MAX,
     "cover_url": COVER_URL_MAX,
     "series_name": SERIES_NAME_MAX,
@@ -403,7 +405,9 @@ _UNBOUNDED: Final = frozenset({"source"})
 #: `marc_fields.Fields.isbn` returns `isbn.parse` output. All four are classified
 #: anyway, because a set that is exhaustive by assertion cannot acquire a field
 #: by default, which is the shape this repository keeps finding.
-_CUT_ON_UPLOAD: Final = frozenset({"title", "subtitle", "author", "publisher", "description", "series_name"})
+_CUT_ON_UPLOAD: Final = frozenset(
+    {"title", "subtitle", "author", "publisher", "description", "contents_note", "series_name"}
+)
 _KEPT_WHOLE_ON_UPLOAD: Final = frozenset({"language", "cover_url", "google_books_id", "isbn"})
 
 
@@ -563,6 +567,8 @@ class Record:
     publisher: str | None = None
     year: int | None = None
     description: str | None = None
+    #: The contents note, `505`, which a MARC record alone carries.
+    contents_note: str | None = None
     language: str | None = None
     page_count: int | None = None
     cover_url: str | None = None
@@ -1030,6 +1036,7 @@ class Record:
             "publisher": self.publisher,
             "year": self.year,
             "description": self.description,
+            "contents_note": self.contents_note,
             "cover_url": self.cover_url,
             "series_name": self.series_name,
             "series_index": self.series_index,
@@ -1086,6 +1093,7 @@ class Record:
             "publisher": self.publisher,
             "year": self.year,
             "description": self.description,
+            "contents_note": self.contents_note,
             "page_count": self.page_count,
             "language": self.language,
             "categories": join_categories(self.subject_labels),

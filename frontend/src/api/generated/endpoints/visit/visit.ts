@@ -99,6 +99,15 @@ export const getListVisitBooksUrl = (params?: ListVisitBooksParams) => {
   const normalizedParams = new URLSearchParams();
 
   Object.entries(params || {}).forEach(([key, value]) => {
+    const explodeParameters = ["language"];
+
+    if (Array.isArray(value) && explodeParameters.includes(key)) {
+      value.forEach((v) => {
+        normalizedParams.append(key, v === null ? "null" : String(v));
+      });
+      return;
+    }
+
     if (value !== undefined) {
       normalizedParams.append(key, value === null ? "null" : String(value));
     }
@@ -121,9 +130,10 @@ export const getListVisitBooksUrl = (params?: ListVisitBooksParams) => {
  * reasons: a filter over a withheld column reads it one query at a time, and
  * a sort over one hands back its whole ordering. `sort=newest` is a 422.
  *
- * **`copy_in` is the one filter the public listing lacks**, and it reads
- * nothing this payload withholds: it keeps the rows whose `copies_in` is
- * above nought, which the reader would see on the page anyway.
+ * **`copy_in` answers here whatever the public availability switch says**,
+ * and it reads nothing this payload withholds: it keeps the rows whose
+ * `copies_in` is above nought, which the reader would see on the page
+ * anyway. The public listing takes it only while that switch is on.
  * @summary Search the catalogue in the building
  */
 export const listVisitBooks = async (
@@ -206,9 +216,10 @@ export type ListVisitBooksInfiniteQueryError = Refusal | HTTPValidationError;
  * reasons: a filter over a withheld column reads it one query at a time, and
  * a sort over one hands back its whole ordering. `sort=newest` is a 422.
  *
- * **`copy_in` is the one filter the public listing lacks**, and it reads
- * nothing this payload withholds: it keeps the rows whose `copies_in` is
- * above nought, which the reader would see on the page anyway.
+ * **`copy_in` answers here whatever the public availability switch says**,
+ * and it reads nothing this payload withholds: it keeps the rows whose
+ * `copies_in` is above nought, which the reader would see on the page
+ * anyway. The public listing takes it only while that switch is on.
  * @summary Search the catalogue in the building
  */
 export function useListVisitBooksInfinite<
@@ -254,9 +265,10 @@ export function useListVisitBooksInfinite<
  * reasons: a filter over a withheld column reads it one query at a time, and
  * a sort over one hands back its whole ordering. `sort=newest` is a 422.
  *
- * **`copy_in` is the one filter the public listing lacks**, and it reads
- * nothing this payload withholds: it keeps the rows whose `copies_in` is
- * above nought, which the reader would see on the page anyway.
+ * **`copy_in` answers here whatever the public availability switch says**,
+ * and it reads nothing this payload withholds: it keeps the rows whose
+ * `copies_in` is above nought, which the reader would see on the page
+ * anyway. The public listing takes it only while that switch is on.
  * @summary Search the catalogue in the building
  */
 export function useListVisitBooksInfinite<
@@ -302,9 +314,10 @@ export function useListVisitBooksInfinite<
  * reasons: a filter over a withheld column reads it one query at a time, and
  * a sort over one hands back its whole ordering. `sort=newest` is a 422.
  *
- * **`copy_in` is the one filter the public listing lacks**, and it reads
- * nothing this payload withholds: it keeps the rows whose `copies_in` is
- * above nought, which the reader would see on the page anyway.
+ * **`copy_in` answers here whatever the public availability switch says**,
+ * and it reads nothing this payload withholds: it keeps the rows whose
+ * `copies_in` is above nought, which the reader would see on the page
+ * anyway. The public listing takes it only while that switch is on.
  * @summary Search the catalogue in the building
  */
 export function useListVisitBooksInfinite<
@@ -341,9 +354,10 @@ export function useListVisitBooksInfinite<
  * reasons: a filter over a withheld column reads it one query at a time, and
  * a sort over one hands back its whole ordering. `sort=newest` is a 422.
  *
- * **`copy_in` is the one filter the public listing lacks**, and it reads
- * nothing this payload withholds: it keeps the rows whose `copies_in` is
- * above nought, which the reader would see on the page anyway.
+ * **`copy_in` answers here whatever the public availability switch says**,
+ * and it reads nothing this payload withholds: it keeps the rows whose
+ * `copies_in` is above nought, which the reader would see on the page
+ * anyway. The public listing takes it only while that switch is on.
  * @summary Search the catalogue in the building
  */
 export function useListVisitBooksInfinite<
@@ -424,9 +438,10 @@ export type ListVisitBooksQueryError = Refusal | HTTPValidationError;
  * reasons: a filter over a withheld column reads it one query at a time, and
  * a sort over one hands back its whole ordering. `sort=newest` is a 422.
  *
- * **`copy_in` is the one filter the public listing lacks**, and it reads
- * nothing this payload withholds: it keeps the rows whose `copies_in` is
- * above nought, which the reader would see on the page anyway.
+ * **`copy_in` answers here whatever the public availability switch says**,
+ * and it reads nothing this payload withholds: it keeps the rows whose
+ * `copies_in` is above nought, which the reader would see on the page
+ * anyway. The public listing takes it only while that switch is on.
  * @summary Search the catalogue in the building
  */
 export function useListVisitBooks<
@@ -462,9 +477,10 @@ export function useListVisitBooks<
  * reasons: a filter over a withheld column reads it one query at a time, and
  * a sort over one hands back its whole ordering. `sort=newest` is a 422.
  *
- * **`copy_in` is the one filter the public listing lacks**, and it reads
- * nothing this payload withholds: it keeps the rows whose `copies_in` is
- * above nought, which the reader would see on the page anyway.
+ * **`copy_in` answers here whatever the public availability switch says**,
+ * and it reads nothing this payload withholds: it keeps the rows whose
+ * `copies_in` is above nought, which the reader would see on the page
+ * anyway. The public listing takes it only while that switch is on.
  * @summary Search the catalogue in the building
  */
 export function useListVisitBooks<
@@ -500,9 +516,10 @@ export function useListVisitBooks<
  * reasons: a filter over a withheld column reads it one query at a time, and
  * a sort over one hands back its whole ordering. `sort=newest` is a 422.
  *
- * **`copy_in` is the one filter the public listing lacks**, and it reads
- * nothing this payload withholds: it keeps the rows whose `copies_in` is
- * above nought, which the reader would see on the page anyway.
+ * **`copy_in` answers here whatever the public availability switch says**,
+ * and it reads nothing this payload withholds: it keeps the rows whose
+ * `copies_in` is above nought, which the reader would see on the page
+ * anyway. The public listing takes it only while that switch is on.
  * @summary Search the catalogue in the building
  */
 export function useListVisitBooks<
@@ -530,9 +547,10 @@ export function useListVisitBooks<
  * reasons: a filter over a withheld column reads it one query at a time, and
  * a sort over one hands back its whole ordering. `sort=newest` is a 422.
  *
- * **`copy_in` is the one filter the public listing lacks**, and it reads
- * nothing this payload withholds: it keeps the rows whose `copies_in` is
- * above nought, which the reader would see on the page anyway.
+ * **`copy_in` answers here whatever the public availability switch says**,
+ * and it reads nothing this payload withholds: it keeps the rows whose
+ * `copies_in` is above nought, which the reader would see on the page
+ * anyway. The public listing takes it only while that switch is on.
  * @summary Search the catalogue in the building
  */
 export function useListVisitBooks<

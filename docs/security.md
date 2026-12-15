@@ -808,6 +808,18 @@ address**, after a reset and after a change while signed in, and to nobody else,
 they did not ask for is how they learn of it; the patron's page says how the password was last
 set.
 
+**The due dates feed is a secret address, opened by the patron at home.** A calendar app
+cannot sign in, so `GET /api/patron/due-dates/{secret}` takes no session and the secret is the
+whole credential: 256 random bits, shown in the one answer that makes it and kept as a SHA-256
+on `patron_accounts`, so a database read discloses no address that works. Only the patron
+opens, replaces or stops it, from a session that was not opened at a Lectern; a new address
+ends the old one, and a password change or reset ends it. An unknown, a replaced and a stopped
+address are the same 404. Its events carry the titles of the patron's open loans, so the page
+says to keep it private, and the calendar service it is given to reads them too. Our own
+request record names the route's template, never the path, so our log never holds the secret;
+a reverse proxy's access log may, as it may any URL. Its bounds are in [Rate
+limiting](#rate-limiting).
+
 ### EZproxy may ask whether a patron is valid, and learns yes or no
 
 **The patron validation door tells a third party one bit about a patron** (owner, Q206):
@@ -1164,7 +1176,7 @@ and counting in that unit makes the **cheap** shape look like the worst case. Me
 |---|---|---|
 | `dc.description` all, 16 clauses of 8 words | 128 | **2091 to 2284 ms** |
 | `dc.subject` all, 8 clauses of 8 words | 64 | **1067 to 1143 ms** |
-| `cql.serverChoice` all, 16 clauses of 8 words | 384 | 584 to 650 ms |
+| `cql.serverChoice` all, 16 clauses of 8 words, over title, author and ISBN | 384 | 584 to 650 ms |
 | `dc.title` all, 8 clauses of 8 words | 64 | 91 to 98 ms |
 | `dc.title="one phrase"` | 1 | 7 to 11 ms |
 
@@ -1186,6 +1198,34 @@ weight of eight is the dearest expensive index against the dearest cheap one, so
 worst legal query in either class lands in the same place, about 91 to 141 ms against that
 catalogue.
 
+**A bare term costs eleven, because it also reads the contents note.** `cql.serverChoice`
+and `bib.anywhere` compare title, author, ISBN and the contents note, which is `Text` like
+the description. The row above was taken before the note joined them, so the four column
+shape was measured again: the same corpus with a 2,000 character description and contents
+note on every book, every word missing so no row stops early, `any`, warm, five runs, on
+another host than the table above, so the description rows are beside it for scale:
+
+| query | comparisons | wall clock |
+|---|---|---|
+| `dc.description` any, 8 words | 8 | 189 to 216 ms |
+| `cql.serverChoice` any, 4 words | 4 terms over 4 columns | 105 to 127 ms |
+| `cql.serverChoice` any, 5 words | 5 terms over 4 columns | 146 to 152 ms |
+| `cql.serverChoice` any, 7 words | 7 terms over 4 columns | 201 to 213 ms |
+| the same, 8 words | 8 terms over 4 columns | 208 to 224 ms, and one run of 400 |
+| the same, 8 words, every contents note empty | 8 terms over 4 columns | 67 to 71 ms |
+| 5 bare words, 1 description word, 1 title word | 7 terms, 64 units | 155 to 207 ms |
+| `dc.title` any, 8 clauses of 8 words | 64 | 123 to 132 ms |
+
+A bare word costs 1.04 to 1.18 description comparisons, worst against worst and the run
+of 400 aside, so one bare term is 8.3 to 9.4 units at the description's eight; at the bound, 1,000 books with both
+columns at 10,000 characters, it is 8.3 to 9.4 again. It is charged eleven, the sum of its
+columns' classes, and twelve would admit the same count, so **a query holds at most five bare
+terms**, against twenty one when the term read three columns: a phrase under `=` is one term
+however many words it holds, and `any` or `all` make each word one. `explain` says the same
+count, from the constant that charges it. The worst legal bare queries, five terms alone or
+beside a description word and a title word, land at 146 to 207 ms against 189 to 216 for
+eight description words, and at the bound at 145 to 211 against 215 to 241.
+
 **The table above was taken at one tag per book, and `dc.subject` is the one index that
 dimension moves.** It is a correlated `EXISTS` over `book_tags`, so it evaluates its matcher
 once per tag link: measured against 3,000 public books, eight `dc.subject` comparisons are 45
@@ -1205,7 +1245,7 @@ The bounds above are all about what a query costs to compile and run. None of th
 many bytes leave, and the response is assembled as one string before it is sent, so the peak
 is the document plus the tree it was printed from. What a single request with no session can
 ask for is `maximumRecords` rows of whatever the MARCXML writer produces, and at the widest
-a write through the API can produce that is **6,381,085 bytes for a page of 50**, measured
+a write through the API can produce that is **8,885,135 bytes for a page of 50**, measured
 rather than estimated. Widest counts three things a member may legitimately post that are
 easy to leave out: a heading whose kind is declared, which lengthens
 the vocabulary code on every heading, a page of rows declared to be copies of one
@@ -1227,8 +1267,9 @@ describes as closer to a global cap than a per client one.
 
 **The comparison budget is applied on top of the parse bounds and never instead of them, so
 it admits nothing the parse bounds refuse**: it is strictly tighter, and what it refuses
-beyond them is the whole of rows one to three above. A query naming four indexes, or eight words
-anywhere, or a description phrase, is well inside it.
+beyond them is the whole of rows one to three above. A query naming four indexes, or a
+description phrase, is well inside it. Five bare terms are at its edge: they spend 55 of the 64,
+and a sixth is refused.
 
 **Masking is supported and that is a measurement rather than a preference.** SQLite's LIKE
 does not backtrack the way a regular expression engine would. The figure published here
@@ -1595,6 +1636,7 @@ without a row here is a failing test rather than a stale table.
 | `POST /api/visit/requests`, typed filings | 20 / day | Lectern | **Every ask whose number a patron carries**, whatever it then files (Q292), counted at the door and given back for a number nobody carries. The twentieth closes the typed door at that Lectern until the next midnight in the library's time zone, or UTC's where none is set, and pages the admins once, with the same 429 as the row above, so the answer never says which count closed it. It bounds what a script reaches filing in strangers' names from a dense legacy range (Q159), where each holder's mail arrives after the copy is set aside |
 
 | `POST /api/patron/contact/email`, `.../confirm` | 10 / hour each | patron | A signed in patron changing their email address: each ask mails a code to an address they typed, and each confirm guesses at that code. Ten an hour leaves room for a mistyped address or code. The ask also takes the current password, counted against the name as a password change's is. Keyed `ask:<id>` and `confirm:<id>` |
+| `GET /api/patron/due-dates/{secret}` | 300 / hour | account | A calendar app fetching a patron's due dates feed, with no session. **Every fetch of a live feed counts against its account** (`feed:<id>`), so a leaked address costs one loans query every twelve seconds at most, against a calendar app polling every few minutes at its quickest. A secret that opens nothing is a 404 and counts nowhere, for the validation door's reason: it is 256 bits, and an address key would let a stranger hold every feed behind one reverse proxy shut for as long as they kept fetching |
 | `POST /api/patron-validation/check` | 300 / min | caller | The validation door EZproxy asks. Every check spends one bcrypt comparison, so this bounds one caller's work: five a second, at 315 ms a comparison (cost 12, measured on 2026-12-01) about 1.6 cores. **Keyed on the caller, never the address**, so two EZproxy servers behind one address never share a window. Guessing is bounded per patron by the door's own rest (*EZproxy may ask whether a patron is valid*), not here. A secret that is no caller's is a 401 and counts nowhere: it is 256 bits, and an address key would let a stranger close the door for every caller behind one reverse proxy |
 | `POST /api/patron-validation/check`, per source | 20 / min | caller + patron's address | The `ip` a proxy sends, an IPv6 address by its /64. **Asked before the caller's row**, so one source refused spends none of the caller's window and a stranger typing at the proxy's login page shuts out only themselves. Twenty leaves a patron mistyping room. A proxy that sends no `ip` has the caller's row alone |
 | SIP2 connections that end without a login | 10 / min | address, an IPv6 address by its /64 | The SIP2 listener's login window (`backend/sip2_listener.py`): one source spending handshakes and secret lookups, closed before its next handshake once spent. **Its own key table, not sign in's**: every source that connects adds a key before any handshake, and in a shared table enough of them would fill it and refuse every member's sign in. |

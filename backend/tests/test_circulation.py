@@ -526,6 +526,56 @@ class TestCopies:
         assert [copy.id for copy in scan.copies] == [book["id"]]
 
 
+class TestCopiesEachNames:
+    ISBN = "9780306406157"
+    OTHER = "9780141036144"
+    NOBODYS = "9780262033848"
+
+    def _copies(self, make_book, db, headers, isbn: str, how_many: int) -> list[int]:
+        """`how_many` copies of `isbn`, oldest first, sharing one description."""
+        first = make_book(headers, isbn=isbn)
+        ids = [first["id"]]
+        for _ in range(how_many - 1):
+            copy = make_book(headers)
+            db.get(Book, copy["id"]).instance = db.get(Book, first["id"]).instance
+            ids.append(copy["id"])
+        db.commit()
+        return ids
+
+    def test_the_isbns_of_one_list_name_at_most_the_cap_the_oldest_first(self, client, admin, make_book, db):
+        oldest, _ = self._copies(make_book, db, admin["headers"], self.ISBN, 2)
+
+        named = circulation.copies_each_names(Shelf.seen_by(db, admin["user"]["id"]), [self.ISBN], 1)
+
+        assert [book.id for book in named[self.ISBN] or []] == [oldest]
+
+    def test_an_isbn_whose_copies_all_fall_past_the_cap_is_not_named_empty(
+        self, client, admin, make_book, db
+    ):
+        """None says it names copies the cap left out; the empty list is kept for an ISBN naming none."""
+        self._copies(make_book, db, admin["headers"], self.ISBN, 1)
+        self._copies(make_book, db, admin["headers"], self.OTHER, 1)
+
+        named = circulation.copies_each_names(
+            Shelf.seen_by(db, admin["user"]["id"]), [self.ISBN, self.OTHER, self.NOBODYS], 1
+        )
+
+        assert (named[self.OTHER], named[self.NOBODYS]) == (None, [])
+
+    def test_a_capped_isbn_held_only_by_another_members_private_copy_still_names_nothing(
+        self, client, admin, member, make_book, db
+    ):
+        """The check past the cap reads the member's Shelf: that ISBN reads as one nobody holds."""
+        self._copies(make_book, db, admin["headers"], self.ISBN, 1)
+        make_book(admin["headers"], isbn=self.OTHER, is_private=True)
+
+        named = circulation.copies_each_names(
+            Shelf.seen_by(db, member["user"]["id"]), [self.ISBN, self.OTHER], 1
+        )
+
+        assert named[self.OTHER] == []
+
+
 #: Terms no default carries, so a reading of them names the row it came from.
 STAFF_TERMS = circulation.Rule(
     loan_period_days=90, renewals_allowed=9, max_concurrent_loans=30, max_open_requests=10

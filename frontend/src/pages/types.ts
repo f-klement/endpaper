@@ -517,6 +517,7 @@ export const MODE_ORDER = everyOneOf<ThemePreference>()([
 export interface PatronDraft {
   surname: string;
   given_names: string;
+  preferred_name: string;
   card_number: string;
   email: string;
   phone: string;
@@ -533,12 +534,19 @@ export interface PatronDraft {
   category_id: string;
   /** The no fees mark: no overdue fee is charged to this patron. */
   fee_exempt: boolean;
+  /**
+   * The values of the fields an admin defined, by field id, an empty box
+   * meaning none. Holds every field the record carried, so an edit sends
+   * each back.
+   */
+  extra: Record<number, string>;
 }
 
 /** The form for a patron nobody has registered yet. */
 export const BLANK_DRAFT: PatronDraft = {
   surname: "",
   given_names: "",
+  preferred_name: "",
   card_number: "",
   email: "",
   phone: "",
@@ -549,6 +557,7 @@ export const BLANK_DRAFT: PatronDraft = {
   expires_on: "",
   category_id: "",
   fee_exempt: false,
+  extra: {},
 };
 
 /** A recorded value as its box holds it, empty where nothing is recorded. */
@@ -561,6 +570,7 @@ export function draftOf(patron: PatronOut): PatronDraft {
   return {
     surname: patron.surname,
     given_names: patron.given_names ?? "",
+    preferred_name: box(patron.preferred_name),
     card_number: patron.card_number,
     email: box(patron.email),
     phone: box(patron.phone),
@@ -571,6 +581,9 @@ export function draftOf(patron: PatronOut): PatronDraft {
     expires_on: box(patron.expires_on),
     category_id: patron.category_id == null ? "" : String(patron.category_id),
     fee_exempt: patron.fee_exempt ?? false,
+    extra: Object.fromEntries(
+      (patron.extra_fields ?? []).map((row) => [row.field_id, row.value]),
+    ),
   };
 }
 
@@ -613,6 +626,7 @@ export function patronBody(draft: PatronDraft): PatronCreate {
   return {
     surname: draft.surname.trim(),
     given_names: optional(draft.given_names),
+    preferred_name: optional(draft.preferred_name),
     // Empty only where the form let it be, on registering: null asks the
     // server to issue a number.
     card_number: optional(draft.card_number),
@@ -625,6 +639,10 @@ export function patronBody(draft: PatronDraft): PatronCreate {
     expires_on: optional(draft.expires_on),
     category_id: draft.category_id === "" ? null : Number(draft.category_id),
     fee_exempt: draft.fee_exempt,
+    extra_fields: Object.entries(draft.extra).map(([fieldId, value]) => ({
+      field_id: Number(fieldId),
+      value: optional(value),
+    })),
   };
 }
 
@@ -632,6 +650,8 @@ export function patronBody(draft: PatronDraft): PatronCreate {
 export interface PatronNames {
   surname: string;
   given_names?: string | null;
+  /** The name the patron asks to be called by, where the wire carries it. */
+  preferred_name?: string | null;
 }
 
 /**
@@ -655,14 +675,18 @@ export function patronFullName(patron: PatronNames): string {
 }
 
 /**
- * The name as a list sorted by surname shows it: "Müller, Anna". The server
- * orders every patron list by surname, so the row leads with what it is
- * sorted by.
+ * The name as a list sorted by surname shows it: "Müller, Anna", then the
+ * name the patron asks to be called by, where they gave one: "Müller, Anna
+ * (Annie)". The server orders every patron list by surname, so the row leads
+ * with what it is sorted by.
  */
 export function patronListName(patron: PatronNames): string {
-  return patron.given_names
+  const listed = patron.given_names
     ? `${patron.surname}, ${patron.given_names}`
     : patron.surname;
+  return patron.preferred_name
+    ? `${listed} (${patron.preferred_name})`
+    : listed;
 }
 
 /** A month or a day as the two digits an ISO date writes. */

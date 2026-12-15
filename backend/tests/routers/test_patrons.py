@@ -16,9 +16,9 @@ import fees
 import labels
 import mailer
 import patron_access
+import patron_data
 import routers.patrons as patrons_router
 import settings_store
-from database import Base
 from dependencies import NUL_REFUSED
 from enums import (
     FeeKind,
@@ -31,6 +31,8 @@ from enums import (
     SettingKey,
 )
 from models import (
+    PATRON_FIELD_VALUE_MAX,
+    PATRON_FIELDS_MAX,
     Book,
     BorrowerYear,
     Fee,
@@ -40,6 +42,8 @@ from models import (
     Patron,
     PatronAccount,
     PatronCode,
+    PatronField,
+    PatronFieldValue,
     PatronListEntry,
     PatronMessage,
     PatronSession,
@@ -80,6 +84,10 @@ ROUTES = [
     ("post", f"{CARDS}/pdf", CARD_JOB),
     ("post", URL, PAT),
     ("post", f"{URL}/batch", {"patron_ids": [1], "expires_on": None}),
+    ("get", f"{URL}/fields", None),
+    ("post", f"{URL}/fields", {"name": "School"}),
+    ("patch", f"{URL}/fields/1", {"name": "Club"}),
+    ("delete", f"{URL}/fields/1", None),
     ("get", f"{URL}/1", None),
     ("patch", f"{URL}/1", {"surname": "Roe"}),
     ("post", f"{URL}/1/card", None),
@@ -134,6 +142,10 @@ class TestOnlyAnAdminReachesIt:
             ("post", f"{CARDS}/plan"),
             ("post", f"{CARDS}/pdf"),
             ("post", URL),
+            ("get", f"{URL}/fields"),
+            ("post", f"{URL}/fields"),
+            ("patch", f"{URL}/fields/{{field_id}}"),
+            ("delete", f"{URL}/fields/{{field_id}}"),
             ("post", f"{URL}/batch"),
             ("get", f"{URL}/{{patron_id}}"),
             ("patch", f"{URL}/{{patron_id}}"),
@@ -765,6 +777,7 @@ class TestTheDeskSearch:
                     "id": patron_id,
                     "surname": "Pat Lee",
                     "given_names": None,
+                    "preferred_name": None,
                     "card_last_four": "5678",
                     "expires_on": None,
                 }
@@ -855,6 +868,7 @@ class TestTheDesksRegistration:
             "id": body["id"],
             "surname": "Lee",
             "given_names": "Pat",
+            "preferred_name": None,
             "card_number": "C1",
             "expires_on": "2030-01-31",
         }
@@ -914,6 +928,22 @@ class TestTheRecordListsOpenLoans:
         assert [(row["id"], row["book_id"], row["title"]) for row in record["open_loans"]] == [
             (loan["id"], book["id"], "Out with Pat")
         ]
+
+    def test_the_record_names_which_volume_the_patron_has_out(self, client, admin, make_book):
+        """Ticket 867: two volumes of one title out read apart, and a copy naming none reads null."""
+        patron = _register(client, admin)
+        third = make_book(admin["headers"], title="Atlas")
+        client.patch(f"/api/books/{third['id']}", json={"volume": "Bd. 3"}, headers=admin["headers"])
+        _lend(client, admin, third["id"], patron["id"])
+        unnamed = make_book(admin["headers"], title="Atlas")
+        _lend(client, admin, unnamed["id"], patron["id"])
+
+        record = client.get(f"{URL}/{patron['id']}", headers=admin["headers"]).json()
+
+        assert {row["book_id"]: row["volume"] for row in record["open_loans"]} == {
+            third["id"]: "Bd. 3",
+            unnamed["id"]: None,
+        }
 
     def test_the_record_marks_a_reading_room_loan(self, client, admin, db, make_book):
         """Ticket 848: the desk sees which open loan is lent for the day."""
@@ -2103,70 +2133,24 @@ class TestTheExport:
         assert left_out == list(LEFT_OUT)
 
 
-#: Every table about one patron, and the export field that carries it. A table
-#: the export leaves out maps to "left_out", and a line of `LEFT_OUT` names it.
-PATRON_TABLES_EXPORTED_AS = {
-    "patron_accounts": "record",
-    "patron_notes": "notes",
-    "patron_codes": "codes",
-    "patron_sessions": "sessions",
-    "loans": "loans",
-    "fees": "fees",
-    "fee_settlements": "fees",
-    "receipts": "receipts",
-    "refunds": "refunds",
-    "loan_requests": "requests",
-    "pickups": "pickups",
-    "holds": "holds",
-    "patron_list_entries": "listed",
-    "refused_requests": "refused_requests",
-    "borrower_years": "borrower_years",
-    "patron_messages": "messages",
-    "record_reports": "record_reports",
-    "print_job_items": "left_out",
-    "desk_hold_codes": "left_out",
-}
-
-
-def _tables_about_a_patron() -> set[str]:
-    """Every table with a foreign key to `patrons`, `patron_accounts` or a table this already found."""
-    found: set[str] = set()
-    keyed_to = {"patrons", "patron_accounts"}
-    while True:
-        more = {
-            table.name
-            for table in Base.metadata.tables.values()
-            if any(key.column.table.name in keyed_to | found for key in table.foreign_keys)
-        } - found
-        if not more:
-            return found
-        found |= more
-
-
 class TestEveryPatronTableIsAccountedFor:
-    """`LEFT_OUT`'s rule as a test: a new table about a patron joins the export or that list.
+    """`patron_data.PATRON_TABLES` against the export: each table about a patron
+    is a field of `PatronExportOut`, or a line of `LEFT_OUT` naming it.
 
-    **About a patron means a foreign key to `patrons`, to `patron_accounts`
-    or to a table already found**, read off the metadata to a fixed point, so
-    a child of a loan or a hold (a fee's settlements) is found as its parent
-    is, and a new table needs nobody to remember this file. Blind spots: a
-    table naming a patron without a foreign key, as failed sign ins are keyed
-    on a digest, is not seen, and `LEFT_OUT` names that one by hand; columns
-    are not read, so a new column on a table already here needs a reader.
-    The comment beside `LEFT_OUT` stated the rule with nothing enforcing it, so
-    `pickups` (825 phase 2) and the export (825 phase 7), built on two branches,
-    met at a merge with neither noticing the other.
+    That every such table is declared is refused at import, in `patron_data`.
+    Columns are not read, so a new column on a table already declared needs a
+    reader.
     """
 
-    def test_every_table_keyed_to_a_patron_or_to_such_a_table_is_in_the_table_above(self):
-        assert _tables_about_a_patron() == set(PATRON_TABLES_EXPORTED_AS)
-
-    def test_each_patron_table_is_a_field_of_the_export_or_a_line_left_out(self):
+    def test_each_declared_table_is_a_field_of_the_export_or_a_line_left_out(self):
         unaccounted = [
-            table
-            for table, field in PATRON_TABLES_EXPORTED_AS.items()
-            if field not in PatronExportOut.model_fields
-            or (field == "left_out" and not any(table in line for line in LEFT_OUT))
+            declared.table.name
+            for declared in patron_data.PATRON_TABLES
+            if declared.exported_as not in PatronExportOut.model_fields
+            or (
+                declared.exported_as == patron_data.LEFT_OUT_FIELD
+                and not any(declared.table.name in line for line in LEFT_OUT)
+            )
         ]
 
         assert unaccounted == []
@@ -2231,11 +2215,16 @@ class TestTheContactNotice:
         not_contact = {
             "card_number",
             "surname",
+            "preferred_name",
             "given_names",
             "expires_on",
             "category_id",
             "fee_exempt",
             "forgets_returned_loans",
+            "extra_fields",
+            "wants_pickup_mail",
+            "wants_due_soon_mail",
+            "wants_expiry_mail",
         }
 
         assert set(PatronUpdate.model_fields) - not_contact == set(patron_access.CONTACT_COLUMNS)
@@ -2445,3 +2434,226 @@ class TestTheMessageLog:
 def _logged(db) -> list[tuple[int, str]]:
     db.expire_all()
     return [(row.patron_id, row.kind) for row in db.query(PatronMessage).order_by(PatronMessage.id)]
+
+
+class TestThePreferredName:
+    """The name a patron asks to be called by (ticket 880), beside the registered one."""
+
+    def test_the_admin_record_reads_it_back(self, client, admin):
+        created = _register(client, admin, preferred_name="  Robin ")
+
+        record = client.get(f"{URL}/{created['id']}", headers=admin["headers"]).json()
+
+        assert record["preferred_name"] == "Robin"
+
+    def test_the_desk_reads_it_on_a_found_row(self, client, admin, member, library):
+        _register(client, admin, preferred_name="Robin")
+
+        [row] = _find(client, member, "lee").json()["patrons"]
+
+        assert row["preferred_name"] == "Robin"
+
+    def test_null_clears_it(self, client, admin):
+        created = _register(client, admin, preferred_name="Robin")
+
+        res = client.patch(f"{URL}/{created['id']}", json={"preferred_name": None}, headers=admin["headers"])
+
+        assert res.json()["preferred_name"] is None
+
+
+WARNED = {"warn_of_duplicates": True}
+
+
+class TestTheDuplicateWarning:
+    """A registration asking for it is warned of a patron it may repeat (ticket 880)."""
+
+    def test_the_same_name_folded_is_a_409_naming_how_many(self, client, db, admin):
+        _register(client, admin, surname="Müller", given_names="Pat")
+
+        res = client.post(
+            URL,
+            json=PAT | {"card_number": "C2", "surname": "MULLER", "warn_of_duplicates": True},
+            headers=admin["headers"],
+        )
+
+        _says_only_how_many(res, PAT | {"surname": "Müller"})
+        assert db.query(Patron).count() == 1
+
+    def test_the_same_body_without_the_warning_registers(self, client, db, admin):
+        _register(client, admin)
+
+        _register(client, admin, card_number="C2")
+
+        assert db.query(Patron).count() == 2
+
+    def test_other_given_names_are_no_duplicate(self, client, admin):
+        _register(client, admin, email=None)
+
+        _register(client, admin, card_number="C2", given_names="Sam", email=None, warn_of_duplicates=True)
+
+    def test_the_admin_is_warned_of_the_same_email_under_another_name(self, client, admin):
+        _register(client, admin)
+
+        res = client.post(
+            URL,
+            json=PAT | {"card_number": "C2", "surname": "Roe", "email": "PAT@example.org"} | WARNED,
+            headers=admin["headers"],
+        )
+
+        assert res.status_code == 409, res.text
+
+    def test_an_address_with_an_accented_letter_in_another_case_is_the_same_email(self, client, admin):
+        """SQLite's `lower()` folds ASCII only, so a fold in SQL misses `Ä`."""
+        _register(client, admin, email="ärzte@example.org")
+
+        res = client.post(
+            URL,
+            json=PAT | {"card_number": "C2", "surname": "Roe", "email": "ÄRZTE@example.org"} | WARNED,
+            headers=admin["headers"],
+        )
+
+        assert res.status_code == 409, res.text
+
+    def test_a_member_is_never_warned_by_an_email_address(self, client, admin, member, library):
+        """A match on the address alone would tell the member who uses it."""
+        _register(client, admin)
+
+        res = _member_registers(client, member, card_number="C2", surname="Roe", warn_of_duplicates=True)
+
+        assert res.status_code == 201, res.text
+
+    def test_a_member_is_warned_by_the_name(self, client, admin, member, library):
+        _register(client, admin)
+
+        res = _member_registers(client, member, card_number="C2", warn_of_duplicates=True)
+
+        _says_only_how_many(res, PAT)
+
+
+def _says_only_how_many(res, held: dict) -> None:
+    """The 409 carries the code and how many were found, and names none of them.
+
+    Every key but the message is pinned, so an id or a name added beside the
+    count goes red; the message is read only for the held patron's details.
+    """
+    detail = res.json()["detail"]
+    assert (res.status_code, detail | {"message": ""}) == (
+        409,
+        {"message": "", "code": "possible_duplicate", "count": 1},
+    )
+    named = [held[key] for key in ("surname", "given_names", "email") if held[key] in detail["message"]]
+    assert named == []
+
+
+FIELDS = f"{URL}/fields"
+
+
+def _define(client, admin, name: str = "School") -> int:
+    res = client.post(FIELDS, json={"name": name}, headers=admin["headers"])
+    assert res.status_code == 201, res.text
+    return res.json()["id"]
+
+
+class TestPatronFields:
+    """Fields an admin defines for every patron's record (ticket 880)."""
+
+    def test_a_value_given_at_registration_is_on_the_record(self, client, admin):
+        field_id = _define(client, admin)
+
+        created = _register(client, admin, extra_fields=[{"field_id": field_id, "value": "North"}])
+
+        assert created["extra_fields"] == [{"field_id": field_id, "name": "School", "value": "North"}]
+
+    def test_an_edit_changes_one_value_and_null_clears_another(self, client, admin):
+        school, year = _define(client, admin), _define(client, admin, "Year")
+        created = _register(
+            client,
+            admin,
+            extra_fields=[{"field_id": school, "value": "North"}, {"field_id": year, "value": "3"}],
+        )
+
+        res = client.patch(
+            f"{URL}/{created['id']}",
+            json={"extra_fields": [{"field_id": school, "value": "South"}, {"field_id": year}]},
+            headers=admin["headers"],
+        )
+
+        assert res.json()["extra_fields"] == [{"field_id": school, "name": "School", "value": "South"}]
+
+    def test_a_field_that_does_not_exist_is_a_409_and_stores_nothing(self, client, db, admin):
+        res = client.post(
+            URL, json=PAT | {"extra_fields": [{"field_id": 99, "value": "North"}]}, headers=admin["headers"]
+        )
+
+        assert (res.status_code, res.json()["detail"]["code"]) == (409, "field_unavailable")
+        assert db.query(Patron).count() == 0
+
+    def test_a_name_another_field_carries_in_any_case_is_a_409(self, client, admin):
+        _define(client, admin)
+
+        res = client.post(FIELDS, json={"name": "SCHOOL"}, headers=admin["headers"])
+
+        assert (res.status_code, res.json()["detail"]["code"]) == (409, "field_name_taken")
+
+    def test_a_rename_is_read_on_every_record(self, client, admin):
+        field_id = _define(client, admin)
+        created = _register(client, admin, extra_fields=[{"field_id": field_id, "value": "North"}])
+
+        client.patch(f"{FIELDS}/{field_id}", json={"name": "Club"}, headers=admin["headers"])
+
+        record = client.get(f"{URL}/{created['id']}", headers=admin["headers"]).json()
+        assert record["extra_fields"] == [{"field_id": field_id, "name": "Club", "value": "North"}]
+
+    def test_deleting_a_field_deletes_every_value_of_it(self, client, db, admin):
+        field_id = _define(client, admin)
+        _register(client, admin, extra_fields=[{"field_id": field_id, "value": "North"}])
+
+        res = client.delete(f"{FIELDS}/{field_id}", headers=admin["headers"])
+
+        assert (res.status_code, db.query(PatronFieldValue).count()) == (204, 0)
+
+    def test_the_list_is_by_name(self, client, admin):
+        _define(client, admin, "Year")
+        _define(client, admin, "club")
+
+        names = [row["name"] for row in client.get(FIELDS, headers=admin["headers"]).json()]
+
+        assert names == ["club", "Year"]
+
+    def test_a_member_registering_cannot_set_a_value(self, client, db, admin, member, library):
+        field_id = _define(client, admin)
+
+        _member_registers(client, member, extra_fields=[{"field_id": field_id, "value": "North"}])
+
+        assert db.query(PatronFieldValue).count() == 0
+
+    def test_one_field_past_the_bound_is_a_409_and_stores_nothing(self, client, db, admin):
+        for n in range(PATRON_FIELDS_MAX):
+            _define(client, admin, f"Detail {n}")
+
+        res = client.post(FIELDS, json={"name": "One more"}, headers=admin["headers"])
+
+        assert (res.status_code, res.json()["detail"]["code"]) == (409, "fields_full")
+        assert db.query(PatronField).count() == PATRON_FIELDS_MAX
+
+    def test_more_values_than_the_bound_is_a_422(self, client, db, admin):
+        field_id = _define(client, admin)
+        values = [{"field_id": field_id, "value": "North"}] * (PATRON_FIELDS_MAX + 1)
+
+        res = client.post(URL, json=PAT | {"extra_fields": values}, headers=admin["headers"])
+
+        assert (res.status_code, db.query(Patron).count()) == (422, 0)
+
+    @pytest.mark.parametrize(
+        ("length", "stored"), [(PATRON_FIELD_VALUE_MAX, True), (PATRON_FIELD_VALUE_MAX + 1, False)]
+    )
+    def test_a_value_is_stored_up_to_its_bound_and_refused_past_it(self, client, db, admin, length, stored):
+        field_id = _define(client, admin)
+
+        res = client.post(
+            URL,
+            json=PAT | {"extra_fields": [{"field_id": field_id, "value": "x" * length}]},
+            headers=admin["headers"],
+        )
+
+        assert (res.status_code, db.query(PatronFieldValue).count()) == ((201, 1) if stored else (422, 0))

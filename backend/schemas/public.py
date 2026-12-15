@@ -252,6 +252,7 @@ class PublicBookOut(BaseModel):
     publisher: str | None = None
     year: int | None = None
     description: str | None = None
+    contents_note: str | None = None
     cover_url: str | None = None
     series_name: str | None = None
     series_index: float | None = None

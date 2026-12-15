@@ -38,6 +38,7 @@ NEW_VALUES = {
     "page_count": 321,
     "publisher": "Another Publisher",
     "description": "Another description",
+    "contents_note": "Another contents note",
     "categories": "Another category",
     "language": "de",
     "series_name": "Another Series",

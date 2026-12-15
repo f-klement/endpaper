@@ -8,14 +8,19 @@ about keeping the app able to tell them apart.
 
 import pytest
 import respx
-from sqlalchemy import select, text, update
+from sqlalchemy import func, select, text, update
 
 import cover_store
 import covers
-from models import Book, Classification, Instance, Note, OnlineLink
-from routers.books import DESCRIPTION_SHARED, IN_TRASH
+import settings_store
+from enums import SettingKey
+from models import Book, Classification, Instance, Note, OnlineLink, TallyMonth
+from routers.books import DESCRIPTION_SHARED, FILING_INTO_A_MARKED_COLLECTION, IN_TRASH
+from tallies import Measure
 from tests.helpers import DNB, JPEG_BYTES, silence_catalogues, sru_response
+from tests.routers.test_books_accession import both_labels, labels_queued
 from tests.routers.test_books_authors import DNB_RECORD_WITH_GND, GERMAN_ISBN, count_selects
+from tests.routers.test_books_collections import make_collection
 
 
 def add_copy(client, headers, book_id, **fields):
@@ -139,6 +144,91 @@ class TestAddingACopy:
         res = add_copy(client, member["headers"], private["id"])
 
         assert res.status_code == 404
+
+
+class TestAddingSeveralCopiesAtOnce:
+    """A delivery: `count` copies in one press, each given the same details."""
+
+    def _add_several(self, client, headers, book_id, count, **fields):
+        url = f"/api/books/{book_id}/copies"
+        return client.post(url, params={"count": count}, json=fields, headers=headers)
+
+    def test_each_new_copy_is_its_own_row_with_the_details_given(self, client, admin, make_book):
+        book = make_book(admin["headers"], title="Dune")
+        delivery = {"purchase_source": "Hugendubel", "purchase_price_minor": 1299, "purchase_currency": "EUR"}
+
+        res = self._add_several(client, admin["headers"], book["id"], 3, **delivery)
+
+        assert res.status_code == 201
+        listed = copies(client, admin["headers"], book["id"]).json()
+        added = [row for row in listed if row["id"] != book["id"]]
+        assert len(added) == 3
+        paid = {
+            (row["purchase_source"], row["purchase_price_minor"], row["purchase_currency"]) for row in added
+        }
+        assert paid == {("Hugendubel", 1299, "EUR")}
+
+    def test_the_answer_is_the_first_copy_added(self, client, admin, make_book):
+        book = make_book(admin["headers"], title="Dune")
+
+        first = self._add_several(client, admin["headers"], book["id"], 2).json()
+
+        listed = [row["id"] for row in copies(client, admin["headers"], book["id"]).json()]
+        assert (len(listed), listed[1]) == (3, first["id"])
+        assert first["copy_count"] == 3
+
+    @pytest.mark.parametrize("count", [0, 101])
+    def test_a_count_outside_one_to_a_hundred_adds_nothing(self, client, admin, make_book, count):
+        book = make_book(admin["headers"], title="Dune")
+
+        res = self._add_several(client, admin["headers"], book["id"], count)
+
+        assert res.status_code == 422
+        assert len(copies(client, admin["headers"], book["id"]).json()) == 1
+
+    def test_each_new_copy_has_its_own_accession_number(self, client, admin, make_book):
+        book = make_book(admin["headers"], title="Dune")
+
+        self._add_several(client, admin["headers"], book["id"], 3)
+
+        listed = copies(client, admin["headers"], book["id"]).json()
+        numbers = {row["accession"] for row in listed if row["id"] != book["id"]}
+        assert len(numbers) == 3
+        assert None not in numbers
+
+    def test_the_labels_of_a_delivery_queue_as_one_job_per_label(self, client, db, admin, make_book):
+        book = make_book(admin["headers"], title="Dune")
+        settings_store.set_value(db, SettingKey.PRINT_LABELS_AT_ACCESSION, "true")
+
+        self._add_several(client, admin["headers"], book["id"], 3)
+
+        listed = copies(client, admin["headers"], book["id"]).json()
+        assert labels_queued(db) == both_labels(*[row["id"] for row in listed if row["id"] != book["id"]])
+
+    def test_every_copy_is_counted_as_added(self, client, db, admin, make_book):
+        book = make_book(admin["headers"], title="Dune")
+        before = self._added(db)
+
+        self._add_several(client, admin["headers"], book["id"], 3)
+
+        assert self._added(db) == before + 3
+
+    def test_a_member_refused_the_collection_gets_none_of_the_copies(self, client, admin, member, make_book):
+        book = make_book(admin["headers"], title="Dune")
+        shelf = make_collection(client, admin["headers"], "Class sets")["id"]
+        reserved = {"access": "reserved"}
+        marked = client.put(f"/api/collections/{shelf}/access", json=reserved, headers=admin["headers"])
+        assert marked.status_code == 200, marked.text
+
+        res = self._add_several(client, member["headers"], book["id"], 3, collection_id=shelf)
+
+        assert (res.status_code, res.json()["detail"]) == (403, FILING_INTO_A_MARKED_COLLECTION)
+        assert len(copies(client, admin["headers"], book["id"]).json()) == 1
+
+    @staticmethod
+    def _added(db) -> int:
+        """Copies counted as added, over every month and dimension."""
+        return db.scalar(select(func.sum(TallyMonth.value)).where(TallyMonth.measure == Measure.ADDED)) or 0
 
 
 class TestAPrivateCopyEditsTheSharedDescriptionOnlyForItsAdder:

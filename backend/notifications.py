@@ -2363,7 +2363,10 @@ def due_soon_days(db: Session) -> int:
 
 
 def _put_aside_for_patrons(db: Session) -> Query[Pickup]:
-    """Every pickup for a patron, its Book loaded, a trashed Book left out: both pickup notices' root.
+    """Every pickup for a patron who takes pickup mail, its Book loaded, a trashed Book left out.
+
+    Both pickup notices' root, so a patron who declined pickup mail (ticket
+    878) is passed over by the ready and the lapsing notice alike.
 
     Which state and date a notice wants is `lending`'s to say
     (`ready_on_the_counter`, `lapsing_on_the_counter`): no module but the
@@ -2372,8 +2375,9 @@ def _put_aside_for_patrons(db: Session) -> Query[Pickup]:
     return (
         db.query(Pickup)
         .join(Book, Pickup.book_id == Book.id)
+        .join(Patron, Pickup.loaned_to_patron_id == Patron.id)
         .options(joinedload(Pickup.book))
-        .filter(Pickup.loaned_to_patron_id.isnot(None), Book.deleted_at.is_(None))
+        .filter(Patron.wants_pickup_mail.is_(True), Book.deleted_at.is_(None))
     )
 
 
@@ -2411,6 +2415,7 @@ def due_soon_for_patrons(db: Session, now: datetime, days: int) -> list[Loan]:
     both. **Never a reading room loan** (owner, Q252): it is for the day, and
     the desk sees it at closing. A loan claimed returned is not chased, nor one
     on a trashed Book: `_open_loan_clauses`, shared with the overdue notice.
+    Nor a loan to a patron who declined due soon mail (ticket 878).
 
     **Told once, and again after a renewal**: a renewal moves the date, so the
     loan is due soon again and told again. A closed day reschedule moves the
@@ -2419,12 +2424,13 @@ def due_soon_for_patrons(db: Session, now: datetime, days: int) -> list[Loan]:
     return (
         db.query(Loan)
         .join(Book, Loan.book_id == Book.id)
+        .join(Patron, Loan.loaned_to_patron_id == Patron.id)
         .options(joinedload(Loan.book))
         .filter(
             *_open_loan_clauses(),
             Loan.due_at > now,
             Loan.due_at <= now + timedelta(days=days),
-            Loan.loaned_to_patron_id.isnot(None),
+            Patron.wants_due_soon_mail.is_(True),
             Loan.in_building.is_(False),
             Loan.due_soon_notified_at.is_(None) | (Loan.renewed_at > Loan.due_soon_notified_at),
         )
@@ -2528,11 +2534,13 @@ def expiring_for_patrons(db: Session, today: date, days: int) -> list[Patron]:
 
     **Told once per end**: `expiry_notified_on` keeps the end told, so a
     renewal moving `expires_on` makes the new end due its own notice. A
-    registration already ended or with no end is never selected.
+    registration already ended or with no end is never selected, nor a
+    patron who declined expiry mail (ticket 878).
     """
     return (
         db.query(Patron)
         .filter(
+            Patron.wants_expiry_mail.is_(True),
             Patron.expires_on.is_not(None),
             Patron.expires_on >= today,
             Patron.expires_on <= today + timedelta(days=days),

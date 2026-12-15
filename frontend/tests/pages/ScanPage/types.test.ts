@@ -80,6 +80,7 @@ const DRAFT: { [K in keyof BookDraft]-?: BookDraft[K] } = {
   publisher: "Chilton",
   year: 1965,
   description: "Desert planet politics.",
+  contents_note: "Dune ; Dune Messiah",
   cover_url: "https://covers.openlibrary.org/b/isbn/9780441013593-L.jpg",
   record_origin: "dnb",
   record_modified_here: false,
@@ -495,6 +496,9 @@ describe("the copy request agrees with the API", () => {
     call_number:
       "a copy's own call number is typed on the book page's copy panel; a " +
       "copy added here files under its title's class numbers.",
+    volume:
+      "which volume a copy is, is typed on the book page's copy panel; a new " +
+      "copy starts with none, since another object may be another volume.",
   };
 
   it("sends no field the endpoint does not accept", () => {

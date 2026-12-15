@@ -203,7 +203,7 @@ def _typed(codes: set[str]) -> dict[str, str]:
 
 
 def _candidates(shelf: Shelf, text: str) -> list[StocktakeCandidateOut]:
-    """The owned physical copies on `shelf` whose title, author or ISBN holds `text`.
+    """The owned physical copies on `shelf` whose title, author, ISBN or contents note holds `text`.
 
     **Owned alone**, because only those can be ticked (`_tick`): a copy that
     is not owned is not the library's to find (owner, Q98 of ticket 830).
@@ -681,7 +681,9 @@ def get_stocktake(
 @station_route
 def search_stocktake_copies(
     stocktake_id: RowId,
-    q: Annotated[str, Query(min_length=2, max_length=200, description="Title, author or ISBN")],
+    q: Annotated[
+        str, Query(min_length=2, max_length=200, description="Title, author, ISBN or contents note")
+    ],
     db: DbSession,
     current_user: CurrentUser,
     # unbounded ok: set by `get_current_user` from a station row, never by the caller.

@@ -476,7 +476,7 @@ will not:
 
 - Shown: search, and one record per book with its bibliographic facts, tags and classifications.
 - Not shown: who owns a book, whether it is lent (unless you show availability, below), who has
-  read it, where it is shelved, what it cost, and every note.
+  read it, where it is shelved, what it cost, and every note a member wrote.
 - Private books and the trash stay private
   ([Private and shared books](#private-and-shared-books)).
 

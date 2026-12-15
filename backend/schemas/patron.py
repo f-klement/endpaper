@@ -24,6 +24,9 @@ from enums import ContactNotice
 from models import (
     PATRON_CARD_NUMBER_MAX,
     PATRON_CITY_MAX,
+    PATRON_FIELD_NAME_MAX,
+    PATRON_FIELD_VALUE_MAX,
+    PATRON_FIELDS_MAX,
     PATRON_HOUSE_NUMBER_MAX,
     PATRON_NAME_MAX,
     PATRON_PHONE_MAX,
@@ -88,6 +91,44 @@ City = Annotated[str | None, Field(max_length=PATRON_CITY_MAX), AfterValidator(_
 CategoryId = Annotated[int, Field(ge=1, le=MAX_ROW_ID)] | None
 
 
+#: A patron field's name: one line, never blank.
+FieldName = Annotated[str, Field(max_length=PATRON_FIELD_NAME_MAX), AfterValidator(_a_line)]
+
+
+class PatronFieldIn(BaseModel):
+    """A field an admin defines for every patron, or its new name."""
+
+    name: FieldName
+
+
+class PatronFieldOut(BaseModel):
+    """A field an admin defined for every patron (ticket 880)."""
+
+    id: int
+    name: str
+    model_config = {"from_attributes": True}
+
+
+FieldValue = Annotated[
+    str | None, Field(max_length=PATRON_FIELD_VALUE_MAX), AfterValidator(_a_line_or_nothing)
+]
+
+
+class PatronFieldValueIn(BaseModel):
+    """One patron's value of one field. Null or blank clears it."""
+
+    field_id: RowIdField
+    value: FieldValue = None
+
+
+class PatronFieldValueOut(BaseModel):
+    """One patron's value of one field, under the field's name."""
+
+    field_id: int
+    name: str
+    value: str
+
+
 class PatronRegister(BaseModel):
     """A patron registered at the desk by any member in library mode (Q231).
     A surname; the rest optional.
@@ -103,6 +144,8 @@ class PatronRegister(BaseModel):
     card_number: CardNumber | None = None
     surname: Name
     given_names: GivenNames = None
+    #: The name the patron asks to be called by (ticket 880). None for none.
+    preferred_name: GivenNames = None
     email: AddressField = None
     phone: Phone = None
     street: Street = None
@@ -111,6 +154,12 @@ class PatronRegister(BaseModel):
     city: City = None
     #: When the registration lapses. None is a registration with no end.
     expires_on: date | None = None
+    #: Ask `patrons.possible_duplicates` first (ticket 880): where it finds a
+    #: patron this one may repeat, a 409 `possible_duplicate` with the `count`
+    #: found, at most `patrons.DUPLICATES_SHOWN`, and nothing is stored. The forms
+    #: send it, and send the same body without it to register anyway; a script
+    #: registering in bulk leaves it out.
+    warn_of_duplicates: bool = False
 
 
 class PatronCreate(PatronRegister):
@@ -122,6 +171,13 @@ class PatronCreate(PatronRegister):
     fee_exempt: bool = False
     #: Whether a loan loses this patron at its return (`lending.set_forgetting`).
     forgets_returned_loans: bool = False
+    #: Values of the fields an admin defined (ticket 880); null or blank
+    #: clears one, and a field left out is left alone.
+    extra_fields: list[PatronFieldValueIn] = Field(default=[], max_length=PATRON_FIELDS_MAX)
+    #: Which courtesy mails the patron takes (ticket 878, `models.Patron`).
+    wants_pickup_mail: bool = True
+    wants_due_soon_mail: bool = True
+    wants_expiry_mail: bool = True
 
 
 class PatronUpdate(BaseModel):
@@ -134,6 +190,8 @@ class PatronUpdate(BaseModel):
     card_number: CardNumber | None = None
     surname: Name | None = None
     given_names: GivenNames = None
+    #: The name the patron asks to be called by (ticket 880). None for none.
+    preferred_name: GivenNames = None
     email: AddressField = None
     phone: Phone = None
     street: Street = None
@@ -145,6 +203,13 @@ class PatronUpdate(BaseModel):
     fee_exempt: bool = False
     #: Whether a loan loses this patron at its return (`lending.set_forgetting`).
     forgets_returned_loans: bool = False
+    #: Values of the fields an admin defined (ticket 880); null or blank
+    #: clears one, and a field left out is left alone.
+    extra_fields: list[PatronFieldValueIn] = Field(default=[], max_length=PATRON_FIELDS_MAX)
+    #: Which courtesy mails the patron takes (ticket 878, `models.Patron`).
+    wants_pickup_mail: bool = True
+    wants_due_soon_mail: bool = True
+    wants_expiry_mail: bool = True
 
     @model_validator(mode="after")
     def _keeps_a_card_and_a_surname(self) -> Self:
@@ -239,6 +304,7 @@ class PatronFoundOut(BaseModel):
     id: int
     surname: str
     given_names: str | None = None
+    preferred_name: str | None = None
     card_last_four: str
     expires_on: date | None = None
 
@@ -254,6 +320,7 @@ class PatronRegisteredOut(BaseModel):
     id: int
     surname: str
     given_names: str | None = None
+    preferred_name: str | None = None
     card_number: str
     expires_on: date | None = None
     model_config = {"from_attributes": True}
@@ -290,6 +357,9 @@ class PatronLoanOut(BaseModel):
     id: int
     book_id: int
     title: str
+    #: Which volume or part of the title this copy is (ticket 867), so the desk
+    #: tells apart two volumes one patron has out. Null where the copy names none.
+    volume: str | None = None
     loaned_at: UtcDateTime
     due_at: UtcDateTime | None = None
     in_building: bool = False
@@ -305,6 +375,7 @@ class PatronOut(BaseModel):
     card_number: str
     surname: str
     given_names: str | None = None
+    preferred_name: str | None = None
     email: str | None = None
     phone: str | None = None
     street: str | None = None
@@ -321,6 +392,10 @@ class PatronOut(BaseModel):
     card_fee_due: bool | None = None
     #: Whether a loan loses this patron at its return; the patron may set it too.
     forgets_returned_loans: bool = False
+    #: Which courtesy mails the patron takes; the patron may set them too.
+    wants_pickup_mail: bool = True
+    wants_due_soon_mail: bool = True
+    wants_expiry_mail: bool = True
     #: The books this patron has out, oldest loan first. Filled by the router
     #: from `Loans.seen_by` the admin, never off the row, which has no such
     #: relation: `routers/patrons.py::_records`.
@@ -329,6 +404,9 @@ class PatronOut(BaseModel):
     #: back since (ticket 844): what the desk weighs before believing the next
     #: claim. Filled by the router from `Loans.claims_of`, never off the row.
     claims: int = 0
+    #: The patron's values of the fields an admin defined, by field name
+    #: (ticket 880); a field left empty is absent. Filled by the router.
+    extra_fields: list[PatronFieldValueOut] = []
     #: The patron's own sign in, or null for none yet; and the invite or reset
     #: code still waiting to be used, never the code itself. Both filled by the
     #: router from `patron_access.states`, never off the row, which has neither.

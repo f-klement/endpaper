@@ -53,6 +53,7 @@ from models import (
     SERIES_NAME_MAX,
     SUBTITLE_MAX,
     TITLE_MAX,
+    VOLUME_MAX,
     blank_as_none,
 )
 from schemas.author import RefusedAssertionOut
@@ -68,6 +69,7 @@ from schemas.common import (
     a_line_or_nothing,
     one_line_without_invisible_characters,
 )
+from schemas.desk import SCAN_MAX
 from schemas.identifier import (
     MAX_IDENTIFIERS_PER_BOOK,
     BookIdentifierIn,
@@ -154,6 +156,10 @@ ExistingNumber = Annotated[
 #: A copy's own call number as a member types it (`models.Book.call_number`):
 #: one line, and a blank clears it.
 CallNumber = Annotated[str | None, Field(max_length=CALL_NUMBER_MAX), AfterValidator(a_line_or_nothing)]
+
+#: Which volume or part a copy is, as a member types it (`models.Book.volume`):
+#: one line, and a blank clears it.
+Volume = Annotated[str | None, Field(max_length=VOLUME_MAX), AfterValidator(a_line_or_nothing)]
 
 #: More names than a credit line could ever hold: one character each, with
 #: `authors.CREDIT_SEPARATOR` between them, in `AUTHOR_LINE_MAX`. Derived rather
@@ -318,6 +324,7 @@ class BookLookup(BaseModel):
     publisher: str | None = None
     year: int | None = None
     description: str | None = Field(default=None, max_length=DESCRIPTION_MAX)
+    contents_note: str | None = Field(default=None, max_length=DESCRIPTION_MAX)
     cover_url: str | None = None
     series_name: str | None = None
     series_index: float | None = None
@@ -390,6 +397,7 @@ class BookCreate(BaseModel):
     publisher: str | None = Field(default=None, max_length=PUBLISHER_MAX)
     year: int | None = Field(default=None, ge=MIN_YEAR, le=MAX_YEAR)
     description: str | None = Field(default=None, max_length=DESCRIPTION_MAX)
+    contents_note: str | None = Field(default=None, max_length=DESCRIPTION_MAX)
     cover_url: str | None = Field(default=None, max_length=COVER_URL_MAX)
     is_private: bool = False
     series_name: str | None = Field(default=None, max_length=SERIES_NAME_MAX)
@@ -889,6 +897,8 @@ class CopyCreate(BaseModel):
     acquisition: Acquisition | None = None
     #: This copy's own call number, where it is shelved apart from its title.
     call_number: CallNumber = None
+    #: Which volume or part of its title this copy is, such as `Bd. 3`.
+    volume: Volume = None
 
     @field_validator("purchase_currency")
     @classmethod
@@ -934,6 +944,8 @@ class BookColumns(BaseModel):
     publisher: str | None
     year: int | None
     description: str | None
+    #: The contents note, MARC `505`: what the volume holds, as one line.
+    contents_note: str | None
     cover_url: str | None
     added_at: UtcDateTime
     #: When this book was trashed, or null while it is on the shelf. Always
@@ -1007,6 +1019,9 @@ class BookColumns(BaseModel):
     #: This copy's own call number, shown in place of the title's class
     #: numbers; null for the usual copy, which has none (`models.Book.call_number`).
     call_number: str | None = None
+    #: Which volume or part of its title this copy is, such as `Bd. 3` or
+    #: `Disc 2`; null for a copy that is the whole work (`models.Book.volume`).
+    volume: str | None = None
     #: Where the record came from, null for a row written before anybody asked.
     record_origin: RecordOrigin | None = None
     #: Whether anything here changed the record since it arrived, null likewise.
@@ -1314,6 +1329,7 @@ class BookMatch(BaseModel):
     # bounds at all.
     year: int | None = Field(default=None, ge=MIN_YEAR, le=MAX_YEAR)
     description: str | None = Field(default=None, max_length=DESCRIPTION_MAX)
+    contents_note: str | None = Field(default=None, max_length=DESCRIPTION_MAX)
     page_count: int | None = Field(default=None, ge=1, le=MAX_PAGE_NUMBER_IN_A_BOOK)
     language: str | None = Field(default=None, max_length=LANGUAGE_MAX)
     categories: str | None = Field(default=None, max_length=CATEGORIES_MAX)
@@ -1530,6 +1546,7 @@ class BookDetailsUpdate(BaseModel):
     publisher: str | None = Field(default=None, max_length=PUBLISHER_MAX)
     year: int | None = Field(default=None, ge=MIN_YEAR, le=MAX_YEAR)
     description: str | None = Field(default=None, max_length=DESCRIPTION_MAX)
+    contents_note: str | None = Field(default=None, max_length=DESCRIPTION_MAX)
     series_name: str | None = Field(default=None, max_length=SERIES_NAME_MAX)
     series_index: float | None = Field(default=None, ge=0, le=MAX_SERIES_INDEX)
     location: str | None = Field(default=None, max_length=LOCATION_MAX)
@@ -1555,6 +1572,9 @@ class BookDetailsUpdate(BaseModel):
     #: This copy's own call number (`models.Book.call_number`); a blank or a
     #: null clears it, and the title's class numbers show again.
     call_number: CallNumber = None
+    #: Which volume or part of its title this copy is (`models.Book.volume`);
+    #: a blank or a null clears it.
+    volume: Volume = None
 
     #: The subjects on this book, replaced wholesale. **An empty list clears
     #: them, and this is the only removal in the product that is not deleting
@@ -1910,6 +1930,51 @@ def _refuse_a_stray_reason(reason: WithdrawalReason | None, withdrawing: bool) -
         raise ValueError("a withdrawal reason comes only with a withdrawal")
 
 
+#: The most Books one bulk verb acts on, and so the most codes one scanned list
+#: resolves and the most copies its ISBNs name.
+SELECTION_MAX: Final = 500
+
+
+#: The most characters one scanned list carries, every code counted: a full
+#: list of codes each as long as a scan. Bounds the list rather than each code,
+#: so one over long line (two codes a wedge ran together, a pasted URL) is
+#: answered unknown instead of refusing the rest of the list.
+SCANNED_LIST_CHARS_MAX: Final = SELECTION_MAX * SCAN_MAX
+
+
+class ScannedListIn(BaseModel):
+    """A list of codes scanned or pasted to become a selection (ticket 864).
+
+    At most `SCANNED_LIST_CHARS_MAX` characters together, so the payload stays
+    bounded although a single code may run past `SCAN_MAX`.
+    """
+
+    codes: list[Annotated[str, Field(min_length=1, max_length=SCANNED_LIST_CHARS_MAX)]] = Field(
+        min_length=1, max_length=SELECTION_MAX
+    )
+
+    @model_validator(mode="after")
+    def _the_list_fits_its_character_budget(self) -> ScannedListIn:
+        if sum(map(len, self.codes)) > SCANNED_LIST_CHARS_MAX:
+            raise ValueError(f"a scanned list carries at most {SCANNED_LIST_CHARS_MAX} characters")
+        return self
+
+
+class ScannedListOut(BaseModel):
+    """The copies a scanned list names, and the codes that named none.
+
+    `book_ids` in the order the list named them, each once. `unknown` holds,
+    verbatim and in list order, each code naming no copy this member may see,
+    an unreadable or over long one among them: a private copy's label reads as
+    a label nobody holds. The ISBNs of one list name at most `SELECTION_MAX`
+    copies together, the oldest, so a selection naming more may be short; an
+    ISBN whose copies all fell past that cap is in neither list.
+    """
+
+    book_ids: list[int]
+    unknown: list[str]
+
+
 class BulkRequest(BaseModel):
     """One verb applied to a selection.
 
@@ -1918,7 +1983,7 @@ class BulkRequest(BaseModel):
     carrying one mutually exclusive optional field per verb.
     """
 
-    book_ids: list[RowIdField] = Field(min_length=1, max_length=500)
+    book_ids: list[RowIdField] = Field(min_length=1, max_length=SELECTION_MAX)
     action: BulkAction
     # unbounded ok: not a row id, and it cannot be typed as one. Which field it
     # fills depends on the verb, so a tag id, an ownership status, a shelf name

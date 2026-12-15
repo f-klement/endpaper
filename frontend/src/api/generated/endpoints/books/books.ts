@@ -28,6 +28,7 @@ import type {
 import type {
   AccessDecision,
   AccessRequestOut,
+  AddCopyParams,
   AlreadyHeldOut,
   AlreadyHeldParams,
   ApplyEnrichmentParams,
@@ -112,6 +113,8 @@ import type {
   QuoteCreate,
   QuoteOut,
   Refusal,
+  ScannedListIn,
+  ScannedListOut,
   SearchBooksParams,
   SeriesOut,
   SuggestHeadingsParams,
@@ -2887,6 +2890,122 @@ export const useBulkAction = <
   TContext
 > => {
   return useMutation(getBulkActionMutationOptions(options), queryClient);
+};
+export const getSelectScannedUrl = () => {
+  return `/api/books/bulk/selection`;
+};
+
+/**
+ * The copies a scanned or pasted list of codes names, to become a selection.
+ *
+ * Each code is read as a desk scan reads it (`circulation.copies_each_names`):
+ * a label or an existing number names its copy, an ISBN every copy of it,
+ * whatever the ownership. Through the Shelf, so a code on a copy this member
+ * may not see is unknown, exactly as a code nobody holds is. An unreadable
+ * code is unknown too rather than a 400, and so is one longer than any scan
+ * (`SCAN_MAX`, two codes a wedge ran together), so one misread scan does not
+ * cost the rest of the list.
+ *
+ * Writes nothing: the selection is the client's, and `POST /bulk` acts on it.
+ * @summary Select Scanned
+ */
+export const selectScanned = async (
+  scannedListIn: ScannedListIn,
+  options?: Parameters<typeof customFetch>[1],
+): Promise<ScannedListOut> => {
+  return customFetch<ScannedListOut>(getSelectScannedUrl(), {
+    ...options,
+    method: "POST",
+    headers: getHeaders(
+      { "Content-Type": "application/json" },
+      options?.headers,
+    ),
+    body: JSON.stringify(scannedListIn),
+  });
+};
+
+export const getSelectScannedMutationKey = () => ["selectScanned"] as const;
+
+export const getSelectScannedMutationOptions = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof selectScanned>>,
+    TError,
+    SelectScannedMutationVariables,
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof selectScanned>>,
+  TError,
+  SelectScannedMutationVariables,
+  TContext
+> => {
+  const mutationKey = getSelectScannedMutationKey();
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof selectScanned>>,
+    SelectScannedMutationVariables
+  > = (props) => {
+    const { data } = props ?? {};
+
+    return selectScanned(data, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type SelectScannedMutationResult = NonNullable<
+  Awaited<ReturnType<typeof selectScanned>>
+>;
+export type SelectScannedMutationBody = ScannedListIn;
+export type SelectScannedMutationError = Refusal | HTTPValidationError;
+export type SelectScannedMutationVariables = { data: ScannedListIn };
+
+/**
+ * The copies a scanned or pasted list of codes names, to become a selection.
+ *
+ * Each code is read as a desk scan reads it (`circulation.copies_each_names`):
+ * a label or an existing number names its copy, an ISBN every copy of it,
+ * whatever the ownership. Through the Shelf, so a code on a copy this member
+ * may not see is unknown, exactly as a code nobody holds is. An unreadable
+ * code is unknown too rather than a 400, and so is one longer than any scan
+ * (`SCAN_MAX`, two codes a wedge ran together), so one misread scan does not
+ * cost the rest of the list.
+ *
+ * Writes nothing: the selection is the client's, and `POST /bulk` acts on it.
+ * @summary Select Scanned
+ */
+export const useSelectScanned = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(
+  options?: {
+    mutation?: UseMutationOptions<
+      Awaited<ReturnType<typeof selectScanned>>,
+      TError,
+      SelectScannedMutationVariables,
+      TContext
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseMutationResult<
+  Awaited<ReturnType<typeof selectScanned>>,
+  TError,
+  SelectScannedMutationVariables,
+  TContext
+> => {
+  return useMutation(getSelectScannedMutationOptions(options), queryClient);
 };
 export const getListClassificationsUrl = () => {
   return `/api/books/classifications`;
@@ -5956,6 +6075,120 @@ export const useBackfillFromIdentifiers = <
     getBackfillFromIdentifiersMutationOptions(options),
     queryClient,
   );
+};
+export const getTrashImportBatchUrl = (batchId: number) => {
+  return `/api/books/import-batches/${batchId}`;
+};
+
+/**
+ * Move every Book one CSV or MARC import added to the trash: the undo of an import.
+ *
+ * Admin only. The same reversible delete as `DELETE /{book_id}`, so each Book
+ * comes back by `POST /{book_id}/restore`. Only the Books the import created
+ * are its batch (`models.ImportBatch`): a Book it matched and filled gaps in
+ * was here before it and stays.
+ *
+ * `updated` counts the Books trashed and `unchanged` a copy that is out,
+ * which stays for `_trash`'s reason. A Book of the batch already in the trash
+ * or purged is not counted, nor one another member has made private, which
+ * the admin's own shelf leaves out: `skipped` is always 0, since the batch
+ * names no ids the caller chose. Repeating the call trashes nothing more.
+ * @summary Trash Import Batch
+ */
+export const trashImportBatch = async (
+  batchId: number,
+  options?: Parameters<typeof customFetch>[1],
+): Promise<BulkResult> => {
+  return customFetch<BulkResult>(getTrashImportBatchUrl(batchId), {
+    ...options,
+    method: "DELETE",
+  });
+};
+
+export const getTrashImportBatchMutationKey = () =>
+  ["trashImportBatch"] as const;
+
+export const getTrashImportBatchMutationOptions = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof trashImportBatch>>,
+    TError,
+    TrashImportBatchMutationVariables,
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof trashImportBatch>>,
+  TError,
+  TrashImportBatchMutationVariables,
+  TContext
+> => {
+  const mutationKey = getTrashImportBatchMutationKey();
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof trashImportBatch>>,
+    TrashImportBatchMutationVariables
+  > = (props) => {
+    const { batchId } = props ?? {};
+
+    return trashImportBatch(batchId, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type TrashImportBatchMutationResult = NonNullable<
+  Awaited<ReturnType<typeof trashImportBatch>>
+>;
+
+export type TrashImportBatchMutationError = Refusal | HTTPValidationError;
+export type TrashImportBatchMutationVariables = { batchId: number };
+
+/**
+ * Move every Book one CSV or MARC import added to the trash: the undo of an import.
+ *
+ * Admin only. The same reversible delete as `DELETE /{book_id}`, so each Book
+ * comes back by `POST /{book_id}/restore`. Only the Books the import created
+ * are its batch (`models.ImportBatch`): a Book it matched and filled gaps in
+ * was here before it and stays.
+ *
+ * `updated` counts the Books trashed and `unchanged` a copy that is out,
+ * which stays for `_trash`'s reason. A Book of the batch already in the trash
+ * or purged is not counted, nor one another member has made private, which
+ * the admin's own shelf leaves out: `skipped` is always 0, since the batch
+ * names no ids the caller chose. Repeating the call trashes nothing more.
+ * @summary Trash Import Batch
+ */
+export const useTrashImportBatch = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(
+  options?: {
+    mutation?: UseMutationOptions<
+      Awaited<ReturnType<typeof trashImportBatch>>,
+      TError,
+      TrashImportBatchMutationVariables,
+      TContext
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseMutationResult<
+  Awaited<ReturnType<typeof trashImportBatch>>,
+  TError,
+  TrashImportBatchMutationVariables,
+  TContext
+> => {
+  return useMutation(getTrashImportBatchMutationOptions(options), queryClient);
 };
 export const getListLocationsUrl = () => {
   return `/api/books/locations`;
@@ -9688,12 +9921,30 @@ export function useListCopies<
   return withQueryKey(query, queryOptions.queryKey);
 }
 
-export const getAddCopyUrl = (bookId: number) => {
-  return `/api/books/${bookId}/copies`;
+export const getAddCopyUrl = (bookId: number, params?: AddCopyParams) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? "null" : String(value));
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0
+    ? `/api/books/${bookId}/copies?${stringifiedParams}`
+    : `/api/books/${bookId}/copies`;
 };
 
 /**
- * Record that the library holds another copy of this book.
+ * Record that the library holds another copy of this book, or `count` of them.
+ *
+ * **Several at once is a delivery**: every copy gets the same details from
+ * the body, and each is its own row with its own accession number, as `count`
+ * presses would make. The answer is the first of them, the lowest id, which
+ * is where `GET /{id}/copies` starts them, and that route lists them all.
+ * All or none: they are written in one transaction.
  *
  * The deliberate half of the ISBN collision. Scanning a book already on the
  * shelf answers 409 exactly as it always has, because the overwhelmingly
@@ -9715,9 +9966,10 @@ export const getAddCopyUrl = (bookId: number) => {
 export const addCopy = async (
   bookId: number,
   copyCreate: CopyCreate,
+  params?: AddCopyParams,
   options?: Parameters<typeof customFetch>[1],
 ): Promise<BookOut> => {
-  return customFetch<BookOut>(getAddCopyUrl(bookId), {
+  return customFetch<BookOut>(getAddCopyUrl(bookId, params), {
     ...options,
     method: "POST",
     headers: getHeaders(
@@ -9760,9 +10012,9 @@ export const getAddCopyMutationOptions = <
     Awaited<ReturnType<typeof addCopy>>,
     AddCopyMutationVariables
   > = (props) => {
-    const { bookId, data } = props ?? {};
+    const { bookId, data, params } = props ?? {};
 
-    return addCopy(bookId, data, requestOptions);
+    return addCopy(bookId, data, params, requestOptions);
   };
 
   return { mutationFn, ...mutationOptions };
@@ -9773,10 +10025,20 @@ export type AddCopyMutationResult = NonNullable<
 >;
 export type AddCopyMutationBody = CopyCreate;
 export type AddCopyMutationError = Refusal | HTTPValidationError;
-export type AddCopyMutationVariables = { bookId: number; data: CopyCreate };
+export type AddCopyMutationVariables = {
+  bookId: number;
+  data: CopyCreate;
+  params?: AddCopyParams;
+};
 
 /**
- * Record that the library holds another copy of this book.
+ * Record that the library holds another copy of this book, or `count` of them.
+ *
+ * **Several at once is a delivery**: every copy gets the same details from
+ * the body, and each is its own row with its own accession number, as `count`
+ * presses would make. The answer is the first of them, the lowest id, which
+ * is where `GET /{id}/copies` starts them, and that route lists them all.
+ * All or none: they are written in one transaction.
  *
  * The deliberate half of the ISBN collision. Scanning a book already on the
  * shelf answers 409 exactly as it always has, because the overwhelmingly

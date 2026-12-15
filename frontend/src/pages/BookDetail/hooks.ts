@@ -126,7 +126,13 @@ import {
   useRowWrite,
   type UseLoanRequestDecisionsResult,
 } from "../hooks";
-import { isRequestedNotLent } from "./types";
+import { copyFromPreset, isRequestedNotLent } from "./types";
+import {
+  NO_PRESET,
+  readDeliveryPreset,
+  rememberDeliveryPreset,
+  type DeliveryPreset,
+} from "../../lib/carryOver";
 import {
   tagName,
   useSortedByName,
@@ -180,6 +186,9 @@ export interface UseBookResult {
   locations: LocationOut[];
   /** The library's collections, for the picker. */
   collections: CollectionOut[];
+  /** Whether `collections` is the server's answer rather than the empty list
+   * drawn while it is still out. */
+  collectionsLoaded: boolean;
   /**
    * Whether the book is filed in a collection the library marked reserved,
    * read off the list rather than the book payload, which names its
@@ -234,6 +243,7 @@ export function useBook(bookId: number): UseBookResult {
     users: users.data ?? [],
     locations: locations.data ?? [],
     collections: filed,
+    collectionsLoaded: collections.data !== undefined,
     isReserved: isFiledUnder(filed, book.data, CollectionAccess.reserved),
     needsApproval: isFiledUnder(filed, book.data, CollectionAccess.approval),
     isReadingRoom: isFiledUnder(
@@ -1131,9 +1141,29 @@ function useHeadingSuggestions(
 export interface UseBookCopiesResult {
   /** Every copy of this title the caller may see, this one included. */
   copies: BookOut[];
-  /** Record another copy. Nothing is offered to fill in: the new row is opened. */
-  add: () => void;
+  /**
+   * Record `count` more copies, one when absent, each given the delivery
+   * preset. Nothing else is asked: the new rows are edited on their own pages.
+   * `onAdded` runs once they are written. Does nothing until `canAdd`.
+   */
+  add: (count?: number, onAdded?: () => void) => void;
   isAdding: boolean;
+  /** Whether the preset can be sent as shown: false only while the stored
+   * preset names a collection and the collections have not arrived, since that
+   * collection is not shown until they do. A preset naming none is sent at
+   * once, so a failed collections request does not stop every add. */
+  canAdd: boolean;
+  /**
+   * What every copy added from this panel is given, `NO_PRESET` for nothing:
+   * the stored preset less a collection the list does not offer. The panel
+   * states it and the add sends it, so the two cannot differ.
+   */
+  preset: DeliveryPreset;
+  /** Whether a preset is stored at all, so it can be cleared even when the
+   * only thing it held is a collection no longer offered. */
+  isPresetSet: boolean;
+  /** Keep a new preset for this account's later copies, on any book. */
+  setPreset: (preset: DeliveryPreset) => void;
   /** Why the add failed, or why the list could not be read. Distinct, because
    * they need different sentences: one is a write that did not happen, the
    * other is a panel that would otherwise quietly claim there is one copy. */
@@ -1149,10 +1179,21 @@ export interface UseBookCopiesResult {
  * the panel offers the add action either way. It is one request against a
  * page that already makes nine. Counted 2026-08-27 with both feature flags
  * off, which is the fewest this page ever makes.
+ *
+ * `account` is the signed in member, whose delivery preset this keeps, and
+ * `fileable.collections` those that member may file into, the empty list until
+ * `fileable.loaded`.
  */
-export function useBookCopies(bookId: number): UseBookCopiesResult {
+export function useBookCopies(
+  bookId: number,
+  account: number,
+  fileable: { collections: readonly CollectionOut[]; loaded: boolean },
+): UseBookCopiesResult {
   const invalidate = useInvalidate();
   const copies = useListCopies(bookId);
+  const [stored, setPreset] = useStoredPreset(account);
+  const preset = offeredPreset(stored, fileable.collections);
+  const canAdd = fileable.loaded || stored.collectionId === null;
 
   const add = useAddCopy({
     mutation: {
@@ -1166,16 +1207,68 @@ export function useBookCopies(bookId: number): UseBookCopiesResult {
 
   return {
     copies: copies.data ?? [],
-    // An empty body rather than the scan form's fields. The person is standing
-    // at the shelf with the second copy in hand, and asking them to fill a form
-    // before the row exists is friction in front of the one press this whole
-    // feature is. Everything on it is editable afterwards, on the copy's own
-    // page.
-    add: () => add.mutate({ bookId, data: {} }),
+    // The preset rather than a form. The person is standing at the shelf with
+    // the copies in hand, and asking them to fill a form before the rows exist
+    // is friction in front of the one press this whole feature is; a delivery
+    // sets the preset once and every title after it is that press.
+    add: (count = 1, onAdded) => {
+      if (!canAdd) return;
+      add.mutate(
+        {
+          bookId,
+          data: copyFromPreset(preset),
+          params: count > 1 ? { count } : undefined,
+        },
+        { onSuccess: () => onAdded?.() },
+      );
+    },
     isAdding: add.isPending,
+    canAdd,
+    preset,
+    isPresetSet: stored !== NO_PRESET,
+    setPreset,
     error: add.error,
     listError: copies.error,
   };
+}
+
+/**
+ * The delivery preset `account` stored, and its setter. Read again when the
+ * account changes without a remount, so one member's preset never reaches
+ * another member's adds.
+ */
+function useStoredPreset(
+  account: number,
+): [DeliveryPreset, (next: DeliveryPreset) => void] {
+  const [held, setHeld] = useState(() => ({
+    account,
+    preset: readDeliveryPreset(account),
+  }));
+  const preset =
+    held.account === account ? held.preset : readDeliveryPreset(account);
+  const setPreset = (next: DeliveryPreset) => {
+    rememberDeliveryPreset(account, next);
+    // Read back rather than kept as given: the carry normalises it, and the
+    // panel should show what the next visit will.
+    setHeld({ account, preset: readDeliveryPreset(account) });
+  };
+  return [preset, setPreset];
+}
+
+/**
+ * `preset` less a collection `fileable` does not name, the list being empty
+ * while it is still out: the scan form's `keptCollectionId` rule. The panel's
+ * select draws only listed collections, so an unlisted id would file every
+ * copy where the panel shows none, and choosing none could not clear it.
+ */
+function offeredPreset(
+  preset: DeliveryPreset,
+  fileable: readonly CollectionOut[],
+): DeliveryPreset {
+  const offered = fileable.some((each) => each.id === preset.collectionId);
+  return preset.collectionId === null || offered
+    ? preset
+    : { ...preset, collectionId: null };
 }
 
 export interface UseBookFilesResult {
@@ -1587,6 +1680,7 @@ export function sectionDefaults(
 export function hasAbout(book: BookOut): boolean {
   return (
     Boolean(book.description) ||
+    Boolean(book.contents_note) ||
     (book.categories != null && book.categories.length > 0)
   );
 }

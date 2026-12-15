@@ -77,6 +77,11 @@ beforeEach(() => {
           history_total: 0,
           history_days: 90,
           forgets_returned_loans: false,
+          notices: {
+            wants_pickup_mail: true,
+            wants_due_soon_mail: true,
+            wants_expiry_mail: true,
+          },
           loan_limit: null,
           request_limit: null,
           refused_requests: [],
@@ -196,7 +201,7 @@ describe("My card at a Lectern", () => {
     expect(headers.get("X-Lectern-Token")).toBe("lectern");
   });
 
-  it("shows the card's last four and never asks for the contact details", async () => {
+  it("shows the card's last four and never asks for what stands at home alone", async () => {
     renderCard();
 
     signIn();
@@ -204,7 +209,28 @@ describe("My card at a Lectern", () => {
     // Drawn in the same render as the card, so a contact query would be out by now.
     expect(await screen.findByText("Card ending 4711")).toBeInTheDocument();
     expect(screen.queryByText("Contact details")).toBeNull();
-    expect(api.calls.some((call) => call.url.includes("/contact"))).toBe(false);
+    const atHome = ["/contact", "/library-card", "/due-dates-feed"];
+    expect(
+      api.calls.filter((call) =>
+        atHome.some((part) => call.url.includes(part)),
+      ),
+    ).toEqual([]);
+  });
+
+  it("offers no switch of the patron's mails", async () => {
+    renderCard();
+
+    signIn();
+
+    // Drawn in the same render as the mails would be.
+    expect(
+      await screen.findByRole("checkbox", { name: "Forget my returned loans" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("checkbox", {
+        name: "A few days before a loan is due",
+      }),
+    ).toBeNull();
   });
 
   it("writes nothing of the patron to either storage, from sign in to sign out", async () => {

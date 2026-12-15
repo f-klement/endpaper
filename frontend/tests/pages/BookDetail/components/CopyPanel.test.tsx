@@ -166,6 +166,7 @@ describe("CopyPanel", () => {
       purchased_at: null,
       purchase_source: "Oxfam",
       call_number: null,
+      volume: null,
       acquisition: null,
     });
   });
@@ -298,6 +299,47 @@ describe("CopyPanel own call number", () => {
 
     expect(onSave).toHaveBeenCalledWith(
       expect.objectContaining({ call_number: null }),
+    );
+  });
+});
+
+describe("CopyPanel volume", () => {
+  it("sends the volume typed for this copy, trimmed", async () => {
+    const onSave = renderPanel();
+
+    fireEvent.change(screen.getByLabelText("Volume or part"), {
+      target: { value: "  Vol. 3  " },
+    });
+    await save();
+
+    expect(onSave).toHaveBeenCalledWith(
+      expect.objectContaining({ volume: "Vol. 3" }),
+    );
+  });
+
+  it("clears a stored volume left blank", async () => {
+    const onSave = renderPanel({ volume: "Disc 2" });
+
+    fireEvent.change(screen.getByLabelText("Volume or part"), {
+      target: { value: " " },
+    });
+    await save();
+
+    expect(onSave).toHaveBeenCalledWith(
+      expect.objectContaining({ volume: null }),
+    );
+  });
+
+  it("keeps a stored volume when another field is saved", async () => {
+    const onSave = renderPanel({ volume: "Bd. 3" });
+
+    fireEvent.change(screen.getByLabelText("Bought from"), {
+      target: { value: "A fair" },
+    });
+    await save();
+
+    expect(onSave).toHaveBeenCalledWith(
+      expect.objectContaining({ volume: "Bd. 3" }),
     );
   });
 });

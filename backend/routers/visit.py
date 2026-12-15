@@ -54,7 +54,7 @@ import settings_store
 import tallies
 from accounts import now
 from auth import VisitCaller, get_visit_caller, station_route
-from dependencies import DbSession, Paging, RowId, TagIdList, row_ids
+from dependencies import DbSession, LanguageList, Paging, RowId, TagIdList, row_ids
 from enums import BookFormat
 from models import SERIES_NAME_MAX, Book, Station
 from ratelimit import (
@@ -124,6 +124,7 @@ def list_visit_books(
     tags: TagIdList = None,
     format: Annotated[BookFormat | None, Query()] = None,
     series: Annotated[str | None, Query(max_length=SERIES_NAME_MAX)] = None,
+    language: LanguageList = None,
     sort: Annotated[PublicBookSort, Query()] = PublicBookSort.TITLE_ASC,
     copy_in: Annotated[bool, Query(description="Only the titles with an owned copy in now.")] = False,
 ) -> Page[VisitBookOut]:
@@ -136,15 +137,17 @@ def list_visit_books(
     reasons: a filter over a withheld column reads it one query at a time, and
     a sort over one hands back its whole ordering. `sort=newest` is a 422.
 
-    **`copy_in` is the one filter the public listing lacks**, and it reads
-    nothing this payload withholds: it keeps the rows whose `copies_in` is
-    above nought, which the reader would see on the page anyway.
+    **`copy_in` answers here whatever the public availability switch says**,
+    and it reads nothing this payload withholds: it keeps the rows whose
+    `copies_in` is above nought, which the reader would see on the page
+    anyway. The public listing takes it only while that switch is on.
     """
     filters = BookFilters(
         q=q,
         tag_ids=row_ids(tags, field="tags"),
         format=format,
         series=series,
+        language=language,
         copy_in=copy_in,
     )
 

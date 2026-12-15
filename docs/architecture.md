@@ -267,6 +267,7 @@ listed.
 | Identity | [`auth_backends.py`](../backend/auth_backends.py) | Where "who is this?" gets answered. |
 | Identity | [`patron_access.py`](../backend/patron_access.py) | Patron accounts: the invite, redeeming it, signing in, a forgotten password, the validation door, SIP2. |
 | Identity | [`stations.py`](../backend/stations.py) | Joined devices, scanning stations and Lecterns: showing a code, redeeming it, revoking one. |
+| Protocols and notifications | [`due_calendar.py`](../backend/due_calendar.py) | A patron's due dates as an iCalendar document (RFC 5545), for a calendar app to subscribe to. |
 | Protocols and notifications | [`harvester.py`](../backend/harvester.py) | The OAI-PMH harvester: another repository's records, read in as a bulk import. |
 | Protocols and notifications | [`kosync.py`](../backend/kosync.py) | KOReader's progress sync, served from this library. |
 | Protocols and notifications | [`lcp.py`](../backend/lcp.py) | The client for a library's own Readium LCP servers, behind a seam, and its settings. |
@@ -374,6 +375,7 @@ listed.
 | Foundations | [`models.py`](../backend/models.py) | The ORM: every table as a SQLAlchemy model, with the constraints the database holds. |
 | Foundations | [`money.py`](../backend/money.py) | Money: which currencies a library may charge in, and how many decimals each carries. |
 | Foundations | [`openurl.py`](../backend/openurl.py) | OpenURL 1.0 in the KEV form of Z39.88-2004: links out to a library's link resolver, and the referent of a link in, read off its query. |
+| Foundations | [`patron_data.py`](../backend/patron_data.py) | What erasure and the export do with every table about a patron. |
 | Foundations | [`ratelimit.py`](../backend/ratelimit.py) | Rate limiting for the credential endpoints, bulk import and metadata lookups. |
 | Foundations | [`refusals.py`](../backend/refusals.py) | The refusals a route declares in the schema, read off what the route runs. |
 | Foundations | [`schema.py`](../backend/schema.py) | Bringing the database up to date at startup. |
@@ -393,13 +395,13 @@ flowchart TB
   routers["Routers, 36 modules"]
   request["Request support, 2 modules"]
   identity["Identity, 5 modules"]
-  protocols["Protocols and notifications, 15 modules"]
+  protocols["Protocols and notifications, 16 modules"]
   files["Imports and files, 10 modules"]
   domain["Domain, 42 modules"]
   settings["Settings, 2 modules"]
   catalogue["Catalogue, 18 modules"]
   contracts["Contracts, 1 module"]
-  foundations["Foundations, 22 modules"]
+  foundations["Foundations, 23 modules"]
   app --> routers
   routers --> request
   request --> identity

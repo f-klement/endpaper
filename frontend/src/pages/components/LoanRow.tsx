@@ -151,6 +151,11 @@ function BookHeading({ loan }: { loan: LoanOut }) {
           {loan.book?.title}
         </h3>
       </Link>
+      {/* Which volume, on its own line so a long title's clamp never hides
+          it: two volumes of one title out read apart only by this (ticket 867). */}
+      {loan.book?.volume && (
+        <p className="text-xs font-medium">{loan.book.volume}</p>
+      )}
       {loan.book?.author && (
         <p className="text-xs text-paper-600 truncate dark:text-paper-400">
           {loan.book.author}

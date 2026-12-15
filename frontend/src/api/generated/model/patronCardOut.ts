@@ -7,6 +7,7 @@
  */
 import type { PaidByAnotherOut } from "./paidByAnotherOut.ts";
 import type { PatronCardLoanOut } from "./patronCardLoanOut.ts";
+import type { PatronNotices } from "./patronNotices.ts";
 import type { RefusedRequestOut } from "./refusedRequestOut.ts";
 
 /**
@@ -33,6 +34,7 @@ export interface PatronCardOut {
   history_days: number | null;
   history_total: number;
   loan_limit: number | null;
+  notices: PatronNotices;
   open: PatronCardLoanOut[];
   paid_by_others: PaidByAnotherOut[];
   refused_requests: RefusedRequestOut[];

@@ -270,6 +270,129 @@ describe("PublicCataloguePage", () => {
     );
   });
 
+  it("narrows on arrival to the series a record's heading links to", async () => {
+    renderWithProviders(<PublicCataloguePage />, {
+      route: "/catalogue?series=Dune%20Chronicles",
+    });
+
+    await waitFor(() =>
+      expect(api.lastCall(/\/api\/public\/books/)?.url).toContain(
+        "series=Dune+Chronicles",
+      ),
+    );
+    expect(screen.getByLabelText("Series")).toHaveValue("Dune Chronicles");
+  });
+
+  it("narrows on arrival to the tag a record's heading links to", async () => {
+    renderWithProviders(<PublicCataloguePage />, {
+      route: "/catalogue?tags=7",
+    });
+
+    await waitFor(() =>
+      expect(api.lastCall(/\/api\/public\/books/)?.url).toContain("tags=7"),
+    );
+  });
+
+  it("narrows the listing by the language chosen among the records loaded", async () => {
+    api.on(/\/api\/public\/books/, {
+      body: page([{ ...book(1, "Dune"), language: "de" }]),
+    });
+    renderWithProviders(<PublicCataloguePage />);
+    await screen.findByText("Dune");
+
+    await userEvent.selectOptions(screen.getByLabelText("Language"), "German");
+
+    await waitFor(() =>
+      expect(api.lastCall(/\/api\/public\/books/)?.url).toContain(
+        "language=de",
+      ),
+    );
+  });
+
+  it("offers no on the shelf now filter while the library does not show availability", async () => {
+    renderWithProviders(<PublicCataloguePage />);
+    await screen.findByText("Dune");
+
+    expect(
+      screen.queryByRole("checkbox", { name: "On the shelf now" }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("narrows to the titles on the shelf now where the library shows availability", async () => {
+    api.on("/api/settings/features", {
+      body: { default_locale: "en", public_availability_shown: true },
+    });
+    renderWithProviders(<PublicCataloguePage />);
+
+    await userEvent.click(
+      await screen.findByRole("checkbox", { name: "On the shelf now" }),
+    );
+
+    await waitFor(() =>
+      expect(api.lastCall(/\/api\/public\/books/)?.url).toContain(
+        "copy_in=true",
+      ),
+    );
+  });
+
+  it("drops a ticked on the shelf now box the listing refuses rather than saying the catalogue is closed", async () => {
+    api.on("/api/settings/features", {
+      body: { default_locale: "en", public_availability_shown: true },
+    });
+    api.on(/copy_in=true/, { status: 404, body: { detail: "Not found" } });
+    renderWithProviders(<PublicCataloguePage />);
+    const box = await screen.findByRole("checkbox", {
+      name: "On the shelf now",
+    });
+
+    await userEvent.click(box);
+
+    await waitFor(() => expect(api.lastCall(/copy_in=true/)).toBeDefined());
+    await waitFor(() => expect(box).not.toBeChecked());
+    expect([
+      screen.queryByText("Dune") !== null,
+      screen.queryByText(/does not publish/i),
+    ]).toEqual([true, null]);
+  });
+
+  it("stops narrowing to the shelf once the flags say the library no longer shows availability", async () => {
+    api.on("/api/settings/features", {
+      body: { default_locale: "en", public_availability_shown: true },
+    });
+    const { queryClient } = renderWithProviders(<PublicCataloguePage />);
+    await userEvent.click(
+      await screen.findByRole("checkbox", { name: "On the shelf now" }),
+    );
+    await waitFor(() => expect(api.lastCall(/copy_in=true/)).toBeDefined());
+
+    api.on("/api/settings/features", {
+      body: { default_locale: "en", public_availability_shown: false },
+    });
+    await act(() =>
+      queryClient.invalidateQueries({ queryKey: ["/api/settings/features"] }),
+    );
+
+    await waitFor(() =>
+      expect(api.lastCall(/\/api\/public\/books/)?.url).not.toContain(
+        "copy_in",
+      ),
+    );
+  });
+
+  it("writes a cleared series back to the address, so a reload does not narrow again", async () => {
+    const { path } = renderWithProviders(<PublicCataloguePage />, {
+      route: "/catalogue?series=Dune%20Chronicles",
+    });
+    await waitFor(() =>
+      expect(screen.getByLabelText("Series")).toHaveValue("Dune Chronicles"),
+    );
+
+    await userEvent.selectOptions(screen.getByLabelText("Series"), "");
+
+    await waitFor(() => expect(path()).toBe("/catalogue"));
+    expect(api.lastCall(/\/api\/public\/books/)?.url).not.toContain("series");
+  });
+
   it("says a filter found nothing rather than that the catalogue is empty", async () => {
     renderWithProviders(<PublicCataloguePage />);
     await screen.findByText("Dune");
@@ -281,6 +404,22 @@ describe("PublicCataloguePage", () => {
       await screen.findByText(
         "Try fewer words, a different spelling, or fewer filters.",
       ),
+    ).toBeInTheDocument();
+  });
+
+  it("calls an empty catalogue empty again once a filter is cleared", async () => {
+    renderWithProviders(<PublicCataloguePage />);
+    await screen.findByText("Dune");
+    api.on(/\/api\/public\/books/, { body: page([]) });
+    await userEvent.selectOptions(screen.getByLabelText("Format"), "Comic");
+    await screen.findByText(
+      "Try fewer words, a different spelling, or fewer filters.",
+    );
+
+    await userEvent.selectOptions(screen.getByLabelText("Format"), "");
+
+    expect(
+      await screen.findByText("This catalogue has nothing in it yet."),
     ).toBeInTheDocument();
   });
 
@@ -559,8 +698,10 @@ describe("PublicCataloguePage", () => {
     it("offers a member no set up link, there being no such route signed in", async () => {
       renderWithProviders(<PublicCataloguePage />);
       await screen.findByText("Dune");
-      // Never asked, so the link is absent for good rather than not yet.
-      expect(api.lastCall("/api/settings/features")).toBeUndefined();
+      // The flags have answered, so the link is absent for good rather than not yet.
+      await waitFor(() =>
+        expect(api.lastCall("/api/settings/features")).toBeDefined(),
+      );
       expect(
         screen.queryByRole("link", { name: "Set up this device" }),
       ).not.toBeInTheDocument();
@@ -661,14 +802,20 @@ describe("PublicCataloguePage over any answer the schema permits", () => {
       const rendered = await overSchema(
         <PublicCataloguePage />,
         scripted([
+          ["get_feature_flags", { status: 200, body: {} }],
           ["list_public_books", { status: 404, body: { detail: "" } }],
           ["count_a_visit", { status: 404, body: { detail: "" } }],
         ]),
         { uses: [search, showMore], anonymous: true },
       );
       expect(rendered.problems).toEqual([]);
-      // The visit is the load's own, asked once on arrival, refused alike.
-      expect(rendered.asked).toEqual(["list_public_books", "count_a_visit"]);
+      // The flags say whether to offer available now; the visit is the
+      // load's own, asked once on arrival, refused alike.
+      expect(rendered.asked).toEqual([
+        "get_feature_flags",
+        "list_public_books",
+        "count_a_visit",
+      ]);
       expect(
         within(rendered.container).getByText(/does not publish/i),
       ).toBeInTheDocument();

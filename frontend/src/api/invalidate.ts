@@ -55,6 +55,7 @@ import {
   getReadLibraryLinkQueryKey,
 } from "./generated/endpoints/books/books";
 import { getListCollectionsQueryKey } from "./generated/endpoints/collections/collections";
+import { getImportBatchesQueryKey } from "./generated/endpoints/imports/imports";
 import {
   getListLoanRequestsQueryKey,
   getListLoansQueryKey,
@@ -178,6 +179,10 @@ const LIBRARY_WIDE: ReadonlySet<unknown> = new Set([
   // aggregate: a copy withdrawn or trashed and still listed is weeded twice,
   // and a CSV taken then carries it.
   getReadWeedingQueryKey()[0],
+  // The imports an admin may undo. Each row counts what of its import is
+  // still on the shelf, so trashing or restoring a book moves it, and an
+  // import adds a row.
+  getImportBatchesQueryKey()[0],
 ]);
 
 /**

@@ -509,6 +509,9 @@ class BookFilters:
     format: BookFormat | None = None
     lending: LendingWillingness | None = None
     series: str | None = None
+    #: The record's language as catalogued, any one of these codes matched
+    #: whole: one language may be stored as `en` and as `eng`.
+    language: Collection[str] | None = None
     author_ids: Collection[int] | None = None
     location: str | None = None
     collection_id: int | None = None
@@ -1130,26 +1133,15 @@ class Shelf:
 
     def _narrowed_by_columns(self, filters: BookFilters) -> Shelf:
         """Narrowed by the filters that read a column of `books` alone."""
-        # `Any` columns: `series_name` is the instance's, through a hybrid.
-        exact: tuple[tuple[Any, object], ...] = (
-            (Book.collection_id, filters.collection_id),
-            (Book.ownership, filters.ownership),
-            (Book.format, filters.format),
-            (Book.lending, filters.lending),
-            (Book.series_name, filters.series),
-            (Book.location, filters.location),
-            (Book.harvest_id, filters.harvest_id),
-        )
-        shelf = self
-        for column, value in exact:
-            if value is not None:
-                shelf = shelf.where(column == value)
+        # A filter that branches goes into a helper beside this one, so the
+        # method stays far enough under the CRAP bound that a small drop in
+        # its coverage cannot red a merged gate.
+        shelf = self._narrowed_by_exact_values(filters)
+        if filters.language:
+            shelf = shelf.where(Book.language.in_(filters.language))
         if filters.unfiled:
             shelf = shelf.where(Book.collection_id.is_(None))
-        if filters.origin is BookOrigin.HARVESTED:
-            shelf = shelf.where(Book.harvest_id.is_not(None))
-        elif filters.origin is BookOrigin.ADDED:
-            shelf = shelf.where(Book.harvest_id.is_(None))
+        shelf = shelf._narrowed_by_origin(filters.origin)
         if filters.no_label is not None:
             # Owned only: the label doors refuse every other copy (`labels.layout`),
             # so a wanted book listed here could never leave the list. An owned copy
@@ -1180,9 +1172,35 @@ class Shelf:
             shelf = shelf.where(Book.id.in_(filters.author_ids))
         return shelf
 
+    def _narrowed_by_exact_values(self, filters: BookFilters) -> Shelf:
+        """Narrowed to each column equal to the value asked for, where one was."""
+        # `Any` columns: `series_name` and `language` are the instance's, through a hybrid.
+        exact: tuple[tuple[Any, object], ...] = (
+            (Book.collection_id, filters.collection_id),
+            (Book.ownership, filters.ownership),
+            (Book.format, filters.format),
+            (Book.lending, filters.lending),
+            (Book.series_name, filters.series),
+            (Book.location, filters.location),
+            (Book.harvest_id, filters.harvest_id),
+        )
+        shelf = self
+        for column, value in exact:
+            if value is not None:
+                shelf = shelf.where(column == value)
+        return shelf
+
+    def _narrowed_by_origin(self, origin: BookOrigin | None) -> Shelf:
+        """Narrowed to the harvested or the hand added Books, or not at all."""
+        if origin is BookOrigin.HARVESTED:
+            return self.where(Book.harvest_id.is_not(None))
+        if origin is BookOrigin.ADDED:
+            return self.where(Book.harvest_id.is_(None))
+        return self
+
     def _searching(self, text: str) -> Shelf:
-        """Narrowed to the Books whose title, author or ISBN contains `text`, or,
-        on a member's shelf, a copy's own call number."""
+        """Narrowed to the Books whose title, author, ISBN or contents note
+        contains `text`, or, on a member's shelf, a copy's own call number."""
         # **Escaped, and the escape character declared.** A reader searching
         # for `100%` means the four characters, and an unescaped `%` in a
         # LIKE pattern means "anything", so unescaped that search would match
@@ -1200,7 +1218,10 @@ class Shelf:
         # rather than a denial of service: measured on SQLite, a pattern of
         # 400 alternating masks over 200 rows costs the same as five.
         like = f"%{_like_escaped(text)}%"
-        searched: list[Any] = [Book.title, Book.author, Book.isbn]
+        # The contents note too (owner, Q365): a reader looking for one story
+        # in an anthology types it into the one search box. `sru.py`'s bare
+        # term searches the same columns, at `sru._ANYWHERE`.
+        searched: list[Any] = [Book.title, Book.author, Book.isbn, Book.contents_note]
         # **A member's shelf alone searches a copy's own call number** (owner,
         # Q355). `BookFilters.q` is shared with the public catalogue and the
         # visit page, which show a held copy's number in library mode and

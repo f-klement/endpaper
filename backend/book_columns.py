@@ -59,6 +59,7 @@ WORK_DETAIL: Final[tuple[str, ...]] = (
     "publisher",
     "year",
     "description",
+    "contents_note",
     "page_count",
     "language",
     "categories",
@@ -99,6 +100,7 @@ COPY_DETAIL: Final[tuple[str, ...]] = (
     "purchase_source",
     "acquisition",
     "call_number",
+    "volume",
 )
 
 #: What this row claims about the library's relation to the object, asserted by
@@ -166,7 +168,11 @@ LABELS_PRINTED: Final[tuple[str, ...]] = ("spine_label_printed_at", "item_label_
 #: `harvest_id` stands where `added_by_user_id` would on a harvested row, so it
 #: is kept for the same reason; and a copy, which takes the caller as its adder,
 #: must not inherit it, since `ck_books_harvested_is_nobodys_and_public` refuses
-#: a harvested row with an adder. `harvested_identifier` ties the row to the
+#: a harvested row with an adder. `import_batch_id` is the same fact for a file
+#: import, kept for the same reason except where a loser was not in the same
+#: batch, which clears it (`folding._clear_a_mixed_batch`). A copy does not
+#: inherit it, since trashing the batch would then trash a copy somebody added
+#: by hand. `harvested_identifier` ties the row to the
 #: record a harvest created it from, so a copy or a merge's survivor that took
 #: it would be the Book the next run matches in its place. `call_number_key`
 #: is the filing of `call_number`, written beside it by the act that writes the
@@ -178,6 +184,7 @@ ROW_KEEPING: Final[tuple[str, ...]] = (
     "added_at",
     "added_by_user_id",
     "harvest_id",
+    "import_batch_id",
     "harvested_identifier",
     "deleted_at",
     "is_private",

@@ -126,6 +126,7 @@ class TestBookOut:
             publisher=None,
             year=None,
             description=None,
+            contents_note=None,
             cover_url=None,
             added_at="2026-01-01T00:00:00",
         )

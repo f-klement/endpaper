@@ -1085,6 +1085,22 @@ describe("useBookSelection", () => {
     expect(result.current.selectedIds).toEqual([]);
   });
 
+  it("adds the copies a scanned list names to what is already selected", async () => {
+    api.on("/api/books/bulk/selection", {
+      body: { book_ids: [7, 4], unknown: ["NOBODY1"] },
+    });
+    const { result } = renderSelection();
+    act(() => result.current.toggle(4));
+
+    act(() => result.current.selectListed(["A1", "NOBODY1"]));
+
+    await waitFor(() => expect(result.current.selectedIds).toEqual([4, 7]));
+    expect(api.lastCall("/books/bulk/selection", "POST")?.body).toEqual({
+      codes: ["A1", "NOBODY1"],
+    });
+    expect(result.current.listed?.unknown).toEqual(["NOBODY1"]);
+  });
+
   describe("applying", () => {
     it("sends the selected ids and the chosen state", async () => {
       api.on("/api/books/bulk", {

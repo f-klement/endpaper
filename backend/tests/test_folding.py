@@ -538,6 +538,13 @@ class TestTheModuleRefusesToImport:
         assert "TRANSFERS" in message
 
 
+#: The dropped heading's number, an LCC one because `Q` is no hex digit: a
+#: digits only Dewey number such as `990` turns up inside the record's random
+#: hex request id often enough to fail this test by chance. The ceiling counts
+#: headings of every scheme, so an LCC one overflows it as a Dewey one would.
+DROPPED_NUMBER = "QA990"
+
+
 class TestTheCeilingDropIsLogged:
     def test_the_overflow_names_the_table_it_came_from_and_never_the_value(self, client, admin, db):
         """The drop is a loss, so it is logged; one site serves three tables, so it
@@ -555,7 +562,7 @@ class TestTheCeilingDropIsLogged:
         ).json()
         loser = client.post(
             "/api/books",
-            json={"title": "Docker", "classifications": [{"scheme": "ddc", "number": "990"}]},
+            json={"title": "Docker", "classifications": [{"scheme": "lcc", "number": DROPPED_NUMBER}]},
             headers=admin["headers"],
         ).json()
 
@@ -568,7 +575,7 @@ class TestTheCeilingDropIsLogged:
 
         (dropped,) = [record for record in records if record["event"] == "merge_row.dropped"]
         assert (dropped["table"], dropped["book_id"]) == ("classifications", keeper["id"])
-        assert "990" not in json.dumps(dropped)
+        assert DROPPED_NUMBER not in json.dumps(dropped)
 
 
 #: Reads that must be reported. Every one of them repoints or exposes every row

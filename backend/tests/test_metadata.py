@@ -10324,6 +10324,19 @@ class TestAUnimarcRecordIsReadThroughTheCrosswalk:
         assert record.subjects[0] == Subject("Religione e politica", "fi", None)
         assert [heading.number for heading in record.headings] == ["973.931"]
 
+    def test_a_unimarc_contents_note_reads_as_the_505(self):
+        """UNIMARC writes the contents note to `327`, which MARC21 spells `505`."""
+        node = _unimarc_book(
+            "00000nam  2200000   4500",
+            '<datafield tag="327" ind1="1" ind2=" ">'
+            '<subfield code="a">Stoner ; Augustus</subfield></datafield>',
+        )
+
+        record = metadata.READERS[decoders.Reader.UNIMARC](node, _UNIMARC)
+
+        assert record is not None
+        assert record.contents_note == "Stoner ; Augustus"
+
     @pytest.mark.parametrize(
         ("position", "why"),
         [(2, "a sound recording, leader/06 j"), (3, "an analytic, leader/07 a")],

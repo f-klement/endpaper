@@ -502,6 +502,7 @@ def _record_element(
     | `245 10 $a $b $n $p` | `title`, `subtitle`, `series_index`, `series_name` | `Fields.title_statement` |
     | `264 #1 $b $c` | `publisher`, `year` | `Fields.publisher`, `Fields.year` |
     | `300 ## $a` | `page_count` | `bibliographic.pages_from_extent` |
+    | `505 0# $a` | `contents_note`, the note whole in one `$a` | `Fields.contents_note` |
     | `520 ## $a` | `description` | `Fields.description` |
     | `650 #7 $a $0 $2` | a `gnd` or `lcsh` subject | `Fields.controlled_subjects`, this module |
     | `655 #7 $a $0 $2` | a `gnd` content or carrier term | `Fields.controlled_subjects` |
@@ -569,6 +570,7 @@ def _record_element(
         ),
         _datafield("264", " ", "1", [("b", book.publisher), ("c", book.year)]),
         _datafield("300", " ", " ", [("a", _extent(book.page_count))]),
+        _datafield("505", "0", " ", [("a", book.contents_note)]),
         _datafield("520", " ", " ", [("a", book.description)]),
         *_subject_fields(book),
         *(_datafield("700", "0", " ", [("a", name), ("4", "aut")]) for name in names[1:]),
@@ -1070,6 +1072,7 @@ def _record(fields: Fields) -> Record | None:
         publisher=fields.publisher(),
         year=fields.year(),
         description=fields.description(),
+        contents_note=fields.contents_note(),
         language=fields.language(),
         page_count=bibliographic.pages_from_extent(fields.extent()),
         series_name=series_name,

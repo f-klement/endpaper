@@ -2,7 +2,9 @@ import { useState, type FormEvent } from "react";
 
 import type {
   PatronCategoryOut,
+  PatronFieldOut,
   PatronCreate,
+  PatronNotices,
 } from "../../api/generated/model";
 import { ApiError } from "../../api/mutator";
 import { Button, ErrorState, Modal } from "../../components";
@@ -28,6 +30,11 @@ interface PatronFormProps {
    * patron turned it on from their own card never turns it off again.
    */
   initialForgets?: boolean;
+  /**
+   * The record's courtesy mails, for an edit; absent, the form offers none.
+   * Each is sent only when changed, as the forgetting box is, for its reason.
+   */
+  initialMails?: PatronNotices;
   onSubmit: (body: PatronCreate) => void;
   onClose: () => void;
   /**
@@ -35,10 +42,19 @@ interface PatronFormProps {
    * terms at all: in a household, and wherever the list did not arrive.
    */
   categories?: PatronCategoryOut[];
+  /**
+   * The fields an admin defined for every patron, drawn as a box each, or
+   * `undefined` to draw none: wherever the reader is no admin, and wherever
+   * the list did not arrive.
+   */
+  fields?: PatronFieldOut[];
 }
 
-/** The draft keys a text box writes: every one but the two fee terms. */
-type BoxKey = Exclude<keyof PatronDraft, "fee_exempt" | "category_id">;
+/** The draft keys a text box writes: every one but the fee terms and the extra fields. */
+type BoxKey = Exclude<
+  keyof PatronDraft,
+  "fee_exempt" | "category_id" | "extra"
+>;
 
 /** One field: which draft key it writes, its label, and its input type. */
 interface Field {
@@ -74,6 +90,14 @@ function identity(issuesCard: boolean): Field[] {
       type: "text",
       autoComplete: "off",
       maxLength: NAME_MAX,
+    },
+    {
+      key: "preferred_name",
+      label: "patrons.preferredName",
+      type: "text",
+      autoComplete: "off",
+      maxLength: NAME_MAX,
+      hint: "patrons.preferredNameHint",
     },
     {
       key: "card_number",
@@ -116,6 +140,8 @@ const ADDRESS: Field[] = [
 const REFUSALS: Partial<Record<string, MessageKey>> = {
   card_copy_shaped: "patrons.refused.cardCopyShaped",
   category_unavailable: "patrons.refused.categoryUnavailable",
+  field_unavailable: "patrons.refused.fieldUnavailable",
+  possible_duplicate: "patrons.refused.possibleDuplicate",
 };
 
 /** A refusal this form words in the reader's language, or the error as thrown. */
@@ -149,19 +175,30 @@ export default function PatronForm({
   isSaving,
   error,
   initialForgets,
+  initialMails,
   onSubmit,
   onClose,
   categories,
+  fields: extraFields,
 }: PatronFormProps) {
   const { t } = useTranslation();
   const [draft, setDraft] = useState(initial);
   const [forgets, setForgets] = useState(initialForgets ?? false);
-  const sendable = isSendable(draft, issuesCard);
+  const [mails, setMails] = useState(initialMails);
+  // The body last sent, so that a duplicate warning is known to be about it.
+  const [sent, setSent] = useState<PatronCreate | null>(null);
+  const held = !isSendable(draft, issuesCard) || isSaving;
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!sendable || isSaving) return;
-    onSubmit(withForgetting(patronBody(draft), forgets, initialForgets));
+    if (held) return;
+    const body = withMails(
+      withForgetting(patronBody(draft), forgets, initialForgets),
+      mails,
+      initialMails,
+    );
+    setSent(body);
+    onSubmit(registrationBody(body, issuesCard, error, sent));
   }
 
   const fields = (group: Field[]) =>
@@ -190,26 +227,15 @@ export default function PatronForm({
           </legend>
           {fields(ADDRESS)}
         </fieldset>
-        {categories !== undefined && (
-          <FeeTerms categories={categories} draft={draft} onChange={setDraft} />
-        )}
+        <FeeTerms categories={categories} draft={draft} onChange={setDraft} />
+        <ExtraFields fields={extraFields} draft={draft} onChange={setDraft} />
+        <ForgetsBox
+          offered={initialForgets !== undefined}
+          checked={forgets}
+          onChange={setForgets}
+        />
 
-        {initialForgets !== undefined && (
-          <label className="flex items-start gap-2 text-sm text-paper-800 dark:text-paper-100">
-            <input
-              type="checkbox"
-              checked={forgets}
-              onChange={(event) => setForgets(event.target.checked)}
-              className="mt-0.5"
-            />
-            <span>
-              {t("patrons.forgetsReturnedLoans")}
-              <span className="block text-xs text-paper-600 mt-1 dark:text-paper-400">
-                {t("patrons.forgetsReturnedLoansHint")}
-              </span>
-            </span>
-          </label>
-        )}
+        <Mails mails={mails} onChange={setMails} />
 
         <SaveError error={error} />
 
@@ -217,7 +243,7 @@ export default function PatronForm({
           <Button type="button" variant="secondary" onClick={onClose}>
             {t("common.cancel")}
           </Button>
-          <Button type="submit" disabled={!sendable || isSaving}>
+          <Button type="submit" disabled={held}>
             {isSaving ? busyLabel : submitLabel}
           </Button>
         </div>
@@ -260,6 +286,58 @@ function FieldBox({
   );
 }
 
+/** What the server matches a duplicate on: the name, and at the admin's form the email. */
+const MATCHED = ["surname", "given_names", "email"] as const;
+
+/**
+ * The body a submit sends. A registration asks to be warned of a patron it
+ * may repeat, unless the warning showing is about this very name and email:
+ * then it registers anyway. Without the comparison, a desk that corrects the
+ * surname after a warning onto another patron's registers it unchecked.
+ */
+function registrationBody(
+  body: PatronCreate,
+  issuesCard: boolean,
+  error: unknown,
+  warnedOf: PatronCreate | null,
+): PatronCreate {
+  const warned =
+    error instanceof ApiError &&
+    error.code === "possible_duplicate" &&
+    MATCHED.every((key) => body[key] === warnedOf?.[key]);
+  return issuesCard && !warned ? { ...body, warn_of_duplicates: true } : body;
+}
+
+/** The record's "forgets returned loans" box, where the form offers one. */
+function ForgetsBox({
+  offered,
+  checked,
+  onChange,
+}: {
+  offered: boolean;
+  checked: boolean;
+  onChange: (checked: boolean) => void;
+}) {
+  const { t } = useTranslation();
+  if (!offered) return null;
+  return (
+    <label className="flex items-start gap-2 text-sm text-paper-800 dark:text-paper-100">
+      <input
+        type="checkbox"
+        checked={checked}
+        onChange={(event) => onChange(event.target.checked)}
+        className="mt-0.5"
+      />
+      <span>
+        {t("patrons.forgetsReturnedLoans")}
+        <span className="block text-xs text-paper-600 mt-1 dark:text-paper-400">
+          {t("patrons.forgetsReturnedLoansHint")}
+        </span>
+      </span>
+    </label>
+  );
+}
+
 /** Why the save failed, worded where the form knows the refusal; nothing before one. */
 function SaveError({ error }: { error: unknown }) {
   const { t } = useTranslation();
@@ -283,11 +361,12 @@ function FeeTerms({
   draft,
   onChange,
 }: {
-  categories: PatronCategoryOut[];
+  categories: PatronCategoryOut[] | undefined;
   draft: PatronDraft;
   onChange: (draft: PatronDraft) => void;
 }) {
   const { t } = useTranslation();
+  if (categories === undefined) return null;
   return (
     <fieldset className="space-y-3">
       <legend className="text-xs font-semibold uppercase tracking-wide text-paper-600 mb-2 dark:text-paper-400">
@@ -334,6 +413,50 @@ function FeeTerms({
   );
 }
 
+/** Matches the server's `PATRON_FIELD_VALUE_MAX`. */
+const FIELD_VALUE_MAX = 200;
+
+/** A box for each field an admin defined, under the field's own name. */
+function ExtraFields({
+  fields,
+  draft,
+  onChange,
+}: {
+  fields: PatronFieldOut[] | undefined;
+  draft: PatronDraft;
+  onChange: (draft: PatronDraft) => void;
+}) {
+  const { t } = useTranslation();
+  if (fields === undefined || fields.length === 0) return null;
+  return (
+    <fieldset className="space-y-3">
+      <legend className="text-xs font-semibold uppercase tracking-wide text-paper-600 mb-2 dark:text-paper-400">
+        {t("patrons.extraFields")}
+      </legend>
+      {fields.map((field) => (
+        <label key={field.id} className="block text-sm">
+          <span className="block text-paper-700 mb-1 dark:text-paper-300">
+            {field.name}
+          </span>
+          <input
+            type="text"
+            value={draft.extra[field.id] ?? ""}
+            onChange={(event) =>
+              onChange({
+                ...draft,
+                extra: { ...draft.extra, [field.id]: event.target.value },
+              })
+            }
+            maxLength={FIELD_VALUE_MAX}
+            autoComplete="off"
+            className="w-full px-3 py-2 rounded-xl border border-paper-200 text-sm dark:border-paper-700"
+          />
+        </label>
+      ))}
+    </fieldset>
+  );
+}
+
 /** The body with the switch added only when the desk changed it. */
 function withForgetting(
   body: PatronCreate,
@@ -343,4 +466,60 @@ function withForgetting(
   return initial === undefined || forgets === initial
     ? body
     : { ...body, forgets_returned_loans: forgets };
+}
+
+/** The courtesy mails the desk may turn off for a patron (ticket 878). */
+const MAILS: readonly { field: keyof PatronNotices; label: MessageKey }[] = [
+  { field: "wants_pickup_mail", label: "patrons.mails.pickup" },
+  { field: "wants_due_soon_mail", label: "patrons.mails.dueSoon" },
+  { field: "wants_expiry_mail", label: "patrons.mails.expiry" },
+];
+
+/** The courtesy mail boxes, where the form offers them: on an edit. */
+function Mails({
+  mails,
+  onChange,
+}: {
+  mails: PatronNotices | undefined;
+  onChange: (mails: PatronNotices) => void;
+}) {
+  const { t } = useTranslation();
+  if (mails === undefined) return null;
+  return (
+    <fieldset className="space-y-2">
+      <legend className="text-xs font-semibold uppercase tracking-wide text-paper-600 mb-2 dark:text-paper-400">
+        {t("patrons.mails.heading")}
+      </legend>
+      {MAILS.map(({ field, label }) => (
+        <label
+          key={field}
+          className="flex items-start gap-2 text-sm text-paper-800 dark:text-paper-100"
+        >
+          <input
+            type="checkbox"
+            checked={mails[field]}
+            onChange={(event) =>
+              onChange({ ...mails, [field]: event.target.checked })
+            }
+            className="mt-0.5"
+          />
+          <span>{t(label)}</span>
+        </label>
+      ))}
+    </fieldset>
+  );
+}
+
+/** The body with each courtesy mail the desk changed, and no other. */
+function withMails(
+  body: PatronCreate,
+  mails: PatronNotices | undefined,
+  initial: PatronNotices | undefined,
+): PatronCreate {
+  if (mails === undefined || initial === undefined) return body;
+  const changed = MAILS.filter(({ field }) => mails[field] !== initial[field]);
+  return {
+    ...body,
+    ...Object.fromEntries(changed.map(({ field }) => [field, mails[field]])),
+  };
 }

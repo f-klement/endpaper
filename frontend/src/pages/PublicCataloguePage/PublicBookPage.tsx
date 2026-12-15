@@ -1,4 +1,4 @@
-import { useId, useState, type FormEvent } from "react";
+import { useId, useState, type FormEvent, type ReactNode } from "react";
 import { Link, useParams } from "react-router-dom";
 
 import {
@@ -24,6 +24,7 @@ import { Page } from "../components";
 import CoverImage from "../components/CoverImage";
 import { FORMAT_LABELS, TAG_PILL_CLASSES, originLabel } from "../types";
 import PublicShell from "./components/PublicShell";
+import { catalogueLink } from "./PublicCataloguePage";
 import {
   useAskForIt,
   useCountTheVisit,
@@ -46,20 +47,18 @@ import {
  * rather than absent. So is a year of zero: the schema's MIN_YEAR is 1,
  * so a 0 is not a year.
  *
- * Exported so its own test can state the rule without rendering a page.
+ * Exported so its own test can state the rule without rendering a page. The
+ * series carries a third element, where it links: the catalogue narrowed to it.
  */
-export function publicFacts(
-  book: LibraryBookOut,
-  t: Translate,
-): [string, string][] {
-  const candidates: [MessageKey, string | null | undefined][] = [
+export function publicFacts(book: LibraryBookOut, t: Translate): Fact[] {
+  const candidates: [MessageKey, string | null | undefined, Linked?][] = [
     ["public.fact.isbn", book.isbn],
     ["public.fact.publisher", book.publisher],
     ["public.fact.year", book.year ? String(book.year) : null],
     ["public.fact.language", book.language],
     ["public.fact.pages", pagesFact(book.page_count)],
     ["public.fact.format", book.format ? t(FORMAT_LABELS[book.format]) : null],
-    ["public.fact.series", seriesFact(book)],
+    ["public.fact.series", seriesFact(book), seriesLink(book)],
     // Library mode only: a household response has no such key. Every place
     // a held copy of the title stands, so one line however many copies.
     ["public.fact.location", book.locations?.join(", ")],
@@ -77,9 +76,9 @@ export function publicFacts(
     // a fact about the record rather than an absent one.
     ["origin.label", t(originLabel(book.record_origin))],
   ];
-  const facts: [string, string][] = [];
-  for (const [key, value] of candidates) {
-    if (value) facts.push([t(key), value]);
+  const facts: Fact[] = [];
+  for (const [key, value, link] of candidates) {
+    if (value) facts.push(factOf(t(key), value, link));
   }
   return facts;
 }
@@ -95,6 +94,23 @@ function seriesFact(book: LibraryBookOut): string | null {
   return book.series_index === null || book.series_index === undefined
     ? book.series_name
     : `${book.series_name} ${book.series_index}`;
+}
+
+/** Where a heading links, as `catalogueLink` gives it. */
+type Linked = ReturnType<typeof catalogueLink>;
+
+/** A label, its value, and where the value links when it is a heading. */
+export type Fact = [string, string] | [string, string, Linked];
+
+function factOf(label: string, value: string, link: Linked | undefined): Fact {
+  return link === undefined ? [label, value] : [label, value, link];
+}
+
+/** The series by its name alone, the number left off: the whole series is the list. */
+function seriesLink(book: LibraryBookOut): Linked | undefined {
+  return book.series_name
+    ? catalogueLink({ series: book.series_name })
+    : undefined;
 }
 
 /**
@@ -155,7 +171,8 @@ export default function PublicBookPage() {
         <FactList facts={publicFacts(book, t)} />
         <ClassificationList classifications={book.classifications} />
         <TagList tags={book.tags} />
-        <Description description={book.description} />
+        <Note heading={t("book.description")} text={book.description} />
+        <Note heading={t("book.contentsNote")} text={book.contents_note} />
       </Page>
     </PublicShell>
   );
@@ -196,11 +213,10 @@ function MissingRecord({
 
 /** The cover, the title, the subtitle and the credit line. */
 function RecordHeading({ book }: { book: LibraryBookOut }) {
-  const { t } = useTranslation();
   // `?? []` here, as `BookCard` does for `book.tags`, and `?.length` on the
   // other collections, because the generated types make a field with a server
   // side default optional.
-  const credit = (book.authors ?? []).join(", ");
+  const authors = book.authors ?? [];
   return (
     <div className="flex gap-4 mb-6">
       <CoverImage
@@ -215,14 +231,53 @@ function RecordHeading({ book }: { book: LibraryBookOut }) {
         {book.subtitle && (
           <p className="text-paper-700 dark:text-paper-300">{book.subtitle}</p>
         )}
-        {credit && (
-          <p className="mt-1 text-sm text-paper-600 dark:text-paper-400">
-            {t("book.by", { author: credit })}
-          </p>
-        )}
+        {authors.length > 0 && <CreditLine authors={authors} />}
       </div>
     </div>
   );
+}
+
+/** Stands in for the names while the whole phrase is translated, then split on. */
+const CREDIT_SLOT = "";
+
+/**
+ * "by A, B", each name a link to the catalogue searched for it. The phrase is
+ * translated whole with a placeholder in the names' place and split there, so
+ * a language that puts the names first keeps its own order.
+ */
+function CreditLine({ authors }: { authors: string[] }) {
+  const { t } = useTranslation();
+  const [before, after = ""] = t("book.by", { author: CREDIT_SLOT }).split(
+    CREDIT_SLOT,
+  );
+  return (
+    <p className="mt-1 text-sm text-paper-600 dark:text-paper-400">
+      {before}
+      {keyedNames(authors).map(({ name, key }, index) => (
+        <span key={key}>
+          {index > 0 && ", "}
+          <HeadingLink link={catalogueLink({ author: name })}>
+            {name}
+          </HeadingLink>
+        </span>
+      ))}
+      {after}
+    </p>
+  );
+}
+
+/**
+ * Each name with a key unique among them, a repeated name numbered: a credit
+ * naming one person twice would otherwise give two siblings one key, and React
+ * may drop one of the links.
+ */
+function keyedNames(names: readonly string[]): { name: string; key: string }[] {
+  const seen = new Map<string, number>();
+  return names.map((name) => {
+    const count = (seen.get(name) ?? 0) + 1;
+    seen.set(name, count);
+    return { name, key: `${name}#${count}` };
+  });
 }
 
 const AVAILABILITY_LABEL: Record<PublicAvailability, MessageKey> = {
@@ -487,17 +542,38 @@ function ReportAProblem({ bookId }: { bookId: number }) {
   );
 }
 
-function FactList({ facts }: { facts: [string, string][] }) {
+function FactList({ facts }: { facts: Fact[] }) {
   if (facts.length === 0) return null;
   return (
     <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5 text-sm mb-6">
-      {facts.map(([label, value]) => (
+      {facts.map(([label, value, link]) => (
         <div key={label} className="contents">
           <dt className="text-paper-600 dark:text-paper-400">{label}</dt>
-          <dd className="text-paper-900 dark:text-paper-100">{value}</dd>
+          <dd className="text-paper-900 dark:text-paper-100">
+            {link ? <HeadingLink link={link}>{value}</HeadingLink> : value}
+          </dd>
         </div>
       ))}
     </dl>
+  );
+}
+
+/** A heading drawn as a link to the catalogue narrowed to it. */
+function HeadingLink({
+  link,
+  children,
+}: {
+  link: Linked;
+  children: ReactNode;
+}) {
+  return (
+    <Link
+      to={link.to}
+      state={link.state}
+      className="text-accent-700 underline dark:text-accent-300"
+    >
+      {children}
+    </Link>
   );
 }
 
@@ -561,33 +637,41 @@ function TagList({ tags }: { tags: LibraryBookOut["tags"] }) {
         {t("library.tags")}
       </h2>
       <ul role="list" className="flex flex-wrap gap-1.5 list-none p-0">
-        {tags.map((tag) => (
-          <li
-            key={tag.id}
-            className={`text-xs px-2 py-0.5 rounded-full ${TAG_PILL_CLASSES[tag.category ?? TagCategory.custom]}`}
-          >
-            {tagName(tag, locale)}
-          </li>
-        ))}
+        {tags.map((tag) => {
+          const link = catalogueLink({ tag });
+          return (
+            <li key={tag.id}>
+              <Link
+                to={link.to}
+                state={link.state}
+                className={`inline-block text-xs px-2 py-0.5 rounded-full ${TAG_PILL_CLASSES[tag.category ?? TagCategory.custom]}`}
+              >
+                {tagName(tag, locale)}
+              </Link>
+            </li>
+          );
+        })}
       </ul>
     </section>
   );
 }
 
-function Description({
-  description,
+/** A free text note of the record under its heading, or nothing where it is blank. */
+function Note({
+  heading,
+  text,
 }: {
-  description: LibraryBookOut["description"];
+  heading: string;
+  text: string | null | undefined;
 }) {
-  const { t } = useTranslation();
-  if (!description) return null;
+  if (!text) return null;
   return (
     <section>
       <h2 className="text-sm font-semibold text-paper-900 dark:text-paper-100 mb-2">
-        {t("book.description")}
+        {heading}
       </h2>
       <p className="text-sm text-paper-700 whitespace-pre-line dark:text-paper-300">
-        {description}
+        {text}
       </p>
     </section>
   );

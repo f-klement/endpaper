@@ -244,7 +244,8 @@ class TestNoResponseCarriesASecret:
         carriers = {
             name
             for name, schema in _our_response_schemas().items()
-            if _names(schema) & {"code_digest", "password_hash", "secret_hash", "pending_email_digest"}
+            if _names(schema)
+            & {"code_digest", "password_hash", "secret_hash", "pending_email_digest", "due_feed_digest"}
         }
         assert carriers == set()
 

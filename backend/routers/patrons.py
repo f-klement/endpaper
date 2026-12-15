@@ -40,7 +40,7 @@ from types import MappingProxyType
 from typing import Annotated, Any, Final
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Response, status
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 import circulation
@@ -66,6 +66,7 @@ from enums import (
 )
 from lending import Loans, set_forgetting
 from models import (
+    PATRON_FIELDS_MAX,
     Book,
     BorrowerYear,
     FeeSettlement,
@@ -76,6 +77,7 @@ from models import (
     PatronAccount,
     PatronCategory,
     PatronCode,
+    PatronField,
     PatronListEntry,
     PatronMessage,
     PatronNote,
@@ -112,6 +114,7 @@ from schemas import (
     PatronUpdatedOut,
 )
 from schemas.labels import CardPlanOut, CardRefused, CardRequest, PlannedCard
+from schemas.patron import PatronFieldIn, PatronFieldOut, PatronFieldValueOut
 from schemas.patron_card import PaidByAnotherOut
 from schemas.patron_record import (
     HISTORY_SHOWN,
@@ -171,15 +174,20 @@ Admin = Annotated[User, Depends(require_admin)]
 
 
 def _records(db: Session, admin: User, rows: list[Patron]) -> list[PatronOut]:
-    """These patrons' records with the loans each still holds and how many
-    claims each made, in three statements for them all."""
+    """These patrons' records with the loans each still holds, how many
+    claims each made and their values of the fields an admin defined, in four
+    statements for them all."""
     held = Loans.seen_by(db, admin.id).open().to_patrons([row.id for row in rows])
     claims = Loans.seen_by(db, admin.id).claims_of([row.id for row in rows])
     book_ids = {loan.book_id for loans in held.values() for loan in loans}
-    titles = {
-        book.id: book.title
-        for book in Shelf.seen_by(db, admin.id).where(Book.id.in_(book_ids)).select(Book.id, Book.title)
+    # The volume beside the title, so the desk tells Bd. 1 and Bd. 3 apart (ticket 867).
+    shelved = {
+        book.id: book
+        for book in Shelf.seen_by(db, admin.id)
+        .where(Book.id.in_(book_ids))
+        .select(Book.id, Book.title, Book.volume)
     }
+    extra = patrons.field_values(db, [row.id for row in rows])
     records = [PatronOut.model_validate(row) for row in rows]
     _fee_terms_shown(db, rows, records)
     _fill_accounts(db, rows, records)
@@ -191,7 +199,8 @@ def _records(db: Session, admin: User, rows: list[Patron]) -> list[PatronOut]:
                 # Indexed, not `.get`: `Loans.seen_by` is rooted at the same
                 # Shelf, so every loan's book is here. A miss is a scope that
                 # drifted, and a 500 says so where `.get` would list a titleless loan.
-                title=titles[loan.book_id],
+                title=shelved[loan.book_id].title,
+                volume=shelved[loan.book_id].volume,
                 loaned_at=loan.loaned_at,
                 due_at=loan.due_at,
                 in_building=loan.in_building,
@@ -200,6 +209,10 @@ def _records(db: Session, admin: User, rows: list[Patron]) -> list[PatronOut]:
             for loan in held[record.id]
         ]
         record.claims = claims.get(record.id, 0)
+        record.extra_fields = [
+            PatronFieldValueOut(field_id=field.id, name=field.name, value=value)
+            for field, value in extra[record.id]
+        ]
     return records
 
 
@@ -424,6 +437,7 @@ def find_patrons(find: PatronFind, db: DbSession) -> PatronFindOut:
                 id=row.id,
                 surname=row.surname,
                 given_names=row.given_names,
+                preferred_name=row.preferred_name,
                 card_last_four=row.card_number[-patrons.CARD_TAIL :],
                 expires_on=row.expires_on,
             )
@@ -433,21 +447,67 @@ def find_patrons(find: PatronFind, db: DbSession) -> PatronFindOut:
     )
 
 
-def _register(db: Session, fields: dict[str, Any]) -> Patron:
+#: The `detail.code` on a registration that may repeat a patron already
+#: registered (ticket 880), beside the `count` found, at most `patrons.DUPLICATES_SHOWN`;
+#: sent again with `warn_of_duplicates` left out it registers.
+POSSIBLE_DUPLICATE: Final = "possible_duplicate"
+#: The `detail.code` on a value for a patron field that does not exist.
+FIELD_UNAVAILABLE: Final = "field_unavailable"
+#: The `detail.code` on a patron field's name another field carries.
+FIELD_NAME_TAKEN: Final = "field_name_taken"
+#: The `detail.code` on a new patron field past `PATRON_FIELDS_MAX`.
+FIELDS_FULL: Final = "fields_full"
+
+
+def _refuse_a_duplicate(db: Session, fields: dict[str, Any], email: str | None) -> None:
+    """A 409 `possible_duplicate` where `patrons.possible_duplicates` finds one,
+    where the body asked for the warning. Pops `warn_of_duplicates` either way."""
+    if not fields.pop("warn_of_duplicates", False):
+        return
+    found = patrons.possible_duplicates(db, fields["surname"], fields.get("given_names"), email)
+    if found:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "message": "This patron may already be registered.",
+                "code": POSSIBLE_DUPLICATE,
+                "count": len(found),
+            },
+        )
+
+
+def _set_extra_fields(db: Session, patron_id: int, values: list[dict[str, Any]]) -> None:
+    """Write the values sent for the fields an admin defined, last one sent for
+    a field winning; 409 `field_unavailable` for a field that does not exist."""
+    try:
+        patrons.set_field_values(db, patron_id, {row["field_id"]: row.get("value") for row in values})
+    except patrons.UnknownField:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={"message": "This patron field does not exist.", "code": FIELD_UNAVAILABLE},
+        ) from None
+
+
+def _register(db: Session, fields: dict[str, Any], *, by_email: bool) -> Patron:
     """Store a patron from these fields, issuing a card number where none was typed,
     and queueing its card while `print_card_at_issue` is on (`printing.queue_card`).
 
     One typed is a 409 with `code: card_copy_shaped` where it reads as a copy's
-    number or an ISBN, and a plain 409 where it is taken or withdrawn.
+    number or an ISBN, and a plain 409 where it is taken or withdrawn. Then a
+    409 `possible_duplicate` (`_refuse_a_duplicate`), matching the email
+    address too where `by_email`, which only the admin's door asks.
     """
     issued = fields.get("card_number") is None
     if issued:
         fields["card_number"] = patrons.issue_card_number(db)
     else:
         _refuse_a_card_number(db, fields["card_number"])
+    _refuse_a_duplicate(db, fields, fields.get("email") if by_email else None)
+    extra = fields.pop("extra_fields", [])
     patron = Patron(**fields)
     at = datetime.now(UTC).replace(tzinfo=None)
     patrons.enrol(db, patron, at)
+    _set_extra_fields(db, patron.id, extra)
     if issued:
         printing.queue_card(db, patron.id, at)
     db.commit()
@@ -461,7 +521,7 @@ def create_patron(payload: PatronCreate, db: DbSession, admin: Admin) -> PatronO
     how a typed one is refused."""
     fields = payload.model_dump()
     _fee_terms(db, fields)
-    return _records(db, admin, [_register(db, fields)])[0]
+    return _records(db, admin, [_register(db, fields, by_email=True)])[0]
 
 
 @registration.post("", response_model=PatronRegisteredOut, status_code=status.HTTP_201_CREATED)
@@ -474,8 +534,71 @@ def register_patron(payload: PatronRegister, db: DbSession) -> PatronRegisteredO
     contact details typed. Never at a station: no `station_route` mark, so a
     shared device enters no patron's personal data.
     """
-    patron = _register(db, payload.model_dump())
+    patron = _register(db, payload.model_dump(), by_email=False)
     return PatronRegisteredOut.model_validate(patron)
+
+
+# The field routes come before `/{patron_id}`, which would otherwise take
+# `fields` as an id and answer 422.
+@router.get("/fields", response_model=list[PatronFieldOut])
+def list_patron_fields(db: DbSession) -> list[PatronFieldOut]:
+    """The fields an admin defined for every patron (ticket 880), by name."""
+    rows = db.scalars(select(PatronField).order_by(PatronField.name_folded, PatronField.id))
+    return [PatronFieldOut.model_validate(row) for row in rows]
+
+
+def _refuse_a_field_name(db: Session, name: str, other_than: int | None = None) -> None:
+    """A 409 `field_name_taken` for a name another field carries, case folded."""
+    if patrons.field_name_taken(db, name, other_than=other_than):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={"message": "Another patron field already has this name.", "code": FIELD_NAME_TAKEN},
+        )
+
+
+@router.post("/fields", response_model=PatronFieldOut, status_code=status.HTTP_201_CREATED)
+def create_patron_field(payload: PatronFieldIn, db: DbSession) -> PatronFieldOut:
+    """Define a field for every patron. 409 `field_name_taken` for a name in
+    use, and `fields_full` past `PATRON_FIELDS_MAX`."""
+    _refuse_a_field_name(db, payload.name)
+    if (db.scalar(select(func.count()).select_from(PatronField)) or 0) >= PATRON_FIELDS_MAX:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={"message": "No more patron fields can be defined.", "code": FIELDS_FULL},
+        )
+    field = PatronField(name=payload.name, created_at=now())
+    db.add(field)
+    db.commit()
+    return PatronFieldOut.model_validate(field)
+
+
+@refuses(status.HTTP_404_NOT_FOUND)
+def _field(field_id: RowId, db: DbSession) -> PatronField:
+    """The patron field with this id, or a 404."""
+    field = db.get(PatronField, field_id)
+    if field is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Patron field not found.")
+    return field
+
+
+FieldById = Annotated[PatronField, Depends(_field)]
+
+
+@router.patch("/fields/{field_id}", response_model=PatronFieldOut)
+def rename_patron_field(field: FieldById, payload: PatronFieldIn, db: DbSession) -> PatronFieldOut:
+    """Rename a field; every patron's value keeps it. 409 `field_name_taken` as on defining one."""
+    _refuse_a_field_name(db, payload.name, other_than=field.id)
+    field.name = payload.name
+    db.commit()
+    return PatronFieldOut.model_validate(field)
+
+
+@router.delete("/fields/{field_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_patron_field(field: FieldById, db: DbSession) -> Response:
+    """Delete a field and every patron's value of it (`patrons.delete_field`)."""
+    patrons.delete_field(db, field)
+    db.commit()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 @router.post("/batch", response_model=PatronBatchOut)
@@ -522,6 +645,8 @@ def update_patron(
     A new card number is refused as at registration, and **withdraws the old
     one for good**, as a replacement does. The patron's own number sent back
     unchanged is asked nothing, so a form that sends every field edits a name.
+    A value sent for a field an admin defined is set, or cleared by null;
+    one for a field that does not exist is a 409 `field_unavailable`.
     Turning on "forgets returned loans" takes the patron off every loan already
     back, at once, as it does from the patron's own card.
 
@@ -541,6 +666,7 @@ def update_patron(
     if number != patron.card_number:
         _refuse_a_card_number(db, number, other_than=patron.id)
         patrons.change_card(db, patron, number, at)
+    _set_extra_fields(db, patron.id, changes.pop("extra_fields", []))
     expired_on = patron.expires_on
     before = patron_access.contact_of(patron)
     for field, value in changes.items():
@@ -819,6 +945,7 @@ def _staff_record(db: Session, viewer: User, patron: Patron) -> PatronRecordOut:
         id=patron.id,
         surname=patron.surname,
         given_names=patron.given_names,
+        preferred_name=patron.preferred_name,
         card_last_four=patron.card_number[-patrons.CARD_TAIL :],
         expires_on=patron.expires_on,
         renews_free=fees.free_renewal_refused(db, patron, at) is None,

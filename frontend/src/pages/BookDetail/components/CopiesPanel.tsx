@@ -1,8 +1,12 @@
+import { useState } from "react";
 import { Link } from "react-router-dom";
 
-import type { BookOut } from "../../../api/generated/model";
+import type { BookOut, CollectionOut } from "../../../api/generated/model";
 import { ErrorState } from "../../../components";
-import { useTranslation } from "../../../i18n";
+import { useTranslation, type MessageKey } from "../../../i18n";
+import type { DeliveryPreset } from "../../../lib/carryOver";
+import { COPIES_AT_ONCE_MAX } from "../types";
+import DeliveryPresetPanel from "./DeliveryPresetPanel";
 
 interface CopiesPanelProps {
   /** The copy being looked at, so it can be marked in the list. */
@@ -13,7 +17,24 @@ interface CopiesPanelProps {
   /** The list could not be read. Said out loud, because the alternative is a
    * panel that looks exactly like a book with one copy. */
   listError: unknown;
-  onAdd: () => void;
+  /** Add `count` copies; `onAdded` runs once they are written. */
+  onAdd: (count: number, onAdded: () => void) => void;
+  /** False while the preset cannot yet be sent as shown. */
+  canAdd: boolean;
+  /** What every added copy is given, and the collections it may name. */
+  preset: DeliveryPreset;
+  /** Whether a preset is stored, whatever of it `preset` still shows. */
+  isPresetSet: boolean;
+  collections: CollectionOut[];
+  onSetPreset: (preset: DeliveryPreset) => void;
+}
+
+/** A typed count as one the endpoint takes: a whole number, 1 to the bound. */
+function boundedCount(raw: string): number {
+  const whole = Math.trunc(Number(raw));
+  return Number.isFinite(whole)
+    ? Math.min(COPIES_AT_ONCE_MAX, Math.max(1, whole))
+    : 1;
 }
 
 /**
@@ -35,9 +56,16 @@ export default function CopiesPanel({
   error,
   listError,
   onAdd,
+  canAdd,
+  preset,
+  isPresetSet,
+  collections,
+  onSetPreset,
 }: CopiesPanelProps) {
   const { t } = useTranslation();
   const hasMore = copies.length > 1;
+  const [typed, setTyped] = useTypedCount(book.id);
+  const count = boundedCount(typed);
 
   return (
     <div>
@@ -74,23 +102,44 @@ export default function CopiesPanel({
         </div>
       )}
 
-      <button
-        onClick={onAdd}
-        disabled={isAdding}
-        className="w-full py-2 border border-paper-200 text-paper-700 rounded-lg text-sm font-medium hover:bg-paper-50 disabled:text-paper-600 transition-colors dark:border-paper-700 dark:text-paper-200 dark:hover:bg-paper-800"
-      >
-        {isAdding ? t("copies.adding") : t("copies.add")}
-      </button>
+      <div className="flex gap-2">
+        <input
+          type="number"
+          min={1}
+          max={COPIES_AT_ONCE_MAX}
+          value={typed}
+          onChange={(event) => setTyped(event.target.value)}
+          aria-label={t("copies.howMany")}
+          className="field w-20"
+        />
+        <button
+          onClick={() => onAdd(count, () => setTyped("1"))}
+          disabled={isAdding || !canAdd}
+          className="flex-1 py-2 border border-paper-200 text-paper-700 rounded-lg text-sm font-medium hover:bg-paper-50 disabled:text-paper-600 transition-colors dark:border-paper-700 dark:text-paper-200 dark:hover:bg-paper-800"
+        >
+          {t(addLabel(count, isAdding), { count })}
+        </button>
+      </div>
+
+      <DeliveryPresetPanel
+        preset={preset}
+        isSet={isPresetSet}
+        collections={collections}
+        onChange={onSetPreset}
+      />
     </div>
   );
 }
 
-/** One copy: its shelf, whether it is out, and a link unless it is this one. */
+/** One copy: its volume, its shelf, whether it is out, and a link unless it
+ * is this one. The volume leads, since it is what tells two volumes of one
+ * record apart. */
 function CopyRow({ copy, isThisOne }: { copy: BookOut; isThisOne: boolean }) {
   const { t } = useTranslation();
   return (
     <li className="flex items-center justify-between gap-2 text-sm bg-paper-100 rounded-lg px-3 py-2 dark:bg-paper-800">
       <span className="text-paper-700 truncate dark:text-paper-200">
+        {copy.volume && <span className="font-medium">{copy.volume} · </span>}
         {copy.location || t("copies.noShelf")}
         {copy.active_loan && (
           <span className="text-paper-600 dark:text-paper-300">
@@ -113,4 +162,23 @@ function CopyRow({ copy, isThisOne }: { copy: BookOut; isThisOne: boolean }) {
       )}
     </li>
   );
+}
+
+/** What the add button says: how many it adds, once that is more than one. */
+function addLabel(count: number, isAdding: boolean): MessageKey {
+  if (isAdding) return "copies.adding";
+  return count > 1 ? "copies.addSeveral" : "copies.add";
+}
+
+/**
+ * The typed count, back to "1" when the book changes. The page stays mounted
+ * from one `/book/:id` to the next, and a count typed for one title is not
+ * the next title's.
+ */
+function useTypedCount(bookId: number): [string, (typed: string) => void] {
+  const [held, setHeld] = useState({ bookId, typed: "1" });
+  return [
+    held.bookId === bookId ? held.typed : "1",
+    (typed) => setHeld({ bookId, typed }),
+  ];
 }

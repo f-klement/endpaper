@@ -57,16 +57,26 @@ const ACQUISITION_LABELS: Record<Acquisition, MessageKey> = {
  */
 function copyDraft(book: BookOut) {
   return {
-    format: book.format ?? "",
-    condition: book.condition ?? "",
+    format: orBlank(book.format),
+    condition: orBlank(book.condition),
     price: formatMinor(book.purchase_price_minor),
-    currency: book.purchase_currency ?? "",
-    purchasedAt: book.purchased_at ?? "",
-    source: book.purchase_source ?? "",
-    callNumber: book.call_number ?? "",
-    acquisition: book.acquisition ?? "",
-    existingNumber: book.existing_number ?? "",
+    currency: orBlank(book.purchase_currency),
+    purchasedAt: orBlank(book.purchased_at),
+    source: orBlank(book.purchase_source),
+    callNumber: orBlank(book.call_number),
+    volume: orBlank(book.volume),
+    acquisition: orBlank(book.acquisition),
+    existingNumber: orBlank(book.existing_number),
   };
+}
+
+/**
+ * An absent stored value as an empty field. A helper rather than a `??` per
+ * field: each `??` counts as a branch, and nine of them put `copyDraft` over
+ * the CRAP ratchet.
+ */
+function orBlank(value: string | null | undefined): string {
+  return value ?? "";
 }
 
 type CopyDraft = ReturnType<typeof copyDraft>;
@@ -100,6 +110,7 @@ function copyUpdate(
     purchased_at: emptyAsNull(draft.purchasedAt),
     purchase_source: emptyAsNull(draft.source.trim()),
     call_number: emptyAsNull(draft.callNumber.trim()),
+    volume: emptyAsNull(draft.volume.trim()),
     acquisition: emptyAsNull(draft.acquisition) as Acquisition | null,
   };
   // Sent only when edited: a merge may have stored a dropped copy's label
@@ -144,6 +155,7 @@ export default function CopyPanel({ book, isSaving, onSave }: CopyPanelProps) {
   const [purchasedAt, setPurchasedAt] = useState(saved.purchasedAt);
   const [source, setSource] = useState(saved.source);
   const [callNumber, setCallNumber] = useState(saved.callNumber);
+  const [volume, setVolume] = useState(saved.volume);
   const [acquisition, setAcquisition] = useState<string>(saved.acquisition);
   const [existingNumber, setExistingNumber] = useState(saved.existingNumber);
   const [priceError, setPriceError] = useState(false);
@@ -160,6 +172,7 @@ export default function CopyPanel({ book, isSaving, onSave }: CopyPanelProps) {
     setPurchasedAt(saved.purchasedAt);
     setSource(saved.source);
     setCallNumber(saved.callNumber);
+    setVolume(saved.volume);
     setAcquisition(saved.acquisition);
     setExistingNumber(saved.existingNumber);
     setPriceError(false);
@@ -172,6 +185,7 @@ export default function CopyPanel({ book, isSaving, onSave }: CopyPanelProps) {
     saved.purchasedAt,
     saved.source,
     saved.callNumber,
+    saved.volume,
     saved.acquisition,
     saved.existingNumber,
   ]);
@@ -184,6 +198,7 @@ export default function CopyPanel({ book, isSaving, onSave }: CopyPanelProps) {
     purchasedAt,
     source,
     callNumber,
+    volume,
     acquisition,
     existingNumber,
   };
@@ -330,6 +345,22 @@ export default function CopyPanel({ book, isSaving, onSave }: CopyPanelProps) {
               maxLength={120}
               onChange={(event) => setSource(event.target.value)}
               placeholder={t("copy.purchaseSourcePlaceholder")}
+              className="field"
+            />
+          </label>
+
+          {/* Which volume or part of the title this object is, so two
+              volumes on one record are told apart in the copy list. */}
+          <label className="block text-sm">
+            <span className="block font-medium text-paper-700 mb-1 dark:text-paper-200">
+              {t("copy.volume")}
+            </span>
+            <input
+              type="text"
+              value={volume}
+              maxLength={60}
+              onChange={(event) => setVolume(event.target.value)}
+              placeholder={t("copy.volumePlaceholder")}
               className="field"
             />
           </label>

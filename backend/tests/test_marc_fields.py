@@ -1211,3 +1211,44 @@ class TestWhatTheInlineQualifierRuleDeliberatelyDoesNotReach:
             )
         )
         assert fields.extent() == "1 Online-Ressource (240 Seiten)"
+
+
+class TestTheContentsNote:
+    """`Fields.contents_note`: every `505` read as one line, in the order written."""
+
+    def test_a_basic_note_is_its_dollar_a(self):
+        fields = Fields(_marc_element(datafield("505", ("a", "Der Prozess ; Das Schloss"), ind1="0")))
+
+        assert fields.contents_note() == "Der Prozess ; Das Schloss"
+
+    def test_an_enhanced_note_keeps_each_title_beside_its_author(self):
+        """`$t` and `$r` alternate, so reading each code as a group would put
+        every title before every author."""
+        fields = Fields(
+            _marc_element(
+                datafield(
+                    "505",
+                    ("t", "Die Verwandlung /"),
+                    ("r", "Franz Kafka --"),
+                    ("t", "Der Sandmann /"),
+                    ("r", "E. T. A. Hoffmann."),
+                    ind1="0",
+                    ind2="0",
+                )
+            )
+        )
+
+        assert fields.contents_note() == "Die Verwandlung / Franz Kafka -- Der Sandmann / E. T. A. Hoffmann."
+
+    def test_a_note_continued_in_a_second_field_reads_on(self):
+        fields = Fields(
+            _marc_element(
+                datafield("505", ("a", "Bd. 1. Anfang --"), ind1="8")
+                + datafield("505", ("a", "Bd. 2. Ende."), ind1="8")
+            )
+        )
+
+        assert fields.contents_note() == "Bd. 1. Anfang -- Bd. 2. Ende."
+
+    def test_a_record_without_a_505_has_no_note(self):
+        assert Fields(_marc_element(datafield("520", ("a", "A summary.")))).contents_note() is None

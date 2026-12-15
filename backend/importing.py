@@ -71,7 +71,7 @@ from catalogue import Heading, Link, Record
 from database import hold_book_ceilings
 from enums import OwnershipStatus, ReadStatus, RecordOrigin
 from errors import MetAnotherChange
-from models import BOOK_COLUMNS, MAX_ONLINE_LINKS_PER_BOOK, Book, Harvest, Note, OnlineLink
+from models import BOOK_COLUMNS, MAX_ONLINE_LINKS_PER_BOOK, Book, Harvest, ImportBatch, Note, OnlineLink
 from reading import Reading, Records
 from schemas import ImportResultOut
 from schemas.book import BookCreate, admits_a_container
@@ -274,6 +274,32 @@ def _completed(result: ImportResultOut) -> ImportResultOut:
     return result
 
 
+class _Batch:
+    """The `import_batches` row a file import stamps on each Book it creates.
+
+    Written with the first Book, so an import that only matched leaves no row
+    (`models.ImportBatch`), and inside the import's one commit, so a failed
+    import leaves none either.
+    """
+
+    __slots__ = ("_db", "_origin", "_row", "_run_by")
+
+    def __init__(self, db: Session, origin: RecordOrigin, run_by: int) -> None:
+        self._db = db
+        self._origin = origin
+        self._run_by = run_by
+        self._row: ImportBatch | None = None
+
+    def stamp(self, book: Book) -> None:
+        """Name the batch on `book` and count it. Called before `book` is flushed."""
+        if self._row is None:
+            self._row = ImportBatch(origin=self._origin, run_by_user_id=self._run_by, books_added=0)
+            self._db.add(self._row)
+            self._db.flush()
+        book.import_batch_id = self._row.id
+        self._row.books_added += 1
+
+
 class Import:
     """One parsed export, applied to the Library as one Member.
 
@@ -282,11 +308,12 @@ class Import:
     record while reading another's shelf.
     """
 
-    __slots__ = ("_db", "_member_id")
+    __slots__ = ("_batch", "_db", "_member_id")
 
     def __init__(self, db: Session, member_id: int) -> None:
         self._db = db
         self._member_id = member_id
+        self._batch = _Batch(db, RecordOrigin.CSV_IMPORT, member_id)
 
     @classmethod
     def for_member(cls, db: Session, member_id: int) -> Import:
@@ -418,6 +445,7 @@ class Import:
             record_origin=RecordOrigin.CSV_IMPORT,
             record_modified_here=False,
         )
+        self._batch.stamp(book)
         self._db.add(book)
         self._db.flush()
         index.books.remember(book)
@@ -998,6 +1026,7 @@ _MARC_RECORD_FIELDS: Final = (
     "publisher",
     "year",
     "description",
+    "contents_note",
     "language",
     "page_count",
     "series_name",
@@ -1113,11 +1142,18 @@ class _Creating:
     owner_id: int | None
     origin: RecordOrigin
     harvest: Harvest | None = None
+    #: A file's batch; a harvest has none, since its run is the batch.
+    batch: _Batch | None = None
 
     @property
     def harvest_id(self) -> int | None:
         """The run's id, flushed by the caller before the import starts."""
         return self.harvest.id if self.harvest is not None else None
+
+    def stamp(self, book: Book) -> None:
+        """Name a file's batch on a Book it creates; nothing for a harvest."""
+        if self.batch is not None:
+            self.batch.stamp(book)
 
     def keys(self, db: Session, viewer_id: int) -> HarvestKeys:
         """What a harvest matches first; nothing for a file."""
@@ -1168,7 +1204,15 @@ class MarcImport:
 
     @classmethod
     def for_member(cls, db: Session, member_id: int) -> MarcImport:
-        return cls(db, member_id, _Creating(owner_id=member_id, origin=RecordOrigin.MARC_IMPORT))
+        return cls(
+            db,
+            member_id,
+            _Creating(
+                owner_id=member_id,
+                origin=RecordOrigin.MARC_IMPORT,
+                batch=_Batch(db, RecordOrigin.MARC_IMPORT, member_id),
+            ),
+        )
 
     @classmethod
     def for_harvest(cls, db: Session, viewer_id: int, run: Harvest) -> MarcImport:
@@ -1374,6 +1418,7 @@ class MarcImport:
             record_origin=self._creating.origin,
             record_modified_here=False,
         )
+        self._creating.stamp(book)
         self._db.add(book)
         self._db.flush()
         index.remember(book)

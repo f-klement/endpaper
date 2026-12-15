@@ -1209,10 +1209,10 @@ class TestARecordAgreesWithTheColumnsItFeeds:
         so the value is `None` there rather than absent."""
         return {name: getattr(BOOK_COLUMNS[name].type, "length", None) for name in catalogue._TEXT_CEILINGS}
 
-    def test_only_the_description_column_declares_no_width_of_its_own(self):
+    def test_only_the_two_note_columns_declare_no_width_of_their_own(self):
         declared = self._declared()
 
-        assert {name for name, width in declared.items() if width is None} == {"description"}
+        assert {name for name, width in declared.items() if width is None} == {"description", "contents_note"}
 
     def test_every_ceiling_with_a_column_width_is_that_width(self):
         """**A tautology today and kept as a tripwire.** `models.py` supplies
@@ -1228,7 +1228,9 @@ class TestARecordAgreesWithTheColumnsItFeeds:
         declared = {name: width for name, width in self._declared().items() if width is not None}
 
         assert declared == {
-            name: ceiling for name, ceiling in catalogue._TEXT_CEILINGS.items() if name != "description"
+            name: ceiling
+            for name, ceiling in catalogue._TEXT_CEILINGS.items()
+            if name not in {"description", "contents_note"}
         }
 
     def test_every_ceiling_comes_from_the_module_that_declares_the_columns(self):

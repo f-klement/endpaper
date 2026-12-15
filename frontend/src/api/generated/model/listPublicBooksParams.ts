@@ -14,7 +14,11 @@ export type ListPublicBooksParams = {
   tags?: string | null;
   format?: BookFormat | null;
   series?: string | null;
+  /** Only records catalogued in one of these language codes. Repeat for more than one. */
+  language?: string[] | null;
   sort?: PublicBookSort;
+  /** Only the titles with an owned copy in now, while availability is shown. */
+  copy_in?: boolean;
   /**
    * 1-based page number
    * @minimum 1

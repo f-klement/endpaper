@@ -53,6 +53,7 @@ describe("PatronForm", () => {
     expect(onSubmit).toHaveBeenCalledWith({
       surname: "Lovelace",
       given_names: "Ada",
+      preferred_name: null,
       card_number: "A-1001",
       email: null,
       phone: null,
@@ -63,6 +64,7 @@ describe("PatronForm", () => {
       expires_on: null,
       category_id: null,
       fee_exempt: false,
+      extra_fields: [],
     });
   });
 
@@ -121,6 +123,73 @@ describe("PatronForm", () => {
 
     expect(onSubmit).toHaveBeenCalledWith(
       expect.objectContaining({ card_number: null }),
+    );
+  });
+
+  it("asks to be warned of a duplicate on registering, and registers anyway once warned", async () => {
+    const onSubmit = vi.fn<(body: PatronCreate) => void>();
+    const { rerender } = renderLocalised(registering(onSubmit, null));
+    const user = userEvent.setup();
+    await user.type(screen.getByLabelText("Surname"), "Lovelace");
+    await user.click(screen.getByRole("button", { name: "Register" }));
+
+    rerender(registering(onSubmit, DUPLICATE));
+    expect(screen.getByText(/may already be registered/)).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Register" }));
+
+    expect(
+      onSubmit.mock.calls.map(([body]) => body.warn_of_duplicates),
+    ).toEqual([true, undefined]);
+  });
+
+  it("asks to be warned again when the name is changed after a warning", async () => {
+    const onSubmit = vi.fn<(body: PatronCreate) => void>();
+    const { rerender } = renderLocalised(registering(onSubmit, null));
+    const user = userEvent.setup();
+    await user.type(screen.getByLabelText("Surname"), "Lovelace");
+    await user.click(screen.getByRole("button", { name: "Register" }));
+
+    rerender(registering(onSubmit, DUPLICATE));
+    await user.type(screen.getByLabelText("Surname"), " Byron");
+    await user.click(screen.getByRole("button", { name: "Register" }));
+
+    expect(
+      onSubmit.mock.calls.map(([body]) => [
+        body.surname,
+        body.warn_of_duplicates,
+      ]),
+    ).toEqual([
+      ["Lovelace", true],
+      ["Lovelace Byron", true],
+    ]);
+  });
+
+  it("sends the value typed in a field an admin defined", async () => {
+    const onSubmit = vi.fn<(body: PatronCreate) => void>();
+    renderLocalised(
+      <PatronForm
+        title="Register a patron"
+        initial={BLANK_DRAFT}
+        submitLabel="Register"
+        busyLabel="Registering..."
+        isSaving={false}
+        error={null}
+        fields={[{ id: 3, name: "School class" }]}
+        onSubmit={onSubmit}
+        onClose={() => {}}
+      />,
+    );
+    const user = userEvent.setup();
+
+    await user.type(screen.getByLabelText("Surname"), "Lovelace");
+    await user.type(screen.getByLabelText(/^Card number/), "A-1001");
+    await user.type(screen.getByLabelText("School class"), " 4b ");
+    await user.click(screen.getByRole("button", { name: "Register" }));
+
+    expect(onSubmit).toHaveBeenCalledWith(
+      expect.objectContaining({
+        extra_fields: [{ field_id: 3, value: "4b" }],
+      }),
     );
   });
 
@@ -240,7 +309,47 @@ describe("PatronForm", () => {
       "forgets_returned_loans",
     );
   });
+
+  it("sends only the courtesy mail the desk changed", async () => {
+    const onSubmit = renderEdit(false);
+    const user = userEvent.setup();
+
+    await user.click(
+      screen.getByRole("checkbox", { name: "A loan is due soon" }),
+    );
+    await user.click(screen.getByRole("button", { name: "Save" }));
+
+    const body = onSubmit.mock.lastCall?.[0];
+    expect(body).toMatchObject({ wants_due_soon_mail: false });
+    expect(body).not.toHaveProperty("wants_pickup_mail");
+    expect(body).not.toHaveProperty("wants_expiry_mail");
+  });
 });
+
+/** The server's answer when the body may repeat a registered patron. */
+const DUPLICATE = new ApiError(
+  "Possible duplicate",
+  409,
+  undefined,
+  "possible_duplicate",
+);
+
+/** The registering form, as the patron register draws it. */
+function registering(onSubmit: (body: PatronCreate) => void, error: unknown) {
+  return (
+    <PatronForm
+      title="Register a patron"
+      initial={BLANK_DRAFT}
+      issuesCard
+      submitLabel="Register"
+      busyLabel="Registering..."
+      isSaving={false}
+      error={error}
+      onSubmit={onSubmit}
+      onClose={() => {}}
+    />
+  );
+}
 
 /** The edit of a registered patron, the switch read off the record. */
 function renderEdit(initialForgets: boolean) {
@@ -259,6 +368,11 @@ function renderEdit(initialForgets: boolean) {
       isSaving={false}
       error={null}
       initialForgets={initialForgets}
+      initialMails={{
+        wants_pickup_mail: true,
+        wants_due_soon_mail: true,
+        wants_expiry_mail: true,
+      }}
       onSubmit={onSubmit}
       onClose={() => {}}
     />,

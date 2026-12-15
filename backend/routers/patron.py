@@ -19,18 +19,21 @@ their own, which only the patron pages import.
 
 import logging
 from collections.abc import Callable
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta, tzinfo
 from functools import partial
 from typing import Annotated, Any, Final, NoReturn, cast
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, Response, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Path, Request, Response, status
 from fastapi.exceptions import RequestValidationError
+from fastapi.responses import PlainTextResponse
 from sqlalchemy import CursorResult, and_, delete, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 import circulation
+import due_calendar
 import fees
+import labels
 import lending
 import logs
 import mail_text
@@ -71,6 +74,7 @@ from models import (
 from money import EXPONENTS
 from ratelimit import (
     client_address,
+    due_feed_limiter,
     login_key,
     login_limiter,
     patron_code_limiter,
@@ -88,6 +92,7 @@ from schemas import (
     PatronCardOut,
     PatronContactIn,
     PatronContactOut,
+    PatronDueFeedOut,
     PatronEmailChangeIn,
     PatronEmailCodeIn,
     PatronFeeOut,
@@ -99,9 +104,11 @@ from schemas import (
     PatronJoin,
     PatronJoinedOut,
     PatronLateLoanOut,
+    PatronLibraryCardOut,
     PatronListedOut,
     PatronListOut,
     PatronMeOut,
+    PatronNotices,
     PatronOwnFeesOut,
     PatronPasswordChange,
     PatronReceiptLineOut,
@@ -462,10 +469,10 @@ def _refuse_change(db: Session, result: patron_access.SignInRefused | patron_acc
     raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail=_STANDING[result.reason])
 
 
-# ── The patron's own contact details (825 phase 26) ───────────────────────────
+# ── What is shown at home alone: contact details (825 phase 26), the whole card and the feed (881) ──
 
 #: A plain string for `_NO_ACCOUNT`'s reason.
-_NOT_AT_A_LECTERN: Final = "Contact details are shown at home, never at a Lectern."
+_NOT_AT_A_LECTERN: Final = "This is shown at home, never at a Lectern."
 
 
 @refuses(status.HTTP_403_FORBIDDEN)
@@ -478,6 +485,108 @@ def _at_home(session: SignedInPatron) -> None:
     """
     if session.device_id is not None:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=_NOT_AT_A_LECTERN)
+
+
+@session_router.get("/library-card", response_model=PatronLibraryCardOut, dependencies=[Depends(_at_home)])
+def patron_library_card(signed_in: SignedInAs) -> PatronLibraryCardOut:
+    """The signed in patron's whole card number and its bars, for the desk to scan. 403 at a Lectern."""
+    card = signed_in[1].card_number
+    return PatronLibraryCardOut(card_number=card, bars=list(labels.code128_runs(card)))
+
+
+#: Where a due dates feed is served, its secret the last segment. Under
+#: `/api/patron` so `patron_accounts_offered` shuts it as it shuts the rest.
+DUE_DATES_PREFIX: Final = "/api/patron/due-dates"
+
+
+@session_router.get("/due-dates-feed", response_model=PatronDueFeedOut, dependencies=[Depends(_at_home)])
+def patron_due_feed(signed_in: SignedInAs) -> PatronDueFeedOut:
+    """Whether the patron has a due dates feed, and never its address. 403 at a Lectern."""
+    return PatronDueFeedOut(on=signed_in[0].due_feed_digest is not None)
+
+
+@session_router.post("/due-dates-feed", response_model=PatronDueFeedOut, dependencies=[Depends(_at_home)])
+def patron_open_due_feed(signed_in: SignedInAs, db: DbSession) -> PatronDueFeedOut:
+    """A new address for the patron's due dates feed, ending the one before. 403 at a Lectern.
+
+    **A path, never an absolute URL**: the page puts it after the address it
+    was loaded from, so no `Host` header a caller chose reaches it.
+    """
+    secret = patron_access.open_feed(db, signed_in[0])
+    return PatronDueFeedOut(on=True, path=f"{DUE_DATES_PREFIX}/{secret}")
+
+
+@session_router.delete(
+    "/due-dates-feed", status_code=status.HTTP_204_NO_CONTENT, dependencies=[Depends(_at_home)]
+)
+def patron_close_due_feed(signed_in: SignedInAs, db: DbSession) -> None:
+    """End the patron's due dates feed: its address answers 404 from now on. 403 at a Lectern."""
+    patron_access.close_feed(db, signed_in[0])
+
+
+#: One answer for an unknown, a replaced and an ended secret alike. A plain string, as `_NO_ACCOUNT`.
+_NO_FEED: Final = "No due dates feed is at this address."
+
+
+@router.get(
+    "/due-dates/{secret}",
+    response_class=Response,
+    responses={200: {"content": {"text/calendar": {}}, "description": "The patron's due dates."}},
+)
+@refuses(status.HTTP_404_NOT_FOUND)
+def due_dates_feed(secret: Annotated[str, Path(max_length=64)], db: DbSession) -> PlainTextResponse:
+    """The due dates of one patron's open loans, as a calendar app subscribes to them.
+
+    **No session: the secret in the address is the credential**, because a
+    calendar app cannot sign in (`patron_access.open_feed`). The request
+    record names the route's template, never the path (`logs.route_of`), so
+    our own log never holds the secret. 404 for every secret that opens
+    nothing, and everywhere patron accounts are off. 429 past
+    `ratelimit.DUE_FEED_LIMIT`, counted per feed; a miss counts nowhere.
+
+    **`private, no-store`**, as every per person download here: a shared cache
+    that kept the document would go on serving it after the patron stopped
+    the feed or made a new address.
+    """
+    account = patron_access.feed_account(db, secret)
+    patron = db.get(Patron, account.patron_id) if account is not None else None
+    if account is None or patron is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=_NO_FEED)
+    due_feed_limiter.check(f"feed:{account.id}")
+    # A subclass with the calendar's media type, never a bare `Response`: in this
+    # API that is the answer carrying nothing, and the guard in
+    # tests/routers/test_auth.py::TestARouteThatSendsNoBodyDocumentsNone takes
+    # every route annotated with it and refuses its declared content. The
+    # subclass files it under tests/test_declared_media_types.py, which requires it.
+    return PlainTextResponse(
+        _due_calendar(db, patron, now()),
+        media_type=due_calendar.MEDIA_TYPE,
+        headers={"Cache-Control": "private, no-store"},
+    )
+
+
+def _due_calendar(db: Session, patron: Patron, at: datetime) -> str:
+    """The patron's open loans that have a due date, each on its day where the library is.
+
+    Read through `Loans.lent_to_patron` as the card is, so the feed lists what
+    the card lists as out, and words each as the due soon notice does, in the
+    library's language and with its own text where it has one.
+    """
+    voice = mail_text.voice(db)
+    zone = fees.zone(db) or UTC
+    mine = Loans.lent_to_patron(db, patron.id).open()
+    out, _ = mine.page(0, CARD_LOANS_MAX, Loan.due_at.asc(), Loan.id.asc())
+    dues = [_due(voice, loan, loan.due_at, zone) for loan in out if loan.due_at is not None]
+    return due_calendar.document(dues, name=voice.library, stamp=at)
+
+
+def _due(voice: mail_text.Voice, loan: Loan, due_at: datetime, zone: tzinfo) -> due_calendar.Due:
+    """One loan's event: its due day, and its title or, for a copy removed since, the untitled word."""
+    on = fees.local_date(due_at, zone)
+    title = mail_text.datum(loan.book.title) if loan.book.deleted_at is None else None
+    named = title or mail_text.say(voice, "overdue.untitled")
+    summary = mail_text.say(voice, "dueSoon.entry", title=named, due=mail_text.long_date(voice, on))
+    return due_calendar.Due(uid=f"loan-{loan.id}@endpaper", on=on, summary=summary)
 
 
 #: What a refused email code says, as `_NO_ACCOUNT` does for an invite: one
@@ -635,6 +744,11 @@ def _card(db: DbSession, patron: Patron, at: datetime) -> PatronCardOut:
         history_total=total,
         history_days=kept,
         forgets_returned_loans=patron.forgets_returned_loans,
+        notices=PatronNotices(
+            wants_pickup_mail=patron.wants_pickup_mail,
+            wants_due_soon_mail=patron.wants_due_soon_mail,
+            wants_expiry_mail=patron.wants_expiry_mail,
+        ),
         # The borrower half, which no shelf sets (Q194), so the key with no collection.
         loan_limit=terms(None).max_concurrent_loans,
         request_limit=circulation.request_limit(db, patron.id).figure,
@@ -888,6 +1002,35 @@ def patron_set_forgetting(payload: PatronForgetting, signed_in: SignedInAs, db: 
     lending.set_forgetting(db, patron, payload.forgets_returned_loans, at)
     db.commit()
     return _card(db, patron, at)
+
+
+#: A plain string for `_mails_chosen_at_home`'s refusal, as `_NOT_AT_A_LECTERN` is.
+_MAILS_NOT_AT_A_LECTERN: Final = "Your mails are chosen at home, never at a Lectern."
+
+
+@refuses(status.HTTP_403_FORBIDDEN)
+def _mails_chosen_at_home(session: SignedInPatron) -> None:
+    """403 for a session opened at a Lectern, as `_at_home` is (ticket 878).
+
+    A Lectern is a shared terminal: without this, a passer by at a card left
+    signed in could switch a patron's mails off, and nothing would tell them.
+    """
+    if session.device_id is not None:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=_MAILS_NOT_AT_A_LECTERN)
+
+
+@session_router.put("/notices", response_model=PatronCardOut, dependencies=[Depends(_mails_chosen_at_home)])
+def patron_set_notices(payload: PatronNotices, signed_in: SignedInAs, db: DbSession) -> PatronCardOut:
+    """Choose which courtesy mails the patron takes, and answer the card as it now reads (ticket 878).
+
+    A mail turned off is passed over by its notice from the next run; turned
+    back on, what is still due is told then. 403 at a Lectern.
+    """
+    patron = signed_in[1]
+    for field, wanted in payload.model_dump().items():
+        setattr(patron, field, wanted)
+    db.commit()
+    return _card(db, patron, now())
 
 
 #: What each refused request says, with its `code` for the page. The limit's

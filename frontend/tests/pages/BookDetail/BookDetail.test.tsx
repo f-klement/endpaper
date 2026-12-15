@@ -32,6 +32,7 @@ import BookDetail from "../../../src/pages/BookDetail";
 import { BOOK_SECTIONS } from "../../../src/pages/BookDetail/hooks";
 import { DEBOUNCE_MS } from "../../../src/pages/components/SearchBar";
 import { writeSectionChoice } from "../../../src/lib/sectionState";
+import { NO_PRESET, rememberDeliveryPreset } from "../../../src/lib/carryOver";
 import {
   makeBook,
   makeCollection,
@@ -2184,6 +2185,26 @@ describe("BookDetail enrichment fields", () => {
     expect(consoleError.mock.calls.flat().join(" ")).not.toContain("same key");
   });
 
+  it("shows a contents note under its own heading, apart from the description", async () => {
+    stubLoad({
+      book: makeBook({
+        id: 1,
+        added_by: OWNER,
+        categories: [],
+        description: "Spice.",
+        contents_note: "The gift of the magi ; The ransom of Red Chief",
+      }),
+    });
+    renderDetail();
+
+    const heading = await screen.findByText("Contents");
+    expect(heading.nextElementSibling).toHaveTextContent(
+      "The gift of the magi ; The ransom of Red Chief",
+    );
+    const description = screen.getByText("Description");
+    expect(description.nextElementSibling).toHaveTextContent("Spice.");
+  });
+
   it("leaves the sections out when there is nothing to show", async () => {
     stubLoad({ book: makeBook({ id: 1, added_by: OWNER, categories: [] }) });
     renderDetail();
@@ -2703,6 +2724,104 @@ describe("BookDetail sections", () => {
     expect(
       screen.getByRole("link", { name: "Back to scanning" }),
     ).toHaveAttribute("href", "/maintain");
+  });
+
+  it("adds the number of copies typed, each given the delivery preset", async () => {
+    rememberDeliveryPreset(OWNER.id, {
+      ...NO_PRESET,
+      purchaseSource: "Hugendubel",
+      priceMinor: 1299,
+      currency: "EUR",
+    });
+    stubLoad({ book: makeBook({ id: 1, added_by: OWNER, copy_count: 2 }) });
+    api.on("/api/books/1/copies", { status: 201, body: makeBook() }, "POST");
+    renderDetail();
+    const user = userEvent.setup();
+
+    const howMany = await screen.findByRole("spinbutton", {
+      name: "How many copies to add",
+    });
+    await user.clear(howMany);
+    await user.type(howMany, "3");
+    const add = screen.getByRole("button", { name: "Add 3 copies" });
+    await waitFor(() => expect(add).toBeEnabled());
+    await user.click(add);
+
+    await waitFor(() =>
+      expect(api.lastCall("/api/books/1/copies", "POST")).toMatchObject({
+        url: expect.stringContaining("count=3"),
+        body: {
+          purchase_source: "Hugendubel",
+          purchase_price_minor: 1299,
+          purchase_currency: "EUR",
+        },
+      }),
+    );
+    await waitFor(() => expect(howMany).toHaveValue(1));
+  });
+
+  it("adds a copy with a preset naming no collection when the collections cannot be read", async () => {
+    rememberDeliveryPreset(OWNER.id, {
+      ...NO_PRESET,
+      purchaseSource: "Hugendubel",
+    });
+    stubLoad({ book: makeBook({ id: 1, added_by: OWNER, copy_count: 2 }) });
+    api.on("/api/collections", {
+      status: 500,
+      body: { detail: "Collections unavailable" },
+    });
+    api.on("/api/books/1/copies", { status: 201, body: makeBook() }, "POST");
+    renderDetail();
+    const user = userEvent.setup();
+
+    const add = await screen.findByRole("button", { name: "Add another copy" });
+    await waitFor(() => expect(add).toBeEnabled());
+    await user.click(add);
+
+    await waitFor(() =>
+      expect(api.lastCall("/api/books/1/copies", "POST")).toMatchObject({
+        body: { purchase_source: "Hugendubel", collection_id: null },
+      }),
+    );
+  });
+
+  it("files no new copy into a preset collection the list no longer offers", async () => {
+    rememberDeliveryPreset(OWNER.id, { ...NO_PRESET, collectionId: 9 });
+    stubLoad({ book: makeBook({ id: 1, added_by: OWNER, copy_count: 2 }) });
+    api.on("/api/collections", { body: [makeCollection({ id: 3 })] });
+    api.on("/api/books/1/copies", { status: 201, body: makeBook() }, "POST");
+    renderDetail();
+    const user = userEvent.setup();
+
+    const add = await screen.findByRole("button", { name: "Add another copy" });
+    await waitFor(() => expect(add).toBeEnabled());
+    await user.click(add);
+
+    await waitFor(() =>
+      expect(api.lastCall("/api/books/1/copies", "POST")).toMatchObject({
+        body: { collection_id: null },
+      }),
+    );
+  });
+
+  it("holds the add until the collections have arrived", async () => {
+    rememberDeliveryPreset(OWNER.id, { ...NO_PRESET, collectionId: 3 });
+    stubLoad({ book: makeBook({ id: 1, added_by: OWNER, copy_count: 2 }) });
+    const collections = heldOpen();
+    api.on("/api/collections", collections.respond);
+    renderDetail();
+
+    const add = await screen.findByRole("button", { name: "Add another copy" });
+    expect(add).toBeDisabled();
+
+    collections.release({
+      body: [makeCollection({ id: 3, name: "Class sets" })],
+    });
+
+    await waitFor(() => expect(add).toBeEnabled());
+    expect(
+      screen.getByText("Every copy added here gets: Class sets"),
+    ).toBeInTheDocument();
   });
 
   it("marks a copy damaged from a maintenance scan", async () => {

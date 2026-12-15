@@ -28,13 +28,14 @@ from fastapi import Depends, HTTPException, Query, Request, params, status
 from fastapi import Path as PathParam
 from fastapi.exceptions import RequestValidationError
 from fastapi.routing import APIRoute
+from pydantic import StringConstraints
 from sqlalchemy.orm import Session
 
 import ddc
 import settings_store
 from auth import get_current_user, get_current_user_for_cover
 from database import get_db
-from models import CLASSIFICATION_NUMBER_MAX, CLASSIFICATION_SCHEME_CODE_MAX, Book, User
+from models import CLASSIFICATION_NUMBER_MAX, CLASSIFICATION_SCHEME_CODE_MAX, LANGUAGE_MAX, Book, User
 from refusals import refuses
 from schemas.common import DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE, MAX_ROW_ID, one_line
 from shelf import Loading, Shelf
@@ -93,6 +94,24 @@ MAX_IDS_IN_A_FILTER = 32
 TagIdList = Annotated[
     str | None,
     Query(max_length=MAX_ID_LIST_CHARS, description="Comma-separated tag ids"),
+]
+
+#: How many stored codes one language filter may name. A reader picks one
+#: language by its name, and that name may cover several codes as catalogued
+#: (`en` beside a MARC import's `eng`), so the parameter repeats; a handful is
+#: every spelling of one language, and the bound keeps the `IN` list short.
+MAX_LANGUAGE_CODES = 8
+
+#: The language filter of both catalogues without an account, one spelling so
+#: they cannot bound it differently. Each code is bounded at the column's
+#: width as well as the list at its count: a bound on the list alone, which is
+#: all `HeadingList` has, says nothing of how long one value may be.
+LanguageList = Annotated[
+    list[Annotated[str, StringConstraints(max_length=LANGUAGE_MAX)]] | None,
+    Query(
+        max_length=MAX_LANGUAGE_CODES,
+        description="Only records catalogued in one of these language codes. Repeat for more than one.",
+    ),
 ]
 
 

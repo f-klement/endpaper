@@ -24,7 +24,13 @@
  * heading, and install their stub over this one per test.
  */
 
-import { act, waitFor, type RenderHookResult } from "@testing-library/react";
+import {
+  act,
+  screen,
+  waitFor,
+  type RenderHookResult,
+} from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import {
@@ -42,7 +48,11 @@ import {
   getListPrinterProfilesQueryKey,
   getPlanLabelsQueryKey,
 } from "../../../../src/api/generated/endpoints/labels/labels";
-import { getPlanCardsQueryKey } from "../../../../src/api/generated/endpoints/patrons/patrons";
+import {
+  getGetPatronQueryKey,
+  getPlanCardsQueryKey,
+  getSearchPatronsQueryKey,
+} from "../../../../src/api/generated/endpoints/patrons/patrons";
 import type {
   CustomFieldOut,
   CustomFieldValueOut,
@@ -56,6 +66,7 @@ import type {
   VocabularyOut,
 } from "../../../../src/api/generated/model";
 import { ApiError } from "../../../../src/api/mutator";
+import { ToastProvider } from "../../../../src/app/toast";
 import {
   useBookCustomFields,
   useBookPendingHeadings,
@@ -64,6 +75,7 @@ import { useSettings } from "../../../../src/pages/SettingsPage/hooks";
 import {
   useCalibreImport,
   useCustomFields,
+  useImportBatchUndo,
   useHarvestImport,
   BYTES_PER_REQUEST,
   HIGHLIGHTS_PER_REQUEST,
@@ -73,6 +85,7 @@ import {
   useLibraryImport,
   useLibraryProfile,
   useMarcImport,
+  usePatronFieldDefinitions,
   useStoreImport,
   useVocabularies,
   type UseTwoStepImportResult,
@@ -83,6 +96,7 @@ import {
   heldOpen,
   mockApi,
   renderHookWithProviders,
+  renderWithProviders,
   type MockApi,
 } from "../../../utils";
 import { sourceText } from "../../../sourceModules";
@@ -2379,5 +2393,79 @@ describe("saving the library profile", () => {
 
     await waitFor(() => expect(saved).toBe(true));
     expect(queryClient.getQueryState(planKey)?.isInvalidated).toBe(true);
+  });
+});
+
+describe("the patron field definitions", () => {
+  it("drops every cached patron record and search when a field is renamed", async () => {
+    // A record and a search row draw each value under its field's name, so a
+    // rename left cached shows a label that no longer exists.
+    mockApi()
+      .on("/api/patrons/fields", { body: [{ id: 3, name: "School class" }] })
+      .on("/api/patrons/fields/3", { body: { id: 3, name: "Class" } }, "PATCH");
+    const { result, queryClient } = renderHookWithProviders(() =>
+      usePatronFieldDefinitions(true),
+    );
+    const recordKey = getGetPatronQueryKey(7);
+    const searchKey = getSearchPatronsQueryKey({ q: "love" });
+    for (const key of [recordKey, searchKey]) {
+      // Kept past the test client's zero gcTime, as a page's observer keeps it.
+      queryClient.setQueryDefaults(key, { gcTime: Infinity });
+      queryClient.setQueryData(key, {});
+    }
+    await waitFor(() => expect(result.current.fields).toHaveLength(1));
+
+    const renamed = vi.fn<() => void>();
+    act(() =>
+      result.current.rename(3, "Class", {
+        onSuccess: renamed,
+        onError: vi.fn<(error: unknown) => void>(),
+      }),
+    );
+    await waitFor(() => expect(renamed).toHaveBeenCalled());
+
+    expect(queryClient.getQueryState(recordKey)?.isInvalidated).toBe(true);
+    expect(queryClient.getQueryState(searchKey)?.isInvalidated).toBe(true);
+  });
+});
+
+// The hook raises the toast, so it renders under a ToastProvider, which the
+// hook render helper does not carry.
+function UndoesBatchSeven() {
+  const undo = useImportBatchUndo(true);
+  return <button onClick={() => undo.trash(7)}>undo</button>;
+}
+
+async function undoBatchSeven(answer: object) {
+  const api = mockApi();
+  api.on("/api/imports/batches", { body: [] });
+  api.on("/api/books/import-batches/7", { body: answer }, "DELETE");
+  renderWithProviders(
+    <ToastProvider>
+      <UndoesBatchSeven />
+    </ToastProvider>,
+  );
+  const user = userEvent.setup();
+  await user.click(screen.getByRole("button", { name: "undo" }));
+}
+
+/** The toast after an import is undone (`useImportBatchUndo`). */
+describe("undoing an import", () => {
+  it("names the copies it left because they are out on loan", async () => {
+    await undoBatchSeven({ updated: 2, unchanged: 1, skipped: 0 });
+
+    expect(
+      await screen.findByText(
+        "2 books moved to the trash, 1 left because out on loan.",
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it("says only what moved when nothing was out", async () => {
+    await undoBatchSeven({ updated: 2, unchanged: 0, skipped: 0 });
+
+    expect(
+      await screen.findByText("2 books moved to the trash."),
+    ).toBeInTheDocument();
   });
 });

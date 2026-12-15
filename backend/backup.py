@@ -116,6 +116,7 @@ from models import (
     Highlight,
     Hold,
     HoursMonth,
+    ImportBatch,
     Instance,
     KosyncDocument,
     LcpSurplusLicence,
@@ -133,6 +134,8 @@ from models import (
     PatronAccount,
     PatronCategory,
     PatronCode,
+    PatronField,
+    PatronFieldValue,
     PatronListEntry,
     PatronMessage,
     PatronNote,
@@ -225,6 +228,10 @@ _TABLES: tuple[tuple[str, Any, Table], ...] = tuple(
         # whom a run names. Absent from `_REQUIRED_TABLES`: an archive taken
         # before harvests existed restores with none.
         ("harvests", Harvest),
+        # Before books, which carry a foreign key into it, and after users,
+        # whom a batch names. Absent from `_REQUIRED_TABLES` for the harvests'
+        # reason.
+        ("import_batches", ImportBatch),
         # The catalogue roster as rows. No foreign key of its own, and before
         # `instances`, whose `record_typed_catalogue` names a typed row (owner,
         # Q219): inserted after them, every instance naming one is refused.
@@ -280,6 +287,11 @@ _TABLES: tuple[tuple[str, Any, Table], ...] = tuple(
         # every patron uncategorised.
         ("patron_categories", PatronCategory),
         ("patrons", Patron),
+        # The fields an admin defined for every patron, then each patron's
+        # values after `patrons`. Absent from `_REQUIRED_TABLES`: an archive
+        # taken before them restores with no field defined.
+        ("patron_fields", PatronField),
+        ("patron_field_values", PatronFieldValue),
         # The overdue rules, current and superseded, after both their parents.
         # Absent from `_REQUIRED_TABLES`: an archive taken before them restores
         # with no rule, so nothing is charged.

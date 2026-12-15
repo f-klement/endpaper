@@ -515,6 +515,38 @@ describe("LibrarySettingsPage", () => {
     ).toEqual([]);
   });
 
+  it("draws an admin the patron details card in a household too", async () => {
+    api.on("/api/patrons/fields", { body: [{ id: 3, name: "School class" }] });
+    render();
+
+    expect(
+      await screen.findByRole("heading", { name: "Patron details" }),
+    ).toBeInTheDocument();
+    expect(await screen.findByText("School class")).toBeInTheDocument();
+  });
+
+  it("neither draws a member the patron details card nor asks for its fields", async () => {
+    // Every patron route answers a member 403.
+    api.on(
+      /\/api\/settings$/,
+      { status: 403, body: { detail: "Admins only" } },
+      "GET",
+    );
+    render();
+
+    await screen.findByRole("heading", { name: "Bring a library across" });
+    await waitFor(() =>
+      expect(api.lastCall(/\/api\/settings$/, "GET")).toBeDefined(),
+    );
+
+    expect(
+      screen.queryByRole("heading", { name: "Patron details" }),
+    ).not.toBeInTheDocument();
+    expect(
+      api.calls.filter((call) => call.url.includes("/api/patrons/fields")),
+    ).toEqual([]);
+  });
+
   it("draws an admin in library mode the patron validation card", async () => {
     stubLibraryMode(true);
     render();
@@ -714,6 +746,8 @@ describe("LibrarySettingsPage over any answer the schema permits", () => {
           ["list_vocabularies", refused],
           ["list_label_stocks", { status: 200, body: [] }],
           ["list_printer_profiles", refused],
+          ["list_patron_fields", refused],
+          ["import_batches", refused],
         ]),
       );
       // Waited on rather than read off the settled page: once on a starved

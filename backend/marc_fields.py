@@ -960,6 +960,12 @@ def _trusts_the_thesaurus_indicator(record: ElementTree.Element) -> bool:
     return agency is not None and (_subfields(agency).get("a") or "").strip() in _INDICATOR_TRUSTING_AGENCIES
 
 
+#: The subfields of a `505` that hold its text: the note whole, or its
+#: numbering, titles and statements of responsibility. `$u` is a link and `$6`
+#: and `$8` are linkage, which no reader of the note wants.
+_CONTENTS_CODES: Final = frozenset({"a", "g", "t", "r"})
+
+
 class Fields:
     """One MARC record's datafields, and every question this app asks of them.
 
@@ -1377,6 +1383,32 @@ class Fields:
     def description(self) -> str | None:
         """520 `$a`, the summary note, on the rare record that carries one."""
         return next((entry["a"] for entry in self.get("520") if entry.get("a")), None)
+
+    def contents_note(self) -> str | None:
+        """505, the contents note, as one line of text, or None where there is none.
+
+        A basic `505` holds the whole note in `$a`; an enhanced one splits it
+        into `$g` numbering, `$t` titles and `$r` statements of responsibility,
+        each carrying its own ISBD punctuation (`Titel / Autor --`). So the
+        values are joined by a space in the order written, and a record that
+        continues its note in a second `505` reads on in the same line. The
+        first indicator says whether the note is complete; it labels a display
+        and is not kept.
+
+        **Read off the node rather than `get`**, because `Subfields` keeps order
+        within one code and not across codes, and `$t` and `$r` alternate.
+        Keeping that order on every `Subfields` would cost every field of every
+        upload an allocation that `marc.ALLOCATION_FACTOR` bounds.
+        """
+        values = [
+            text
+            for datafield in self._record.findall(f"{_MARC}datafield[@tag='505']")
+            for subfield in datafield.findall(f"{_MARC}subfield")
+            if subfield.get("code") in _CONTENTS_CODES
+            for text in [_marc_text(subfield.text)]
+            if text
+        ]
+        return " ".join(values) or None
 
     def ddc_headings(self) -> list[Heading]:
         """082 as Dewey headings, and the one field this module hands to `ddc`.

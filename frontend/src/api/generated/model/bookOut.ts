@@ -53,6 +53,7 @@ export interface BookOut {
   collection_id?: number | null;
   collection_name: string | null;
   condition?: BookCondition | null;
+  contents_note: string | null;
   copy_count: number;
   cover_url: string | null;
   deleted_at?: string | null;
@@ -93,6 +94,7 @@ export interface BookOut {
   subtitle: string | null;
   tags?: TagOut[];
   title: string;
+  volume?: string | null;
   withdrawal_reason?: WithdrawalReason | null;
   withdrawn_at?: string | null;
   year: number | null;

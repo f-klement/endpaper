@@ -49,6 +49,7 @@ export interface BookMatch {
   categories?: string | null;
   /** @maxItems 8 */
   classifications?: ClassificationIn[];
+  contents_note?: string | null;
   cover_url?: string | null;
   description?: string | null;
   google_books_id?: string | null;

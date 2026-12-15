@@ -5,6 +5,7 @@
  * Catalogue, lend and track a collection of books, on the shelf and in files, shared by the people who use it.
  * OpenAPI spec version: 1.0.0
  */
+import type { PatronFieldValueIn } from "./patronFieldValueIn.ts";
 
 /**
  * The fields an admin changes. A field left out is left alone; null clears it.
@@ -18,12 +19,18 @@ export interface PatronUpdate {
   city?: string | null;
   email?: string | null;
   expires_on?: string | null;
+  /** @maxItems 30 */
+  extra_fields?: PatronFieldValueIn[];
   fee_exempt?: boolean;
   forgets_returned_loans?: boolean;
   given_names?: string | null;
   house_number?: string | null;
   phone?: string | null;
   postcode?: string | null;
+  preferred_name?: string | null;
   street?: string | null;
   surname?: string | null;
+  wants_due_soon_mail?: boolean;
+  wants_expiry_mail?: boolean;
+  wants_pickup_mail?: boolean;
 }

@@ -60,6 +60,15 @@ export const getListPublicBooksUrl = (params?: ListPublicBooksParams) => {
   const normalizedParams = new URLSearchParams();
 
   Object.entries(params || {}).forEach(([key, value]) => {
+    const explodeParameters = ["language"];
+
+    if (Array.isArray(value) && explodeParameters.includes(key)) {
+      value.forEach((v) => {
+        normalizedParams.append(key, v === null ? "null" : String(v));
+      });
+      return;
+    }
+
     if (value !== undefined) {
       normalizedParams.append(key, value === null ? "null" : String(value));
     }
@@ -95,6 +104,13 @@ export const getListPublicBooksUrl = (params?: ListPublicBooksParams) => {
  * are a subset: `BookSort.NEWEST` orders by `added_at`, which is withheld, and
  * a sort over a withheld column hands back the whole ordering of that column
  * in one request. See `schemas/public.py`.
+ *
+ * **`copy_in` answers only while availability is shown**, and is otherwise
+ * the availability route's own 404: a filter keeping the titles with a copy
+ * in reads exactly what that switch withholds, one query at a time. It is
+ * the station's filter (`routers/visit.py`), so the two cannot disagree.
+ * `language` is the record's own field, which `PublicBookOut` publishes;
+ * it repeats, since one language may be stored under several codes.
  * @summary Search the published catalogue
  */
 export const listPublicBooks = async (
@@ -194,6 +210,13 @@ export type ListPublicBooksInfiniteQueryError = Refusal | HTTPValidationError;
  * are a subset: `BookSort.NEWEST` orders by `added_at`, which is withheld, and
  * a sort over a withheld column hands back the whole ordering of that column
  * in one request. See `schemas/public.py`.
+ *
+ * **`copy_in` answers only while availability is shown**, and is otherwise
+ * the availability route's own 404: a filter keeping the titles with a copy
+ * in reads exactly what that switch withholds, one query at a time. It is
+ * the station's filter (`routers/visit.py`), so the two cannot disagree.
+ * `language` is the record's own field, which `PublicBookOut` publishes;
+ * it repeats, since one language may be stored under several codes.
  * @summary Search the published catalogue
  */
 export function useListPublicBooksInfinite<
@@ -252,6 +275,13 @@ export function useListPublicBooksInfinite<
  * are a subset: `BookSort.NEWEST` orders by `added_at`, which is withheld, and
  * a sort over a withheld column hands back the whole ordering of that column
  * in one request. See `schemas/public.py`.
+ *
+ * **`copy_in` answers only while availability is shown**, and is otherwise
+ * the availability route's own 404: a filter keeping the titles with a copy
+ * in reads exactly what that switch withholds, one query at a time. It is
+ * the station's filter (`routers/visit.py`), so the two cannot disagree.
+ * `language` is the record's own field, which `PublicBookOut` publishes;
+ * it repeats, since one language may be stored under several codes.
  * @summary Search the published catalogue
  */
 export function useListPublicBooksInfinite<
@@ -310,6 +340,13 @@ export function useListPublicBooksInfinite<
  * are a subset: `BookSort.NEWEST` orders by `added_at`, which is withheld, and
  * a sort over a withheld column hands back the whole ordering of that column
  * in one request. See `schemas/public.py`.
+ *
+ * **`copy_in` answers only while availability is shown**, and is otherwise
+ * the availability route's own 404: a filter keeping the titles with a copy
+ * in reads exactly what that switch withholds, one query at a time. It is
+ * the station's filter (`routers/visit.py`), so the two cannot disagree.
+ * `language` is the record's own field, which `PublicBookOut` publishes;
+ * it repeats, since one language may be stored under several codes.
  * @summary Search the published catalogue
  */
 export function useListPublicBooksInfinite<
@@ -359,6 +396,13 @@ export function useListPublicBooksInfinite<
  * are a subset: `BookSort.NEWEST` orders by `added_at`, which is withheld, and
  * a sort over a withheld column hands back the whole ordering of that column
  * in one request. See `schemas/public.py`.
+ *
+ * **`copy_in` answers only while availability is shown**, and is otherwise
+ * the availability route's own 404: a filter keeping the titles with a copy
+ * in reads exactly what that switch withholds, one query at a time. It is
+ * the station's filter (`routers/visit.py`), so the two cannot disagree.
+ * `language` is the record's own field, which `PublicBookOut` publishes;
+ * it repeats, since one language may be stored under several codes.
  * @summary Search the published catalogue
  */
 export function useListPublicBooksInfinite<
@@ -456,6 +500,13 @@ export type ListPublicBooksQueryError = Refusal | HTTPValidationError;
  * are a subset: `BookSort.NEWEST` orders by `added_at`, which is withheld, and
  * a sort over a withheld column hands back the whole ordering of that column
  * in one request. See `schemas/public.py`.
+ *
+ * **`copy_in` answers only while availability is shown**, and is otherwise
+ * the availability route's own 404: a filter keeping the titles with a copy
+ * in reads exactly what that switch withholds, one query at a time. It is
+ * the station's filter (`routers/visit.py`), so the two cannot disagree.
+ * `language` is the record's own field, which `PublicBookOut` publishes;
+ * it repeats, since one language may be stored under several codes.
  * @summary Search the published catalogue
  */
 export function useListPublicBooks<
@@ -508,6 +559,13 @@ export function useListPublicBooks<
  * are a subset: `BookSort.NEWEST` orders by `added_at`, which is withheld, and
  * a sort over a withheld column hands back the whole ordering of that column
  * in one request. See `schemas/public.py`.
+ *
+ * **`copy_in` answers only while availability is shown**, and is otherwise
+ * the availability route's own 404: a filter keeping the titles with a copy
+ * in reads exactly what that switch withholds, one query at a time. It is
+ * the station's filter (`routers/visit.py`), so the two cannot disagree.
+ * `language` is the record's own field, which `PublicBookOut` publishes;
+ * it repeats, since one language may be stored under several codes.
  * @summary Search the published catalogue
  */
 export function useListPublicBooks<
@@ -560,6 +618,13 @@ export function useListPublicBooks<
  * are a subset: `BookSort.NEWEST` orders by `added_at`, which is withheld, and
  * a sort over a withheld column hands back the whole ordering of that column
  * in one request. See `schemas/public.py`.
+ *
+ * **`copy_in` answers only while availability is shown**, and is otherwise
+ * the availability route's own 404: a filter keeping the titles with a copy
+ * in reads exactly what that switch withholds, one query at a time. It is
+ * the station's filter (`routers/visit.py`), so the two cannot disagree.
+ * `language` is the record's own field, which `PublicBookOut` publishes;
+ * it repeats, since one language may be stored under several codes.
  * @summary Search the published catalogue
  */
 export function useListPublicBooks<
@@ -604,6 +669,13 @@ export function useListPublicBooks<
  * are a subset: `BookSort.NEWEST` orders by `added_at`, which is withheld, and
  * a sort over a withheld column hands back the whole ordering of that column
  * in one request. See `schemas/public.py`.
+ *
+ * **`copy_in` answers only while availability is shown**, and is otherwise
+ * the availability route's own 404: a filter keeping the titles with a copy
+ * in reads exactly what that switch withholds, one query at a time. It is
+ * the station's filter (`routers/visit.py`), so the two cannot disagree.
+ * `language` is the record's own field, which `PublicBookOut` publishes;
+ * it repeats, since one language may be stored under several codes.
  * @summary Search the published catalogue
  */
 export function useListPublicBooks<

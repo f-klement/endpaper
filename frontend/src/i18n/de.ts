@@ -256,6 +256,7 @@ export const de: Messages = {
   "book.approvalCopyStaysPublic":
     "Ein Exemplar, das nur mit Freigabe durch Admins ausgeliehen wird, bleibt öffentlich. Admins können es vorher anders einordnen.",
   "book.description": "Beschreibung",
+  "book.contentsNote": "Inhalt",
   "book.categories": "Kategorien",
   "book.notFound": "Buch nicht gefunden.",
   "book.remove": "In den Papierkorb",
@@ -333,6 +334,7 @@ export const de: Messages = {
   "enrich.field.publisher": "Verlag",
   "enrich.field.year": "Jahr",
   "enrich.field.description": "Beschreibung",
+  "enrich.field.contents_note": "Inhalt",
   "enrich.field.page_count": "Seitenzahl",
   "enrich.field.language": "Sprache",
   "enrich.field.categories": "Kategorien",
@@ -557,6 +559,20 @@ export const de: Messages = {
   "customFields.editButton": "Angaben bearbeiten",
   "customFields.valuePlaceholder": "Leer lassen, um zu löschen",
   "customFields.opensElsewhere": "Öffnet in einem neuen Tab",
+  "patronFields.title": "Angaben zu Benutzer:innen",
+  "patronFields.explain":
+    "Angaben, die die Bibliothek zu allen Benutzer:innen führt, über die Felder von Endpaper hinaus. Jede ist eine Zeile Text und wird im Formular der Benutzer:innen eingetragen.",
+  "patronFields.none": "Noch keine Angaben festgelegt",
+  "patronFields.nameLabel": "Name der Angabe",
+  "patronFields.namePlaceholder": "Schulklasse",
+  "patronFields.addButton": "Angabe hinzufügen",
+  "patronFields.renameLabel": "Neuer Name für {name}",
+  "patronFields.deleteConfirm":
+    "{name} löschen? Der Eintrag wird bei allen Benutzer:innen entfernt und lässt sich nicht wiederherstellen.",
+  "patronFields.refused.nameTaken":
+    "Eine andere Angabe trägt schon diesen Namen.",
+  "patronFields.refused.full":
+    "Mehr Angaben lassen sich nicht festlegen. Bitte erst eine löschen.",
 
   // ── Klassifikationen ────────────────────────────────────────────────────
   "schemes.title": "Klassifikationen",
@@ -1458,9 +1474,9 @@ export const de: Messages = {
   "settings.public.confirmBody":
     "Alle, die diesen Server erreichen, können darin suchen und je Buch einen Datensatz lesen, ohne Konto und ohne Passwort.",
   "settings.public.confirmShown":
-    "Sichtbar: Titel, Autorin oder Autor, Verlag, Jahr, ISBN, Sprache, Seitenzahl, Ausgabeform, Reihe, Beschreibung, Schlagwörter und Klassifikationen.",
+    "Sichtbar: Titel, Autorin oder Autor, Verlag, Jahr, ISBN, Sprache, Seitenzahl, Ausgabeform, Reihe, Beschreibung, Inhalt, Schlagwörter und Klassifikationen.",
   "settings.public.confirmWithheld":
-    "Nicht sichtbar: wem ein Buch gehört, ob es verliehen wird, wer es gelesen hat, wo es steht, was es gekostet hat, und sämtliche Notizen.",
+    "Nicht sichtbar: wem ein Buch gehört, ob es verliehen wird, wer es gelesen hat, wo es steht, was es gekostet hat, und sämtliche Notizen der Mitglieder.",
   "settings.public.confirmPrivate":
     "Private Bücher bleiben privat, und alles im Papierkorb ebenso.",
   "settings.public.confirmIndexing":
@@ -1958,6 +1974,7 @@ export const de: Messages = {
   "catalogueFilters.anyTag": "Alle Schlagwörter",
   "catalogueFilters.anyFormat": "Alle Formate",
   "catalogueFilters.anySeries": "Alle Reihen",
+  "catalogueFilters.anyLanguage": "Alle Sprachen",
   "visit.search": "Im Katalog suchen...",
   "visit.searchLabel": "Im Katalog suchen",
   "visit.copyIn": "Nur Titel, die gerade im Regal stehen",
@@ -2372,6 +2389,15 @@ export const de: Messages = {
   "patrons.registering": "Wird angemeldet...",
   "patrons.surname": "Nachname",
   "patrons.givenNames": "Vornamen",
+  "patrons.preferredName": "Rufname",
+  "patrons.preferredNameHint":
+    "Der Name, mit dem die Person angesprochen werden möchte. Ausweis und Benachrichtigungen tragen den angemeldeten Namen.",
+  "patrons.extraFields": "Weitere Angaben",
+  "patrons.extraFieldValue": "{name}: {value}",
+  "patrons.refused.fieldUnavailable":
+    "Eine der weiteren Angaben gibt es nicht mehr. Bitte das Formular schließen und neu öffnen.",
+  "patrons.refused.possibleDuplicate":
+    "Diese Person ist vielleicht schon angemeldet. Bitte erst im Verzeichnis suchen, oder erneut anmelden, um trotzdem anzumelden.",
   "patrons.cardNumber": "Ausweisnummer",
   "patrons.cardNumberHint":
     "Buchstaben und Ziffern, verbunden höchstens durch Punkt, Schrägstrich oder Bindestrich. Buchstaben werden groß gespeichert.",
@@ -2390,6 +2416,11 @@ export const de: Messages = {
   "patrons.forgetsReturnedLoans": "Zurückgegebene Ausleihen vergessen",
   "patrons.forgetsReturnedLoansHint":
     "Jede Ausleihe verliert bei der Rückgabe den Namen; bereits zurückgegebene beim Speichern. Auf der eigenen Karte lässt sich das ebenso einstellen.",
+  "patrons.mails.heading": "Hinweismails",
+  "patrons.mails.pickup":
+    "Ein zurückgelegtes Exemplar liegt bereit und verfällt bald",
+  "patrons.mails.dueSoon": "Eine Ausleihe ist bald fällig",
+  "patrons.mails.expiry": "Die Anmeldung endet bald",
   "patrons.expiresOn": "Anmeldung gültig bis",
   "patrons.fees": "Gebühren",
   "patrons.category": "Kategorie",
@@ -2668,6 +2699,33 @@ export const de: Messages = {
   "patron.recordName": "Name im Datensatz: {name}",
   "patron.cardEnding": "Ausweis endet auf {digits}",
 
+  // ── Der Ausweis auf dem Telefon und die Rückgabetermine, nur zu Hause ───
+  "patron.libraryCard.title": "Bibliotheksausweis",
+  "patron.libraryCard.hint": "An der Theke anstelle des Ausweises vorzeigen.",
+  "patron.libraryCard.bars": "Strichcode der Ausweisnummer {number}",
+  "patron.libraryCard.couldNotLoad": "Der Ausweis konnte nicht geladen werden.",
+  "patron.dueFeed.title": "Rückgabetermine im Kalender",
+  "patron.dueFeed.explain":
+    "Eine private Adresse zum Abonnieren in einer Kalender-App, mit dem Rückgabedatum jeder Ausleihe.",
+  "patron.dueFeed.make": "Adresse erstellen",
+  "patron.dueFeed.address": "Kalenderadresse",
+  "patron.dueFeed.private":
+    "Diese Adresse wird nur einmal angezeigt. Privat halten: Wer sie hat, sieht die ausgeliehenen Titel, ebenso der Kalenderdienst, der sie erhält.",
+  "patron.dueFeed.paste":
+    "Diese Adresse, beginnend mit https, dort einfügen, wo die Kalender-App einen Kalender per Adresse abonniert.",
+  "patron.dueFeed.copy": "Adresse kopieren",
+  "patron.dueFeed.copied": "Kopiert.",
+  "patron.dueFeed.subscribe": "In einer Kalender-App öffnen",
+  "patron.dueFeed.on": "Eine Kalenderadresse ist in Gebrauch.",
+  "patron.dueFeed.renewHint":
+    "Eine neue Adresse beendet die bisherige; Beenden stoppt sie ohne neue.",
+  "patron.dueFeed.renew": "Neue Adresse erstellen",
+  "patron.dueFeed.stop": "Beenden",
+  "patron.dueFeed.couldNotLoad":
+    "Die Kalenderadresse konnte nicht geladen werden.",
+  "patron.dueFeed.couldNotChange":
+    "Ändern fehlgeschlagen. Bitte erneut versuchen.",
+
   // ── Die eigenen Kontaktdaten, nur zu Hause ──────────────────────────────
   "patron.contact.title": "Kontaktdaten",
   "patron.contact.email": "E-Mail: {email}",
@@ -2774,6 +2832,15 @@ export const de: Messages = {
   "patron.forget.confirm":
     "{count} zurückgegebene Ausleihen jetzt vergessen? Die Namen verschwinden endgültig von dieser Karte.",
   "patron.forget.couldNotSave": "Die Einstellung konnte nicht geändert werden.",
+  "patron.mails.heading": "Mails an mich",
+  "patron.mails.pickup":
+    "Wenn ein bestelltes Exemplar bereitliegt, und bevor es zurückgeht",
+  "patron.mails.dueSoon": "Einige Tage bevor eine Ausleihe fällig ist",
+  "patron.mails.expiry": "Bevor meine Anmeldung endet",
+  "patron.mails.explain":
+    "Mahnungen und Mails zum Konto lassen sich hier nicht abschalten. Ob diese Mails überhaupt verschickt werden, entscheidet die Bibliothek.",
+  "patron.mails.couldNotSave":
+    "Die Auswahl der Mails konnte nicht geändert werden.",
   "patron.waiting.title": "Vorgemerkt",
   "patron.waiting.none": "Nichts vorgemerkt.",
   "patron.waiting.couldNotLoad":
@@ -3041,6 +3108,20 @@ export const de: Messages = {
   "bulk.chooseTag": "Schlagwort auswählen",
   "bulk.locationPrompt": "Wo stehen diese Bücher?",
   "bulk.apply": "Anwenden",
+  "bulk.setCondition": "Zustand setzen",
+  "bulk.setLending": "Verleih setzen",
+  "bulk.setFormat": "Format setzen",
+  "bulk.setPurchaseSource": "Bezugsquelle setzen",
+  "bulk.purchaseSourcePrompt": "Wo wurden diese Bücher gekauft?",
+  "bulk.setPurchasedAt": "Kaufdatum setzen",
+  "bulk.fromList": "Aus einer Liste auswählen",
+  "bulk.listLabel": "Gescannte oder eingefügte Codes",
+  "bulk.listHint":
+    "Etiketten, bisherige Nummern oder ISBNs, eine pro Zeile. Jede fügt die Exemplare, die sie bezeichnet, der Auswahl hinzu.",
+  "bulk.listTooLong": "Höchstens {max} Codes auf einmal.",
+  "bulk.listSelect": "Zur Auswahl hinzufügen",
+  "bulk.listResult": "Von der Liste bezeichnete Exemplare: {count}.",
+  "bulk.listUnknown": "Nicht gefunden: {codes}",
 
   // ── Schnellerfassung ────────────────────────────────────────────────────
   "rapid.title": "Schnellmodus",
@@ -3253,6 +3334,8 @@ export const de: Messages = {
   "copy.purchaseSourcePlaceholder": "Der Buchladen um die Ecke",
   "copy.callNumber": "Eigene Signatur dieses Exemplars",
   "copy.callNumberPlaceholder": "Leer lassen für die Signatur des Titels",
+  "copy.volume": "Band oder Teil",
+  "copy.volumePlaceholder": "Bd. 3, CD 2",
   "copy.existingNumber": "Bisherige Nummer",
   "copy.existingNumberHint":
     "Die Nummer, die schon in diesem Exemplar steht oder gestempelt ist. Ein Scan findet das Exemplar auch darüber.",
@@ -3515,6 +3598,15 @@ export const de: Messages = {
   "copies.loadFailed":
     "Die anderen Exemplare dieses Buchs konnten nicht geladen werden.",
   "copies.badge": "{count} Exemplare",
+  "copies.howMany": "Wie viele Exemplare hinzufügen",
+  "copies.addSeveral": "{count} Exemplare hinzufügen",
+  "copies.preset.heading": "Angaben für jedes neue Exemplar",
+  "copies.preset.none":
+    "Eine Lieferung erfassen? Sammlung, Lieferant, Preis und Datum einmal festlegen, und jedes hier hinzugefügte Exemplar erhält sie.",
+  "copies.preset.applies": "Jedes hier hinzugefügte Exemplar erhält: {details}",
+  "copies.preset.set": "Lieferangaben festlegen",
+  "copies.preset.edit": "Ändern",
+  "copies.preset.clear": "Leeren",
 
   // ── Weitere Bilder dieses Exemplars ─────────────────────────────────────
   "coverImages.title": "Weitere Bilder",
@@ -3694,6 +3786,23 @@ export const de: Messages = {
     "{count} Datensätze tragen eine ISBN, die nur ein Buch im Papierkorb hat, und für sie wurde nichts geschrieben. Wird es zurückgelegt oder von dem Mitglied, das es hinzugefügt hat (oder von einem Admin, wenn es niemand hinzugefügt hat), endgültig gelöscht, lassen sie sich erneut importieren:",
   "marc.resultAmbiguous":
     "{count} Datensätze passen zu zwei oder mehr Büchern in diesem Regal, und für sie wurde nichts geschrieben, statt zwischen ihnen zu raten:",
+
+  // ── Undo an import ───────────────────────────────────────────────────
+  "importBatches.title": "Einen Import zurücknehmen",
+  "importBatches.explain":
+    "Jeder CSV- oder MARC-Import, der Bücher hinzugefügt hat, der neueste zuerst. Wer einen in den Papierkorb legt, legt jedes Buch dorthin, das er hinzugefügt hat, und jedes lässt sich von dort zurückholen. Ein Buch, das er nur zugeordnet hat, war schon vorher da und bleibt. Ein Buch, das seither im Papierkorb liegt, mit einem anderen zusammengeführt oder privat gemacht wurde, zählt nicht als noch im Regal.",
+  "importBatches.none": "Noch kein Import hat Bücher hinzugefügt.",
+  "importBatches.row":
+    "{origin} am {date} von {who}: {onShelf} von {added} Büchern noch im Regal",
+  "importBatches.rowNobody":
+    "{origin} am {date}: {onShelf} von {added} Büchern noch im Regal",
+  "importBatches.trash": "Seine Bücher in den Papierkorb",
+  "importBatches.confirmTitle": "Diesen Import in den Papierkorb legen?",
+  "importBatches.confirmBody":
+    "Die {count} Bücher dieses Imports, die noch im Regal stehen, kommen in den Papierkorb, auch eines, das seither bearbeitet, beschriftet oder aufgestellt wurde. Jedes lässt sich von dort zurückholen.",
+  "importBatches.trashed": "{count} Bücher in den Papierkorb gelegt.",
+  "importBatches.trashedSomeOut":
+    "{updated} Bücher in den Papierkorb gelegt, {unchanged} wegen Ausleihe geblieben.",
 
   // ── Calibre library import ─────────────────────────────────────────
   "calibre.title": "Eine Calibre-Bibliothek übernehmen",
@@ -4000,6 +4109,7 @@ export const de: Messages = {
   "public.signIn": "Anmelden",
   "public.setUpDevice": "Dieses Gerät einrichten",
   "public.search": "In diesem Katalog suchen...",
+  "public.onTheShelfNow": "Jetzt im Regal",
   "public.searchLabel": "In diesem Katalog suchen",
   "public.resultCount": "{count} Bücher",
   "public.resultCountOne": "1 Buch",
@@ -4750,7 +4860,8 @@ export const de: Messages = {
   "stocktake.markedLost": "Als verloren markiert",
   "stocktake.foundAgain": "Wieder im Regal",
   "stocktake.search.title": "Ein Exemplar ohne Code finden",
-  "stocktake.search.label": "Ein Exemplar ohne Code: Titel, Autor oder ISBN",
+  "stocktake.search.label":
+    "Ein Exemplar ohne Code: Titel, Autor, ISBN oder Inhalt",
   "stocktake.search.submit": "Suchen",
   "stocktake.search.failed":
     "Die Suche ist fehlgeschlagen. Bitte erneut versuchen.",
@@ -5082,7 +5193,7 @@ export const de: Messages = {
   "holds.queue.confirmCancel": "Vormerkung endgültig aufheben",
   "holds.place.title": "Vormerken",
   "holds.place.search": "Titel zum Vormerken suchen",
-  "holds.place.searchPlaceholder": "Titel, Autor oder ISBN",
+  "holds.place.searchPlaceholder": "Titel, Autor, ISBN oder Inhalt",
   "holds.place.couldNotFind": "Der Katalog konnte nicht durchsucht werden.",
   "holds.place.noMatch": "Kein Exemplar passt.",
   "holds.place.place": "Vormerken",

@@ -108,6 +108,14 @@ export default function PatronRow({
           {line}
         </p>
       ))}
+      {(patron.extra_fields ?? []).map((row) => (
+        <p
+          key={row.field_id}
+          className="text-sm text-paper-700 mt-0.5 break-words dark:text-paper-300"
+        >
+          {t("patrons.extraFieldValue", { name: row.name, value: row.value })}
+        </p>
+      ))}
 
       <ExpiryLine patron={patron} today={today} />
 
@@ -123,69 +131,107 @@ export default function PatronRow({
 
       {libraryMode && <FeesBox patron={patron} mayJudge={!atStation} />}
 
-      <div className="flex flex-wrap gap-3 mt-3 text-xs">
-        <button
-          type="button"
-          disabled={isBusy}
-          onClick={() => onEdit(patron)}
-          className="text-paper-600 hover:underline disabled:opacity-40 dark:text-paper-400"
-        >
-          {t("common.edit")}
-        </button>
-        <button
-          type="button"
-          onClick={() => onOpenRecord(patron)}
-          className="text-paper-600 hover:underline dark:text-paper-400"
-        >
-          {t("patronRecord.open")}
-        </button>
-        {printsCards && (
-          <button
-            type="button"
-            disabled={isBusy}
-            onClick={() => onPrintCard(patron)}
-            className="text-paper-600 hover:underline disabled:opacity-40 dark:text-paper-400"
-          >
-            {t("cards.print")}
-          </button>
-        )}
-        <button
-          type="button"
-          disabled={isBusy}
-          onClick={() => {
-            if (
-              confirm(
-                t("cards.replaceConfirm", {
-                  name: patronFullName(patron),
-                  number: patron.card_number,
-                }),
-              )
-            ) {
-              onReplaceCard(patron);
-            }
-          }}
-          className="text-paper-600 hover:underline disabled:opacity-40 dark:text-paper-400"
-        >
-          {t("cards.replace")}
-        </button>
-        <button
-          type="button"
-          disabled={isBusy}
-          onClick={() => {
-            if (
-              confirm(
-                t("patrons.deleteConfirm", { name: patronFullName(patron) }),
-              )
-            ) {
-              onDelete(patron);
-            }
-          }}
-          className="text-danger-600 hover:underline disabled:opacity-40 dark:text-danger-300"
-        >
-          {t("common.delete")}
-        </button>
-      </div>
+      <RowActions
+        patron={patron}
+        isBusy={isBusy}
+        printsCards={printsCards}
+        onPrintCard={onPrintCard}
+        onReplaceCard={onReplaceCard}
+        onEdit={onEdit}
+        onOpenRecord={onOpenRecord}
+        onDelete={onDelete}
+      />
     </li>
+  );
+}
+
+type RowActionsProps = Pick<
+  PatronRowProps,
+  | "patron"
+  | "isBusy"
+  | "printsCards"
+  | "onPrintCard"
+  | "onReplaceCard"
+  | "onEdit"
+  | "onOpenRecord"
+  | "onDelete"
+>;
+
+/** The row's buttons. Replacing a card and deleting the patron each ask first. */
+function RowActions({
+  patron,
+  isBusy,
+  printsCards,
+  onPrintCard,
+  onReplaceCard,
+  onEdit,
+  onOpenRecord,
+  onDelete,
+}: RowActionsProps) {
+  const { t } = useTranslation();
+  return (
+    <div className="flex flex-wrap gap-3 mt-3 text-xs">
+      <button
+        type="button"
+        disabled={isBusy}
+        onClick={() => onEdit(patron)}
+        className="text-paper-600 hover:underline disabled:opacity-40 dark:text-paper-400"
+      >
+        {t("common.edit")}
+      </button>
+      <button
+        type="button"
+        onClick={() => onOpenRecord(patron)}
+        className="text-paper-600 hover:underline dark:text-paper-400"
+      >
+        {t("patronRecord.open")}
+      </button>
+      {printsCards && (
+        <button
+          type="button"
+          disabled={isBusy}
+          onClick={() => onPrintCard(patron)}
+          className="text-paper-600 hover:underline disabled:opacity-40 dark:text-paper-400"
+        >
+          {t("cards.print")}
+        </button>
+      )}
+      <button
+        type="button"
+        disabled={isBusy}
+        onClick={() => {
+          if (
+            confirm(
+              t("cards.replaceConfirm", {
+                name: patronFullName(patron),
+                number: patron.card_number,
+              }),
+            )
+          ) {
+            onReplaceCard(patron);
+          }
+        }}
+        className="text-paper-600 hover:underline disabled:opacity-40 dark:text-paper-400"
+      >
+        {t("cards.replace")}
+      </button>
+      <button
+        type="button"
+        disabled={isBusy}
+        onClick={() => {
+          if (
+            confirm(
+              t("patrons.deleteConfirm", { name: patronFullName(patron) }),
+            )
+          ) {
+            onDelete(patron);
+          }
+        }}
+        className="text-danger-600 hover:underline disabled:opacity-40 dark:text-danger-300"
+      >
+        {t("common.delete")}
+      </button>
+    </div>
   );
 }
 
@@ -207,6 +253,10 @@ function OpenLoans({ loans }: { loans: PatronLoanOut[] }) {
             >
               {loan.title}
             </Link>{" "}
+            {/* Which volume, so Bd. 1 and Bd. 3 out together read apart (ticket 867). */}
+            {loan.volume && (
+              <span className="font-medium">{loan.volume} · </span>
+            )}
             <span className="text-xs text-paper-600 dark:text-paper-400">
               {t("patrons.outSince", {
                 date: numericDate(loan.loaned_at, locale),

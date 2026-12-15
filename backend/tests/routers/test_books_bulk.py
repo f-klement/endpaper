@@ -6,13 +6,17 @@ updated/unchanged/skipped. The three-way count is the part worth pinning:
 reporting a flat success would claim work that did not happen.
 """
 
+from datetime import datetime
 from enum import StrEnum
 from typing import cast
 
 import pytest
+from sqlalchemy import func
 
-from enums import BulkAction
-from models import Book, Tag
+import accession
+import settings_store
+from enums import BulkAction, RightsBasis, SettingKey
+from models import Book, DigitalCopy, Tag, TallyMonth
 from routers import books as books_router
 from tags import MAX_TAGS_PER_BOOK
 
@@ -301,6 +305,196 @@ class TestDelete:
         assert res.json() == {"updated": 1, "unchanged": 1, "skipped": 0}
         assert db.get(Book, out["id"]).deleted_at is None
         assert db.query(Loan).filter(Loan.book_id == out["id"]).one().returned_at is None
+
+    def test_each_held_copy_trashed_is_counted_and_each_loan_of_its_file_ends_and_no_other(
+        self, client, admin, member, make_book, db
+    ):
+        """The withdrawal count and the file loans' end are made once for the
+        whole selection, so a selection of two must reach both Books, and the
+        UPDATE must reach no Book outside it. The loans are read after a restore
+        because the borrower's list hides a trashed Book's loan, ended or not."""
+        settings_store.set_value(db, SettingKey.LIBRARY_MODE, "true")
+        ebooks = [
+            make_book(admin["headers"], title=title, format="ebook", ownership="owned") for title in "ABC"
+        ]
+        for ebook in ebooks:
+            db.add(
+                DigitalCopy(
+                    book_id=ebook["id"],
+                    store_path=f"{ebook['title']}.epub",
+                    rights_basis=RightsBasis.LICENSED,
+                    copies_held=1,
+                    attested_at=datetime(2026, 11, 29),
+                )
+            )
+        db.commit()
+        loans = [
+            client.post(f"/api/digital-loans/books/{ebook['id']}", headers=member["headers"]).json()["id"]
+            for ebook in ebooks
+        ]
+
+        res = bulk(client, admin["headers"], [ebooks[0]["id"], ebooks[1]["id"]], "delete")
+
+        assert res.json() == {"updated": 2, "unchanged": 0, "skipped": 0}
+        db.expire_all()
+        withdrawn = db.query(func.sum(TallyMonth.value)).filter(TallyMonth.measure == "withdrawn").scalar()
+        for ebook in ebooks[:2]:
+            restored = client.post(f"/api/books/{ebook['id']}/restore", headers=admin["headers"])
+            assert restored.status_code == 200
+        mine = client.get("/api/digital-loans/mine", headers=member["headers"]).json()["items"]
+        assert (withdrawn, [item["id"] for item in mine]) == (2, [loans[2]])
+
+
+def _detail(client, headers, book_id, field):
+    return client.get(f"/api/books/{book_id}", headers=headers).json()[field]
+
+
+class TestCopyDetails:
+    """The batch edit of ticket 864: condition, lending, format, purchase source and date."""
+
+    @pytest.mark.parametrize(
+        ("action", "field", "value"),
+        [
+            ("set_condition", "condition", "poor"),
+            ("set_lending", "lending", "never"),
+            ("set_format", "format", "hardcover"),
+            ("set_purchase_source", "purchase_source", "Oxfam, Cowley Road"),
+            ("set_purchased_at", "purchased_at", "2024-05-01"),
+        ],
+    )
+    def test_sets_the_detail_on_each_copy_and_counts_the_rest_unchanged(
+        self, client, admin, make_book, action, field, value
+    ):
+        first = make_book(admin["headers"], title="A")
+        second = make_book(admin["headers"], title="B")
+        assert bulk(client, admin["headers"], [first["id"]], action, value).status_code == 200
+
+        res = bulk(client, admin["headers"], [first["id"], second["id"]], action, value)
+
+        assert res.json() == {"updated": 1, "unchanged": 1, "skipped": 0}
+        assert _detail(client, admin["headers"], second["id"], field) == value
+
+    @pytest.mark.parametrize(
+        ("action", "field", "value"),
+        [
+            ("set_condition", "condition", "poor"),
+            ("set_lending", "lending", "never"),
+            ("set_format", "format", "hardcover"),
+            ("set_purchase_source", "purchase_source", "Oxfam"),
+            ("set_purchased_at", "purchased_at", "2024-05-01"),
+        ],
+    )
+    def test_an_empty_value_clears_it(self, client, admin, make_book, action, field, value):
+        book = make_book(admin["headers"])
+        bulk(client, admin["headers"], [book["id"]], action, value)
+
+        res = bulk(client, admin["headers"], [book["id"]], action, "")
+
+        assert res.json()["updated"] == 1
+        assert _detail(client, admin["headers"], book["id"], field) is None
+
+    @pytest.mark.parametrize(
+        ("action", "value"),
+        [
+            ("set_condition", "mint"),
+            ("set_lending", "sometimes"),
+            ("set_format", "scroll"),
+            ("set_purchased_at", "2024-13-01"),
+            ("set_purchase_source", "x" * 121),
+        ],
+    )
+    def test_a_value_the_detail_cannot_hold_is_a_400(self, client, admin, make_book, action, value):
+        book = make_book(admin["headers"])
+
+        res = bulk(client, admin["headers"], [book["id"]], action, value)
+
+        assert res.status_code == 400, res.text
+
+
+def select(client, headers, codes):
+    return client.post("/api/books/bulk/selection", json={"codes": codes}, headers=headers)
+
+
+class TestAScannedListBecomesASelection:
+    def test_labels_and_isbns_name_their_copies_in_list_order(self, client, admin, make_book):
+        labelled = make_book(admin["headers"], ownership="owned")
+        by_isbn = make_book(admin["headers"], isbn="9780306406157")
+
+        res = select(client, admin["headers"], ["978-0-306-40615-7", accession.mint(labelled["id"])])
+
+        assert res.json() == {"book_ids": [by_isbn["id"], labelled["id"]], "unknown": []}
+
+    def test_an_existing_number_names_its_copy(self, client, admin, make_book):
+        book = make_book(admin["headers"])
+        number = {"existing_number": "K12"}
+        res = client.patch(f"/api/books/{book['id']}", json=number, headers=admin["headers"])
+        assert res.status_code == 200, res.text
+
+        assert select(client, admin["headers"], ["k12"]).json()["book_ids"] == [book["id"]]
+
+    def test_a_code_scanned_twice_selects_its_copy_once(self, client, admin, make_book):
+        book = make_book(admin["headers"], ownership="owned")
+        code = accession.mint(book["id"])
+
+        res = select(client, admin["headers"], [code, code])
+
+        assert res.json() == {"book_ids": [book["id"]], "unknown": []}
+
+    def test_codes_naming_nothing_are_returned_verbatim_beside_the_rest(self, client, admin, make_book):
+        book = make_book(admin["headers"], ownership="owned")
+
+        res = select(client, admin["headers"], ["not a code", accession.mint(book["id"]), "NOBODY1"])
+
+        assert res.json() == {"book_ids": [book["id"]], "unknown": ["not a code", "NOBODY1"]}
+
+    def test_another_members_private_copy_reads_as_unknown(self, client, admin, member, make_book):
+        private = make_book(admin["headers"], is_private=True, ownership="owned")
+        code = accession.mint(private["id"])
+        assert select(client, admin["headers"], [code]).json()["book_ids"] == [private["id"]]
+
+        res = select(client, member["headers"], [code])
+
+        assert res.json() == {"book_ids": [], "unknown": [code]}
+
+    def test_an_isbn_whose_only_copy_is_another_members_private_one_reads_as_unknown(
+        self, client, admin, member, make_book
+    ):
+        make_book(admin["headers"], isbn="9780306406157", is_private=True)
+
+        res = select(client, member["headers"], ["9780306406157"])
+
+        assert res.json() == {"book_ids": [], "unknown": ["9780306406157"]}
+
+    def test_an_isbn_selects_the_visible_copy_and_not_another_members_private_one(
+        self, client, admin, member, make_book, db
+    ):
+        public = make_book(admin["headers"], isbn="9780306406157")
+        private = make_book(admin["headers"], is_private=True)
+        db.get(Book, private["id"]).instance = db.get(Book, public["id"]).instance
+        db.commit()
+
+        res = select(client, member["headers"], ["9780306406157"])
+
+        assert res.json() == {"book_ids": [public["id"]], "unknown": []}
+
+    def test_each_isbn_of_a_list_names_only_its_own_copies(self, client, admin, make_book):
+        held = make_book(admin["headers"], isbn="9780306406157")
+
+        res = select(client, admin["headers"], ["9780306406157", "9780141036144"])
+
+        assert res.json() == {"book_ids": [held["id"]], "unknown": ["9780141036144"]}
+
+    def test_a_code_longer_than_any_scan_is_unknown_and_the_rest_still_select(self, client, admin, make_book):
+        book = make_book(admin["headers"], ownership="owned")
+        code = accession.mint(book["id"])
+        run_together = code * 8
+
+        res = select(client, admin["headers"], [run_together, code])
+
+        assert res.json() == {"book_ids": [book["id"]], "unknown": [run_together]}
+
+    def test_an_empty_list_is_rejected(self, client, admin):
+        assert select(client, admin["headers"], []).status_code == 422
 
 
 class TestPermissionsAndCounts:

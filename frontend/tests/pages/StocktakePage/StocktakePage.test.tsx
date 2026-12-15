@@ -673,7 +673,7 @@ async function search(text: string) {
   const user = userEvent.setup();
   await user.type(
     await screen.findByLabelText(
-      "A copy without a code: its title, author or ISBN",
+      "A copy without a code: its title, author, ISBN or contents note",
     ),
     text,
   );

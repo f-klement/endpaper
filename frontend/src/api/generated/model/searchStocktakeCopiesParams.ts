@@ -8,7 +8,7 @@
 
 export type SearchStocktakeCopiesParams = {
   /**
-   * Title, author or ISBN
+   * Title, author, ISBN or contents note
    * @minLength 2
    * @maxLength 200
    */

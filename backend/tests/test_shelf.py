@@ -696,316 +696,50 @@ BOOK_OWNED, UNNAMEABLE_BOOK_OWNED = _book_owned_entities()
 
 #: The archive's table list in `backup.py`, as every registry over the fourth pass keys it.
 #:
-#: One declaration naming every vocabulary and every child table, so it is
-#: reported to each of the four registries the pass feeds. Written once here
-#: rather than four times, so a comment edited inside the tuple is one key to
-#: re-read and not four.
+#: **Keyed on the book owned tables it names, not on its text**: what
+#: `_statement_at` returns for that statement, through `_archive_key`. Every
+#: registry the pass feeds reports the declaration, so a key on its whole text
+#: re-keyed four registers whenever any table joined the archive or a comment
+#: in it changed. A book owned table joining the archive still changes this
+#: key, because that is the table an archive dumps past the Shelf; a patron or
+#: vocabulary table does not. Written once here rather than four times.
 ARCHIVE_TABLES_DECLARATION: Final = (
-    "_TABLES: tuple[tuple[str, Any, Table], ...] = tuple( (name, model, Base.metadata.tables[name]) for "
-    'name, model in ( ("users", User), ("tags", Tag), # The library\'s own field definitions. No foreign '
-    "key of its own, so it # could sit anywhere before the values that reference it; here beside # "
-    "`tags`, which is the other library wide vocabulary. Deliberately # absent from `_REQUIRED_TABLES`: "
-    "an archive taken before custom fields # existed restores with none, which is the state it was "
-    'written in. ("custom_fields", CustomField), # Before books, which carry a foreign key into it. '
-    "Absent from # `_REQUIRED_TABLES` on purpose: an archive taken before collections # existed restores "
-    'with none, which is exactly the state it was # written in. ("collections", Collection), # Before '
-    "books, which carry a foreign key into it, and after users, # whom a run names. Absent from "
-    "`_REQUIRED_TABLES`: an archive taken # before harvests existed restores with none. "
-    '("harvests", Harvest), # The catalogue roster as rows. No foreign key of its own, and before # '
-    "`instances`, whose `record_typed_catalogue` names a typed row (owner, # Q219): inserted after "
-    "them, every instance naming one is refused. # # **Carried since the day the table was created.** # "
-    "`main.seed_catalogue_targets` refills the seeded rows on the next # start, so losing those costs no "
-    "lookup; a typed row an admin added # exists nowhere else, and an archive is supposed to hold the "
-    "library. # # Absent from `_REQUIRED_TABLES`: an archive written before it restores # with none, "
-    'which is the state it was written in. ("catalogue_targets", CatalogueTarget), '
-    "# Before books, each of which names its instance. Absent from # "
-    "`_REQUIRED_TABLES`; an archive taken before the split carries none, # and "
-    "`_convert_a_pre_split_archive` builds them from its books. ("
-    '"instances", Instance), ("books", Book), # Before the headings, which carry a foreign key into it. '
-    "Absent from # `_REQUIRED_TABLES`, "
-    "and an archive taken before it existed still # restores its headings: "
-    "`classification_schemes.restorable` supplies # the rows they quote. "
-    '("classification_schemes", ClassificationSchemeRow), # Straight after the books they hang off, '
-    "and deliberately absent from # `_REQUIRED_TABLES`: "
-    "an archive taken before classifications existed # restores with none, which is the state it was "
-    'written in. ("classifications", Classification), # After both parents, `books` above and '
-    "`custom_fields` further up. The # values are the half of the feature a member typed by hand, so an "
-    "# archive that carried the definitions and not these would restore a # library with every field "
-    "defined and every one of them empty, which # is the shape of failure `author_aliases` had. Absent "
-    'from # `_REQUIRED_TABLES` for the same reason as the definitions. ("custom_field_values", '
-    'CustomFieldValue), ("user_books", UserBook), # After user_books, which is the other per-member '
-    "table, and before # loans purely to keep the reading rows together. Both parents # (users, books) "
-    "are already inserted by this point, which is the # only ordering this tuple actually constrains. "
-    '("reading_progress", ReadingProgress), # Where each member\'s devices last were, after both parents. '
-    "Absent from # `_REQUIRED_TABLES`, like every table added after `FORMAT_VERSION` 1. "
-    '("kosync_documents", KosyncDocument), # Which Book each of a member\'s Readwise books is, after both '
-    "parents. # Absent from `_REQUIRED_TABLES`, like every table added after # `FORMAT_VERSION` 1. "
-    '("readwise_books", ReadwiseBook), # Before the loans, which carry a foreign key into it. The '
-    "archive is # the one place a patron's record leaves the database, and it is admin # only like the "
-    "patron routes. Absent from `_REQUIRED_TABLES`: an # archive taken before patrons existed restores "
-    "with none. # Before `patrons`, whose `category_id` points at it. Absent from # "
-    "`_REQUIRED_TABLES`: an archive taken before categories restores with # every patron "
-    'uncategorised. ("patron_categories", PatronCategory), ("patrons", Patron), '
-    "# The overdue rules, current and superseded, after both their parents. # Absent from "
-    "`_REQUIRED_TABLES`: an archive taken before them restores # with no rule, so nothing is "
-    'charged. ("fee_rules", FeeRule), '
-    "# The yearly card fee rules, current and superseded, after both their # parents. Absent from "
-    "`_REQUIRED_TABLES`: an archive taken before them # restores with no card fee rule, so no card fee "
-    'is charged. ("card_fee_rules", CardFeeRule), '
-    "# Card numbers given up when a card was replaced. No foreign key and no # patron, so anywhere; "
-    "beside `patrons` because the minter reads both. # Carried so a restore still refuses a replaced "
-    "card at the desk. Absent # from `_REQUIRED_TABLES`, like every table added after `FORMAT_VERSION` 1. "
-    '("withdrawn_card_numbers", WithdrawnCardNumber), '
-    "# A patron's own sign in and the codes the desk handed them, after both # `patrons` and `users`. "
-    "**Carried rather than dropped**, for # `password_reset_requests`' reason: an archive already holds "
-    "every # password hash in the library, so a bcrypt hash discloses nothing new, # and a restore that "
-    "emptied these would sign every patron out of an # account the desk then has to open again. A code's "
-    "digest is keyed with # `SECRET_KEY`, which no archive carries (`patron_access.code_digest`), # so it "
-    "cannot be searched offline; a restore under the same key keeps # each invite live until its own "
-    "date, and under another key ends it. # Absent from `_REQUIRED_TABLES`, like every table added after "
-    '# `FORMAT_VERSION` 1. ("patron_accounts", PatronAccount), '
-    '("patron_codes", PatronCode), '
-    "# A patron signed in, and the counts that rest and hold a name, after # `patron_accounts`. "
-    "Carried for the same reason: a restore ends every # session by the epoch already "
-    "(`auth.patron_claims`), and one that # emptied the counts would lift every hold. "
-    '("patron_sessions", PatronSession), ("patron_sign_in_failures", PatronSignInFailure), '
-    "# What staff wrote about a patron, after `patrons` and `users`. Carried, for # the reason the record "
-    "is: a note is part of it, and the admin's export # of a patron reads it (Q133). Absent from "
-    "`_REQUIRED_TABLES`, like every # table added after `FORMAT_VERSION` 1. "
-    '("patron_notes", PatronNote), '
-    '("loans", Loan), '
-    "# One charge to one patron, after `loans`, `patrons`, both rule tables # and `users`, all of which "
-    "it names. Absent from `_REQUIRED_TABLES`: an # archive taken before fees restores with none owed. "
-    '("fees", Fee), '
-    "# One payment, then each part of a fee settled, after `fees` and # `patrons`, which they name. "
-    "Absent from `_REQUIRED_TABLES`: an archive # taken before them restores every fee owed in full. "
-    '("receipts", Receipt), ("fee_settlements", FeeSettlement), '
-    "# Money given back on a fee, after `fees`, `patrons` and `users`, which # it names. Absent from "
-    "`_REQUIRED_TABLES`: an archive taken before it # restores every found copy's payment "
-    "as due back in full. "
-    '("refunds", Refund), '
-    "# The desk's loan terms, which nothing references, after # `patron_categories`, which a category's "
-    "own terms name. Absent from # `_REQUIRED_TABLES`: an archive taken before it existed restores "
-    "with # no row, which reads as `circulation.DEFAULT_RULE`. "
-    '("loan_rules", LoanRule), '
-    "# What deleted loans left, keyed on a Book id with no foreign key, so # anywhere after `books`. "
-    "Absent from `_REQUIRED_TABLES`: an archive # taken before it existed restores with no counts. "
-    '("circulation_months", CirculationMonth), # The library statistics\' event counts, which name '
-    "no row of any other # table, so anywhere. Absent from `_REQUIRED_TABLES`: an archive taken # "
-    "before they existed restores with no counts, and counting resumes at # the restore, which "
-    '`_resume_the_count` writes as the epoch. ("tally_months", TallyMonth), ("tally_days", TallyDay), '
-    '("tally_hours", TallyHour), '
-    "# The years each patron borrowed in, after `patrons`, which it names. # Absent from "
-    "`_REQUIRED_TABLES`: an archive taken before it restores # with no year. A whole year reads "
-    "`borrower_years` wherever the # tallies' epoch is before it, so an archive carrying that epoch and "
-    "no # years reads that year short and whole; with no epoch it reads the # loans kept, partial past "
-    'them. ("borrower_years", BorrowerYear), '
-    "# Searches that found nothing (Q227 B), naming no row of any other # table, so anywhere. Absent from "
-    "`_REQUIRED_TABLES`: an archive taken # before them restores with no term kept. A row past its age "
-    "restores # too, and the next prune deletes it (`tallies.forget_search_terms`). "
-    '("search_terms", SearchTerm), '
-    "# The month end snapshots and their ledger: no foreign keys, so # anywhere. Absent from "
-    "`_REQUIRED_TABLES`: an archive taken before # them restores with no history, and the next tick "
-    "takes the month # just ended. The ledger travels with the rows it vouches for, or a # restored "
-    'month would be taken twice. ("snapshot_months", SnapshotMonth), ("stock_months", StockMonth), '
-    '("register_months", RegisterMonth), ("hours_months", HoursMonth), ("balance_months", BalanceMonth), '
-    "# The visits counted at the door, after `users`, whom an entry names. # Absent from "
-    "`_REQUIRED_TABLES`: an archive taken before them # restores with no visits, which reads as no "
-    'month counted. ("visit_days", VisitDay), ("visit_months", VisitMonth), '
-    "# The yearly return's hand entry, after `users`, whom a figure names, # and its two mappings, "
-    "which name no row. Absent from # `_REQUIRED_TABLES`: an archive taken before them restores with # "
-    'nothing entered and nothing mapped. ("annual_figures", AnnualFigure), ("dbs_collections", '
-    'DbsCollection), ("closed_stacks", ClosedStack), '
-    "# After the loans it replaces for a digital "
-    "copy. Both parents are # inserted by here. Absent from `_REQUIRED_TABLES` for the reason # `quotes` "
-    'is: an older archive restores with no requests. ("access_requests", AccessRequest), # '
-    "After the loans and the patrons a request names. Absent from # `_REQUIRED_TABLES` for the reason "
-    '`quotes` is: an older archive restores # with no requests. ("loan_requests", LoanRequest), '
-    "# After the loan requests and the loans a pickup names. Absent from # `_REQUIRED_TABLES` for the "
-    'reason `quotes` is: an older archive # restores with no copy put aside. ("pickups", Pickup), '
-    "# After the pickups one names, the instances and the patrons. Absent from # `_REQUIRED_TABLES` for "
-    'the reason `quotes` is: an older archive # restores with nobody waiting. ("holds", Hold), '
-    "# After the instances and the patrons an entry names. Absent from # `_REQUIRED_TABLES` for the "
-    "reason `quotes` is: an older archive # restores with every list empty. "
-    '("patron_list_entries", PatronListEntry), '
-    "# After the patrons a refusal names. Absent from `_REQUIRED_TABLES` for # the reason `quotes` is: "
-    'an older archive restores with no refusal kept. ("refused_requests", RefusedRequest), ("notes", '
-    "Note), # After notes, which it is shaped after and has no relationship with. # Deliberately absent "
-    "from `_REQUIRED_TABLES`: an archive taken before # quotes existed restores with none, which is the "
-    'state it was written # in. ("quotes", Quote), # After the quotes it sits beside; both parents are '
-    "inserted by here. # Absent from `_REQUIRED_TABLES` for the reason `quotes` is: an archive # taken "
-    'before highlights existed restores with none. ("highlights", Highlight), # After the highlights '
-    "whose deletions it remembers; its only foreign # key is `users`. An archive that left it out would "
-    "restore a library # whose next import brings back every highlight a member deleted. # Absent from "
-    '`_REQUIRED_TABLES` for the reason `quotes` is. ("deleted_highlights", DeletedHighlight), # After '
-    "the quotes, which it sits beside for the same reason: its only # foreign key is `books`, which is "
-    "long since inserted by here. # # **Uncapped on restore, like every other table here.** # "
-    "`MAX_DIGITAL_REFERENCES_PER_BOOK` binds the two writers that add to a # library; this one "
-    "reinstates a whole database rather than adding to # one, and refusing rows would produce a restore "
-    "that silently differs # from the archive. The same bargain `classifications` records. # # Absent "
-    "from `_REQUIRED_TABLES` for the reason `quotes` is: an archive # taken before this table existed "
-    'restores with no references, which is # the state it was written in. ("digital_references", '
-    "DigitalReference), # After the file references, under the same parent, and after `users`, # which "
-    "the attestation names. The store's files are not in the archive: # the operator backs up the store. "
-    'Absent from `_REQUIRED_TABLES` for the # reason `quotes` is. ("digital_copies", DigitalCopy), '
-    "# After `books` and `users`, which it names. A loan's place is read # against the clock, so a "
-    "restored loan past its end is expired with # nothing to run. Absent from `_REQUIRED_TABLES` for the "
-    'reason `quotes` is. ("digital_loans", DigitalLoan), '
-    "# After the loans it names, so the poll still revokes a surplus LCP # licence after a restore. "
-    "Absent from `_REQUIRED_TABLES` for the reason # `quotes` is. "
-    '("lcp_surplus_licences", LcpSurplusLicence), '
-    "# Beside the file references, which it hangs off the same parent as and # sits "
-    "in the same position relative to: `books` is long since inserted # by here. A different claim about "
-    "the same Book: a reference says where # a file is and this says what a store calls the edition. # # "
-    "**Here on the day the table was created**, because the identical # omission for `author_aliases` "
-    "was silent for months and cost a restore # that produced perfectly intact books with every merge "
-    "undone. # `test_holds_every_table` reads the manifest against the metadata, so a # table left out "
-    "of this tuple now fails rather than waiting to be # noticed after a restore. # # **Uncapped on "
-    "restore, like every other table here.** # `MAX_IDENTIFIERS_PER_BOOK` binds the two writers that add "
-    "to a # library; this one reinstates a whole database rather than adding to # one, and refusing rows "
-    "would produce a restore that silently differs # from the archive. # # Absent from "
-    "`_REQUIRED_TABLES` for the reason `digital_references` is: # an archive taken before this table "
-    'existed restores with none, which # is the state it was written in. ("book_identifiers", '
-    "BookIdentifier), # Beside the identifiers, the other catalogue fact hanging off a Book. # Absent "
-    "from `_REQUIRED_TABLES` for their reason: an archive taken # before this table existed restores "
-    'with none. ("online_links", OnlineLink), # The rows naming a book\'s further images. The files ride '
-    "in the # archive's covers beside the shelf covers (`cover_store.files` lists # both), so a restore "
-    "writes each back under the name its row gives. # Absent from `_REQUIRED_TABLES` for the links' "
-    'reason: an archive taken # before this table existed restores with none. ("cover_images", '
-    "CoverImage), # A harvest's suggestions, settled ones included, since those are what # stops the "
-    "next run raising them again. After both parents, `books` # and `harvests`. Absent from "
-    "`_REQUIRED_TABLES` for the links' reason. "
-    '("pending_headings", PendingHeading), # The author merge decisions. Its only foreign key is '
-    "`users`, which is # first in "
-    "this tuple, so it could sit anywhere after that; it is here # beside the other tables that hold "
-    "what members decided rather than # what the catalogue says. # # **It was missing until "
-    "2026-08-26**, and the symptom was silent: a # restore produced a library where every merged author "
-    "had split back # into its spellings, with the books themselves perfectly intact, # because the "
-    "merges were never written to `books` in the first place. # Nothing errored, and "
-    '`docs/data-model.md` called this "the one stored # table in the feature" the whole time. '
-    "`test_holds_every_table` now # asserts that the archive's **manifest** carries every table in the # "
-    "metadata, so the next one cannot be forgotten the same way. The # manifest rather than this tuple, "
-    "because `book_tags` is in the # manifest and deliberately not here: it has no model of its own and "
-    "is # read straight from the table. # # Absent from `_REQUIRED_TABLES` for the reason `quotes` and # "
-    "`classifications` are: an archive written before this restores with # no aliases, which is the "
-    'state it was written in. ("author_aliases", AuthorAlias), # Beside the aliases, which it is keyed '
-    "the same way as and shares its # only foreign key with. A different claim about the same spelling: "
-    "an # alias says who two names mean and this says which record in an # external file one of them is. "
-    "# # **Here on the day the table was created**, because the identical # omission for "
-    "`author_aliases` was silent for months: a restore # produced a library whose books were perfectly "
-    "intact and whose author # decisions had all vanished. `test_holds_every_table` reads the # manifest "
-    "against the metadata, so a table left out of this tuple now # fails rather than waiting to be "
-    "noticed after a restore. # # Absent from `_REQUIRED_TABLES` for the reason `author_aliases` is: an "
-    "# archive written before this restores with none, which is the state it # was written in. "
-    '("author_identifiers", AuthorIdentifier), # A library\'s overlays on seeded sources, and the '
-    "history of every # source configuration change (owner, Q215: carried in the backup). No # foreign "
-    "key on either, so the position is free. Absent from # `_REQUIRED_TABLES`: an archive written before "
-    "them restores with # none, which is the state it was written in. "
-    '("catalogue_target_forks", CatalogueTargetFork), ("catalogue_roster_events", CatalogueRosterEvent), '
-    "# The sealed catalogue logins. No foreign key into the catalogue rows # they hang off, so the "
-    "position is free. # # "
-    "**This is the table that makes the archive safe to hand around, and # the one that makes a restore "
-    "onto a new machine incomplete.** The # column holds ciphertext and the key is never in the "
-    "database, so # `endpaper.json` carries a credential nobody can use without a key the # archive does "
-    "not contain. That is the whole design and it is strictly # better than the plaintext this feature "
-    "started as. # # **The same property is the trap on a machine nobody administers.** A # restore onto "
-    "a new laptop, or onto the same one after a reinstall, # brings these rows back unreadable unless "
-    "the person still has the # recovery phrase: the key lives in that machine's keychain or in a file # "
-    'under `DATA_DIR`, and neither travels in the zip. "Keep your key safe" # is not a plan for somebody '
-    "who double clicked an installer, which is # why the phrase exists at all and why the settings "
-    "screen says this # beside the field rather than only here. `RestoreResult` counts these # rows for "
-    "the reason it counts `author_aliases`: silently restoring # none leaves a library whose sources "
-    "look configured and answer with an # authentication error. # # Absent from `_REQUIRED_TABLES`, like "
-    "every table added after # `FORMAT_VERSION` 1: an archive written before this restores with none, # "
-    'which is the state it was written in. ("catalogue_credentials", CatalogueCredential), # The '
-    "household's own OPDS servers, after the credential table their # `credential_key` points into. No "
-    "foreign key in either direction, so # the position is free; here because the two are read together. "
-    "# # **The address is the library's and the login is not in this row**, so # this table restores "
-    "usefully where `catalogue_credentials` restores # unreadable: somebody who moves to a new machine "
-    "gets their servers # back and types the passwords again, which is the same bargain the # comment "
-    "above describes and a better one than losing the addresses # too. # # **An orphaned envelope is the "
-    "failure this ordering does not # prevent**, and it does not need to: an archive holding a "
-    "credential # whose server row is gone leaves a row `credentials.unreadable_sources` # reports and "
-    "`DELETE /api/settings/catalogue-sources/{source}/credential` # removes, which is exactly why that "
-    "route deliberately does not check # the roster. # # Absent from `_REQUIRED_TABLES`, like every "
-    "table added after # `FORMAT_VERSION` 1: an archive written before this restores with none, # which "
-    'is the state it was written in. ("opds_servers", OpdsServer), # The password reset requests, whose '
-    "only foreign key is `users`, first # in this tuple. Here rather than beside the other per member "
-    "tables # because it is not about the catalogue at all: it is the record of who # approved a "
-    "member's way back into their account, which is the half of # that flow the member reads. # # "
-    "**Carried rather than dropped**, and the pending rows come with it. An # archive already holds "
-    "every password hash in the library, so a hash of # a code that stops working within the hour "
-    "discloses nothing new, and a # restore that silently emptied this table would take away the record "
-    'a # member is entitled to read back. # # **This module is the exception to "only a member starts a '
-    'reset", and # it is named at every site that states the rule.** `restore` writes # these rows '
-    "through `table.insert()` from the archive, so an archive # can carry an approved request. That "
-    "widens nothing: a restore replaces # every password hash in the library in the same transaction, so "
-    "# whoever can hand one to this route already holds every account. # # Absent from "
-    '`_REQUIRED_TABLES`, like every table added after # `FORMAT_VERSION` 1. ("password_reset_requests", '
-    "PasswordResetRequest), # Joined scanning stations. Foreign keys to `users` only. Carried so # the "
-    "admin's list can name what a restore ended; inert, because the # restore moves the token epoch, "
-    "which kills every station token and # every code still showing (`stations.redeem` refuses an old "
-    "epoch). # Absent from `_REQUIRED_TABLES`, like every table added after # `FORMAT_VERSION` 1. "
-    '("stations", Station), '
-    "# Devices waiting for an admin to type their code. No foreign key. # Carried for the table's sake "
-    "and inert, as `stations` is: the # restore moves the token epoch, and `stations.waiting` and # "
-    "`stations.answer` refuse an ask from an earlier one. Absent from # `_REQUIRED_TABLES`, like every "
-    'table added after `FORMAT_VERSION` 1. ("device_asks", DeviceAsk), '
-    "# Printers declared on a station. A foreign key to `stations` only, so # after it. Carried so a "
-    "restore keeps what an admin named and loaded; # inert while its station is, which the restore ends "
-    "with the epoch. # Absent from `_REQUIRED_TABLES`, like every table added after # `FORMAT_VERSION` "
-    '1. ("printers", Printer), '
-    "# The proxies allowed to ask the patron validation door. No foreign # key. Carried with the "
-    "digest of each secret, so a restore keeps every # proxy answering without a new secret in its "
-    "configuration; the digest # opens nothing, since the door compares a presented secret against "
-    "it. # Absent from `_REQUIRED_TABLES`, like every table added after # `FORMAT_VERSION` 1. "
-    '("validation_callers", ValidationCaller), '
-    "# Stocktakes and the codes scanned during an open one. Foreign keys to # `users`, `collections` and "
-    "to each other, so after `stations` and in # this order. A sighting stores a code, never a book id, "
-    "so nothing # here depends on `books`. Absent from `_REQUIRED_TABLES`, like every # table added "
-    'after `FORMAT_VERSION` 1. ("stocktakes", Stocktake), ("stocktake_sightings", StocktakeSighting), '
-    "# Members' own logins elsewhere, sealed. Its only foreign key is # `users`. "
-    "**Carried for `catalogue_credentials`' reason and with its # cost**: the archive holds ciphertext "
-    "and never the key, so a restore # onto a machine without that key brings each token back "
-    "unreadable, # and its member enters it again on their account page. Absent from # "
-    '`_REQUIRED_TABLES`, like every table added after `FORMAT_VERSION` 1. ("member_logins", '
-    "MemberLogin), # The records a harvester was told have gone. No foreign key, by design: # a "
-    "tombstone outlives its Book. Carried so a restore keeps telling a # harvester what it told it "
-    "before, and `harvest.wholesale` adds one for # every record the restore itself takes away. Absent "
-    'from # `_REQUIRED_TABLES`, like every table added after `FORMAT_VERSION` 1. ("oai_tombstones", '
-    "OaiTombstone), "
-    "# The local copy of each subject vocabulary, which could be fetched # again and is carried "
-    "anyway (owner, 2026-11-20): a restore onto a # machine with no route to the DNB or id.loc.gov "
-    "still answers every # lookup, and the copy is the release the library catalogued against # "
-    "rather than whatever the source publishes on the day of the restore. # # **What it costs is "
-    "size**: both vocabularies loaded are of the order # of a million label rows, so "
-    "`vocabulary_labels` is in `_LINES` and is # never held whole. Rows of a load in progress ride "
-    "too, and the next # load of that vocabulary removes them. No foreign key either way, so # the "
-    "position is free. Absent from `_REQUIRED_TABLES`, like every table # added after "
-    '`FORMAT_VERSION` 1. ("vocabulary_copies", '
-    'VocabularyCopy), ("vocabulary_labels", VocabularyLabel), '
-    "# The library's wording of its mail, after `users`, whom a row names. # Absent from "
-    "`_REQUIRED_TABLES`, like every table added after # `FORMAT_VERSION` 1. A restored row a "
-    "build cannot send is listed and # skipped by `mail_text.voice`, which checks every row it "
-    'loads. ("mail_text_overrides", MailTextOverride), '
-    "# The print queue (ticket 825): each role's layout, the printers # holding it, then the jobs and "
-    "the ids each prints, after every table # those name. Carried so a restore keeps the holders an "
-    "admin chose and # a week of reprints; a claim's lease runs out on its own. Absent from # "
-    "`_REQUIRED_TABLES`, like every table added after `FORMAT_VERSION` 1. "
-    '("print_role_layouts", PrintRoleLayout), ("role_holders", RoleHolder), ("print_jobs", PrintJob), '
-    '("print_job_items", PrintJobItem), '
-    "# Desk hold codes (Q137), after `patrons`, whom a row names. Carried # for the table's sake and "
-    "inert: every row ends ten minutes after it # was made, long before an archive is restored. Absent "
-    "from # `_REQUIRED_TABLES`, like every table added after `FORMAT_VERSION` 1. "
-    '("desk_hold_codes", DeskHoldCode), '
-    "# The notices mailed to each patron (ticket 891), after `patrons`, whom # a row names. Absent "
-    "from `_REQUIRED_TABLES`, like every table added # after `FORMAT_VERSION` 1. "
-    '("patron_messages", PatronMessage), '
-    "# Reports of a problem with a record (ticket 887), after `books` and # `patrons`, which a row "
-    "names. Absent from `_REQUIRED_TABLES`, like # every table added after `FORMAT_VERSION` 1. "
-    '("record_reports", RecordReport), '
-    '("settings", Setting), ) )'
+    "_TABLES names the book owned tables book_identifiers, classifications, cover_images, "
+    "custom_field_values, digital_copies, digital_references, instances, online_links, pending_headings"
 )
+
+#: The name `backup.py` binds its table list to, which `_archive_key` keys on.
+_ARCHIVE_NAME: Final = "_TABLES"
+
+
+def _archive_key(statement: ast.stmt) -> str | None:
+    """The key of the archive's table list, or `None` for any other statement.
+
+    The list is an assignment to `_ARCHIVE_NAME`, and the tables it names are
+    its string literals, read off the `ast` so a comment inside it is no part
+    of the key. Of those, only the ones `BOOK_OWNED_TABLES` or
+    `DESCRIBING_TABLES` hold are kept. Renaming the list falls back to the
+    whole statement, which no entry is keyed on, so the rename reds loudly.
+    What the key no longer sees is the rest of the statement: an archive list
+    that started reading rows at import would keep its key, which takes a
+    deliberate edit to a declaration and is left to review.
+    """
+    if isinstance(statement, ast.Assign):
+        targets = statement.targets
+    elif isinstance(statement, ast.AnnAssign):
+        targets = [statement.target]
+    else:
+        return None
+    if not any(isinstance(target, ast.Name) and target.id == _ARCHIVE_NAME for target in targets):
+        return None
+    named = {
+        node.value
+        for node in ast.walk(statement)
+        if isinstance(node, ast.Constant) and isinstance(node.value, str)
+    }
+    held = sorted(named & (BOOK_OWNED_TABLES | DESCRIBING_TABLES))
+    return "_TABLES names the book owned tables " + ", ".join(held)
+
 
 # ── The allowlist, and how to add to it ──────────────────────────────────────
 #
@@ -2328,22 +2062,32 @@ RELATIONSHIP_READERS: Final = {
         ),
         (
             "return ( db.query(Pickup) .join(Book, Pickup.book_id == Book.id) "
-            ".options(joinedload(Pickup.book)) "
-            ".filter(Pickup.loaned_to_patron_id.isnot(None), Book.deleted_at.is_(None)) )",
-            "a loader option on the pickup notices' own root, whose rows the join above chose and "
+            ".join(Patron, Pickup.loaned_to_patron_id == Patron.id) .options(joinedload(Pickup.book)) "
+            ".filter(Patron.wants_pickup_mail.is_(True), Book.deleted_at.is_(None)) )",
+            "a loader option on the pickup notices' own root, whose rows the joins above chose and "
             "`lending.ready_on_the_counter` and `lending.lapsing_on_the_counter` only narrow. It says "
             "how to load the Book of each copy put aside for a patron and chooses no row itself.",
         ),
         (
             "return ( db.query(Loan) .join(Book, Loan.book_id == Book.id) "
-            ".options(joinedload(Loan.book)) "
+            ".join(Patron, Loan.loaned_to_patron_id == Patron.id) .options(joinedload(Loan.book)) "
             ".filter( *_open_loan_clauses(), Loan.due_at > now, "
             "Loan.due_at <= now + timedelta(days=days), "
-            "Loan.loaned_to_patron_id.isnot(None), Loan.in_building.is_(False), "
+            "Patron.wants_due_soon_mail.is_(True), Loan.in_building.is_(False), "
             "Loan.due_soon_notified_at.is_(None) | (Loan.renewed_at > Loan.due_soon_notified_at), ) "
             ".order_by(Loan.loaned_to_patron_id, Loan.due_at, Loan.id) .all() )",
-            "a loader option on the due soon notice's own selection, whose rows the join above chose. "
+            "a loader option on the due soon notice's own selection, whose rows the joins above chose. "
             "It says how to load the Book of each loan a patron holds and chooses no row itself.",
+        ),
+    ],
+    "routers/imports.py": [
+        (
+            "return [ ImportBatchOut( id=batch.id, origin=batch.origin, run_by=username, "
+            "started_at=batch.started_at, books_added=batch.books_added, "
+            "books_on_shelf=on_shelf.get(batch.id, 0), ) for batch, username in rows ]",
+            "`batch` is an `ImportBatch` and `books_added` its integer column, the count at the "
+            "import's commit. Not a relationship: a column sharing the name of `User.books_added`. "
+            "The Books the batch still has are counted through `Shelf.seen_by` above it.",
         ),
     ],
     "schemas/book.py": [
@@ -2372,7 +2116,8 @@ def _statement_at(source: str, line: int) -> str:
 
     **What this returns is a key rather than source**, and a compound statement
     flattens to something no parser would take back. That costs nothing: it is
-    only ever compared.
+    only ever compared. The archive's table list is the one statement keyed on
+    something else, the book owned tables it names (`_archive_key`).
     """
     tree = ast.parse(source)
     widest = None
@@ -2385,6 +2130,8 @@ def _statement_at(source: str, line: int) -> str:
             widest = node
     if widest is None:
         return ""
+    if (archive := _archive_key(widest)) is not None:
+        return archive
     return " ".join((ast.get_source_segment(source, widest) or "").split())
 
 
@@ -3853,6 +3600,21 @@ class TestTheShelfIsTheOnlyWayIn:
         # The entry written for the narrowed statement, against the widened one.
         assert _entries_off_their_statements(widened, [2], [(statement, "why")])
 
+    def test_the_archive_list_is_keyed_on_the_book_owned_tables_it_names(self):
+        """A patron table or a comment joining the archive keeps its key; a book owned table changes it."""
+
+        def archive(*pairs: str) -> str:
+            return f"_TABLES = tuple(\n    (name, model) for name, model in ({', '.join(pairs)},)\n)\n"
+
+        before = _statement_at(archive('("books", Book)', '("instances", Instance)'), 1)
+        patron = archive('("books", Book)', '("patron_fields", PatronField)', '("instances", Instance)')
+        commented = archive('("books", Book)', '# why\n    ("instances", Instance)')
+        owned = archive('("books", Book)', '("cover_images", CoverImage)', '("instances", Instance)')
+
+        assert _statement_at(patron, 1) == before
+        assert _statement_at(commented, 1) == before
+        assert _statement_at(owned, 1) != before
+
     #: Shapes that must be reported, and by which rule.
     #:
     #: **Asserted per rule, not with `or`.** The first version of this test used
@@ -5221,15 +4983,18 @@ class TestTheShelfIsTheOnlyWayIn:
         # must see a loan of a copy no Shelf would show the admin marking it, a
         # member's private one included. A boolean out, never an id or a count.
         assert len(calls["lent_from"]) == 1, calls
-        # **Four: `Loans.lent_to_patron` in `lending.py` over the Shelf's, and
-        # its three callers in `routers/patron.py`, the card, the renewal and
-        # the late loans on the patron's own fees.**
+        # **Five: `Loans.lent_to_patron` in `lending.py` over the Shelf's, and
+        # its four callers in `routers/patron.py`, the card, the renewal, the
+        # late loans on the patron's own fees and the due dates feed.**
         # Both share the name, so the attribute match counts the wrapper and
-        # the Shelf together. Each takes the patron id from `_signed_in` alone,
-        # never from the request, since the shelf carries private and trashed
-        # copies with no member viewer. A caller handed an id from a path or a
-        # body would read another patron's loans.
-        assert len(calls["lent_to_patron"]) == 4, calls
+        # the Shelf together. The first three take the patron id from
+        # `_signed_in` alone. The feed is the one caller with no session: its
+        # patron is the account the secret's digest names
+        # (`patron_access.feed_account`), and still never an id from the
+        # request. The shelf carries private and trashed copies with no member
+        # viewer, so a caller handed an id from a path or a body would read
+        # another patron's loans.
+        assert len(calls["lent_to_patron"]) == 5, calls
         # **Four: `analytics._library`, which takes the restricted copies off for
         # a member, `snapshots._take_stock`**,
         # which writes no reader's figure and marks each cell `restricted` so a

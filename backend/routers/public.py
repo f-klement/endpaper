@@ -64,7 +64,7 @@ import openurl
 import settings_store
 import tallies
 from bibliographic import as_doi
-from dependencies import DbSession, Paging, RowId, TagIdList, row_ids
+from dependencies import DbSession, LanguageList, Paging, RowId, TagIdList, row_ids
 from enums import BookFormat, BookIdentifierScheme, BookSort, CollectionAccess
 from lending import unavailable_on
 from models import SERIES_NAME_MAX, Book, Collection
@@ -157,6 +157,7 @@ router = APIRouter(tags=["public"])
     response_model_exclude_unset=True,
     summary="Search the published catalogue",
 )
+@refuses(404)
 def list_public_books(
     db: DbSession,
     paging: Paging,
@@ -164,7 +165,11 @@ def list_public_books(
     tags: TagIdList = None,
     format: Annotated[BookFormat | None, Query()] = None,
     series: Annotated[str | None, Query(max_length=SERIES_NAME_MAX)] = None,
+    language: LanguageList = None,
     sort: Annotated[PublicBookSort, Query()] = PublicBookSort.TITLE_ASC,
+    copy_in: Annotated[
+        bool, Query(description="Only the titles with an owned copy in now, while availability is shown.")
+    ] = False,
 ) -> Page[LibraryBookOut]:
     """One page of the published catalogue, a row per title (owner, Q63 of
     ticket 825), as the catalogue in the building has: `total` counts titles.
@@ -188,12 +193,23 @@ def list_public_books(
     are a subset: `BookSort.NEWEST` orders by `added_at`, which is withheld, and
     a sort over a withheld column hands back the whole ordering of that column
     in one request. See `schemas/public.py`.
+
+    **`copy_in` answers only while availability is shown**, and is otherwise
+    the availability route's own 404: a filter keeping the titles with a copy
+    in reads exactly what that switch withholds, one query at a time. It is
+    the station's filter (`routers/visit.py`), so the two cannot disagree.
+    `language` is the record's own field, which `PublicBookOut` publishes;
+    it repeats, since one language may be stored under several codes.
     """
+    if copy_in:
+        availability_switch(db)
     filters = BookFilters(
         q=q,
         tag_ids=row_ids(tags, field="tags"),
         format=format,
         series=series,
+        language=language,
+        copy_in=copy_in,
     )
 
     books, total = (

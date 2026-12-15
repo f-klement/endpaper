@@ -407,9 +407,10 @@ def redeem_reset(db: Session, code: str, password: str, now: datetime) -> Patron
     to the holder of a live code. Spent by compare and set, as an invite is, so
     two tabs racing with one code set one password. Ends every session of the
     account and clears its sign in rest and hold (826 design, section 5: a
-    held name's remedy is this), and ends the patron's other unused codes,
-    which asking for one left live (`issue_code`). `password_set_via` says
-    `desk` for a code the desk issued and `mail` for one the patron asked for.
+    held name's remedy is this), ends the patron's other unused codes,
+    which asking for one left live (`issue_code`), and ends its due dates
+    feed (`open_feed`). `password_set_via` says `desk` for a code the desk
+    issued and `mail` for one the patron asked for.
     """
     row = _live_code(db, code_digest(code), PatronCodePurpose.RESET, now)
     account = account_of(db, row.patron_id) if row is not None else None
@@ -426,6 +427,7 @@ def redeem_reset(db: Session, code: str, password: str, now: datetime) -> Patron
     account.password_set_at = now
     via = PasswordSetVia.MAIL if _asked_by_patron(row) else PasswordSetVia.DESK
     account.password_set_via = via.value
+    account.due_feed_digest = None
     # Marked used rather than deleted, so a spent mail still holds
     # `RESET_MAIL_EVERY`'s quiet until the purge.
     db.execute(
@@ -1280,10 +1282,60 @@ def end(db: Session, session: PatronSession, now: datetime) -> None:
     logger.info("Patron session id %d signed out", session.id, extra=logs.event("patron_sign_out.succeeded"))
 
 
+# ── The due dates feed (ticket 881) ───────────────────────────────────────────
+
+
+def open_feed(db: Session, account: PatronAccount) -> str:
+    """A new secret for the account's due dates feed, ending the one before. Commits.
+
+    **A calendar app cannot sign in**, so the secret in the feed's address is
+    the whole credential, as a station's is. 256 random bits, kept as a
+    SHA-256 (`models.PatronAccount.due_feed_digest`); the plaintext is in the
+    one answer that asks for it and nowhere here. A password change or reset
+    ends it, and the desk closing the account deletes it with the row.
+    """
+    secret = secrets.token_urlsafe(32)
+    account.due_feed_digest = _unkeyed_digest(secret)
+    db.commit()
+    logger.info(
+        "Patron account id %d opened a due dates feed",
+        account.id,
+        extra=logs.event("patron_feed.opened", patron_account_id=account.id),
+    )
+    return secret
+
+
+def close_feed(db: Session, account: PatronAccount) -> None:
+    """End the account's due dates feed, so its address answers nothing from now on. Commits."""
+    account.due_feed_digest = None
+    db.commit()
+    logger.info(
+        "Patron account id %d closed its due dates feed",
+        account.id,
+        extra=logs.event("patron_feed.closed", patron_account_id=account.id),
+    )
+
+
+def feed_account(db: Session, secret: str) -> PatronAccount | None:
+    """The account whose due dates feed this secret opens, or None: one indexed read of its digest."""
+    digest = _unkeyed_digest(secret)
+    return db.scalars(select(PatronAccount).where(PatronAccount.due_feed_digest == digest)).one_or_none()
+
+
+def _unkeyed_digest(secret: str) -> str:
+    """SHA-256 of a secret made here, for a feed's address and a validation caller alike.
+
+    **No key and no bcrypt**: each secret is 256 random bits, so preimage
+    resistance alone keeps a database copy from opening anything, and a
+    lookup by digest stays one indexed read.
+    """
+    return hashlib.sha256(secret.encode()).hexdigest()
+
+
 def change_password(
     db: Session, session: PatronSession, old: str, new: str, now: datetime
 ) -> SignInRefused | Refused | None:
-    """Set a new password, given the old one; ends every other session. Commits.
+    """Set a new password, given the old one; ends every other session and the due dates feed. Commits.
 
     **The old password is guessed against the name's own counts**
     (`check_own_password`). A new password meets the join's rules (`password_refusal`).
@@ -1301,6 +1353,7 @@ def change_password(
     account.password_hash = hash_password(new)
     account.password_set_at = now
     account.password_set_via = PasswordSetVia.SELF.value
+    account.due_feed_digest = None
     db.execute(
         update(PatronSession)
         .where(
@@ -1630,7 +1683,7 @@ def add_caller(
     if (db.scalar(select(func.count()).select_from(ValidationCaller)) or 0) >= MAX_CALLERS:
         return "too_many"
     secret = secrets.token_urlsafe(32)
-    caller = ValidationCaller(name=name, secret_hash=_caller_digest(secret), created_at=now)
+    caller = ValidationCaller(name=name, secret_hash=_unkeyed_digest(secret), created_at=now)
     db.add(caller)
     try:
         db.commit()
@@ -1655,7 +1708,7 @@ def remove_caller(db: Session, caller_id: int) -> bool:
 
 def caller_for(db: Session, secret: str) -> ValidationCaller | None:
     """The caller this secret is, or None: one indexed read of its digest."""
-    digest = _caller_digest(secret)
+    digest = _unkeyed_digest(secret)
     return db.scalars(select(ValidationCaller).where(ValidationCaller.secret_hash == digest)).one_or_none()
 
 
@@ -1725,10 +1778,6 @@ def _door_refused(caller: ValidationCaller, reason: str) -> DoorAnswer:
         extra=logs.event("patron_validation.refused", caller_id=caller.id, reason=reason),
     )
     return DoorAnswer(valid=False)
-
-
-def _caller_digest(secret: str) -> str:
-    return hashlib.sha256(secret.encode()).hexdigest()
 
 
 def _door_account(db: Session, name: str) -> PatronAccount | None:

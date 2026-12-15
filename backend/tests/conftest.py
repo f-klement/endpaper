@@ -618,6 +618,67 @@ def _refuse_the_short_session(session: pytest.Session, lines: list[str]) -> None
     session.exitstatus = pytest.ExitCode.TESTS_FAILED
 
 
+# ── The gate's shards ─────────────────────────────────────────────────────────
+
+
+def pytest_addoption(parser: pytest.Parser) -> None:
+    parser.addoption(
+        "--gate-shard",
+        metavar="K/N",
+        help="run only shard K of N of this collection, dealt out by test file (the merged gate)",
+    )
+
+
+def deal(sizes: dict[str, int], shards: int) -> list[set[str]]:
+    """Each test file in exactly one of `shards` hands of about equal bytes.
+
+    Largest first, each to the hand holding the fewest bytes so far, ties by
+    path, so every worker of every shard deals the same files the same way.
+    Size stands in for a file's time.
+    """
+    hands: list[set[str]] = [set() for _ in range(shards)]
+    loads = [0] * shards
+    for path in sorted(sizes, key=lambda each: (-sizes[each], each)):
+        lightest = loads.index(min(loads))
+        hands[lightest].add(path)
+        loads[lightest] += sizes[path]
+    return hands
+
+
+#: The collected tests the gate's deal sent to another shard.
+_DEALT_AWAY: list[pytest.Item] = []
+
+
+def _keep_this_shard(config: pytest.Config, items: list[pytest.Item]) -> list[pytest.Item]:
+    """Keep only shard K of N of the collection, under `--gate-shard K/N`.
+
+    **The population is pytest's own collection, in the pod**: a deal from a
+    file listing on the host missed any file pytest collects under a rule the
+    listing did not spell, and that file then ran in no shard on a GREEN gate.
+    **The rest is dealt away rather than deselected**, and kept in
+    `_DEALT_AWAY` by the caller, so the coverage register's guard still judges the whole
+    collection in the one shard it runs in: a deselected file reads as a
+    narrowing, which turns its whole run assertion into a skip in every shard.
+    """
+    asked = config.getoption("gate_shard")
+    if not asked:
+        return []
+    shard, _, shards = asked.partition("/")
+    if not (shard.isdigit() and shards.isdigit() and 1 <= int(shard) <= int(shards)):
+        raise pytest.UsageError(f"--gate-shard takes K/N with 1 <= K <= N, such as 1/2; got {asked!r}")
+    sizes = {str(item.path): item.path.stat().st_size for item in items}
+    mine = deal(sizes, int(shards))[int(shard) - 1]
+    away = [item for item in items if str(item.path) not in mine]
+    items[:] = [item for item in items if str(item.path) in mine]
+    return away
+
+
+@pytest.fixture
+def dealt_away() -> list[pytest.Item]:
+    """The collected tests another gate shard runs, for the coverage register's census."""
+    return list(_DEALT_AWAY)
+
+
 #: Every nodeid this run dropped after collecting it.
 #:
 #: **One cause agnostic hook rather than a list of flags.** `-k`, `-m`,
@@ -1204,7 +1265,9 @@ def a_crashing_route_fails_its_test(request: pytest.FixtureRequest) -> Iterator[
 
 
 def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
-    """Skip a `sqlite_only` test on any other engine, with the reason it gives.
+    """Keep a gate shard's share, and skip a `sqlite_only` test on any other engine.
+
+    The share is `_keep_this_shard`'s. The skip carries the reason the mark gives.
 
     `tests/sqlite_only.py` says what the mark means and why there is no Postgres
     counterpart. On SQLite this adds nothing, so the default run collects and
@@ -1218,6 +1281,7 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
     as its timeout marker. A test carrying its own marker keeps it: that site
     already decided its ceiling.
     """
+    _DEALT_AWAY.extend(_keep_this_shard(config, items))
     ceiling = deep_property_ceiling(config.getoption("timeout"), hypothesis_settings().max_examples)
     for item in items:
         if (

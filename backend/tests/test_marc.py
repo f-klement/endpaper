@@ -101,6 +101,7 @@ def a_book(**overrides):
         "publisher": None,
         "year": None,
         "description": None,
+        "contents_note": None,
         "language": None,
         "page_count": None,
         "series_name": None,
@@ -234,6 +235,10 @@ class TestEveryFieldMapsBothWays:
 
     def test_the_page_count_survives(self):
         assert round_trip(page_count=352).page_count == 352
+
+    def test_the_contents_note_survives(self):
+        note = "Stoner ; Butcher's Crossing"
+        assert round_trip(contents_note=note).contents_note == note
 
     def test_the_description_survives(self):
         assert round_trip(description="A summary.").description == "A summary."

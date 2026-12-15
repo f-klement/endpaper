@@ -136,6 +136,7 @@ export default function BookDetail({ currentUser }: BookDetailProps) {
     users,
     locations,
     collections,
+    collectionsLoaded,
     isReserved,
     needsApproval,
     isReadingRoom,
@@ -153,7 +154,13 @@ export default function BookDetail({ currentUser }: BookDetailProps) {
   const progress = useBookProgress(bookId);
   const kosync = useBookKosync(bookId);
   const enrichment = useBookEnrichment(bookId);
-  const copies = useBookCopies(bookId);
+  // Without the copy's own collection, which `FilingSection` adds: a new copy
+  // is filed only where this member may file one.
+  const fileable = fileableCollections(collections, currentUser.is_admin);
+  const copies = useBookCopies(bookId, currentUser.id, {
+    collections: fileable,
+    loaded: collectionsLoaded,
+  });
   const files = useBookFiles(bookId);
   const coverImages = useBookCoverImages(bookId);
   const customFields = useBookCustomFields(bookId);
@@ -292,6 +299,11 @@ export default function BookDetail({ currentUser }: BookDetailProps) {
               error={copies.error}
               listError={copies.listError}
               onAdd={copies.add}
+              canAdd={copies.canAdd}
+              preset={copies.preset}
+              isPresetSet={copies.isPresetSet}
+              collections={fileable}
+              onSetPreset={copies.setPreset}
             />
 
             {/* In this group because a file location is a fact about this
@@ -795,12 +807,37 @@ interface AboutSectionProps {
 }
 
 /**
- * The catalogue's blurb and categories.
+ * The catalogue's blurb, contents note and categories.
  *
  * Drawn only when the catalogue knows something. Unlike the other five
- * sections it offers no action of its own, so with no blurb and no categories
+ * sections it offers no action of its own, so with none of the three
  * its handle would open onto nothing.
  */
+/**
+ * One free text note of the record under its heading, or nothing where it is
+ * blank. `whitespace-pre-line`, as the public record page's `Note` has, so a
+ * member and a visitor see the line breaks of one note alike.
+ */
+function AboutNote({
+  heading,
+  text,
+}: {
+  heading: string;
+  text: string | null | undefined;
+}) {
+  if (!text) return null;
+  return (
+    <div>
+      <p className="text-sm font-semibold text-paper-700 mb-1 dark:text-paper-200">
+        {heading}
+      </p>
+      <p className="text-sm text-paper-600 leading-relaxed whitespace-pre-line dark:text-paper-300">
+        {text}
+      </p>
+    </div>
+  );
+}
+
 function AboutSection({ book, sections }: AboutSectionProps) {
   const { t } = useTranslation();
 
@@ -812,16 +849,8 @@ function AboutSection({ book, sections }: AboutSectionProps) {
       isOpen={sections.isOpen("about")}
       onToggle={() => sections.toggle("about")}
     >
-      {book.description && (
-        <div>
-          <p className="text-sm font-semibold text-paper-700 mb-1 dark:text-paper-200">
-            {t("book.description")}
-          </p>
-          <p className="text-sm text-paper-600 leading-relaxed dark:text-paper-300">
-            {book.description}
-          </p>
-        </div>
-      )}
+      <AboutNote heading={t("book.description")} text={book.description} />
+      <AboutNote heading={t("book.contentsNote")} text={book.contents_note} />
 
       {book.categories && book.categories.length > 0 && (
         <div>

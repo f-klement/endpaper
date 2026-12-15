@@ -35,6 +35,7 @@ export interface VisitBookOut {
   call_numbers?: CopyCallNumberOut[];
   categories?: string[];
   classifications?: PublicClassificationOut[];
+  contents_note?: string | null;
   copies?: number;
   copies_in?: number;
   cover_url?: string | null;

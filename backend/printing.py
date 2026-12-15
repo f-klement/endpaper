@@ -14,7 +14,8 @@ or a member demoted after the assignment stops the delivery at once, without a
 second rule to keep in step.
 
 The only writer of `print_role_layouts`, `role_holders`, `print_jobs` and
-`print_job_items`, apart from the cascades the schema declares and a restore.
+`print_job_items`, apart from the cascades the schema declares, a restore, and
+the erasure deleting a patron's items (`patron_data`).
 """
 
 import logging

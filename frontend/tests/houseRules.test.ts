@@ -4934,6 +4934,14 @@ function importedFrom(path: string, source: string, subject: string): string[] {
   const refuse = (what: string): never => {
     throw new Error(`${path} reaches ${subject} by ${what}`);
   };
+  // **Only a module whose text holds the subject's file name is parsed.** A
+  // specifier is relative and names the file itself, never a directory index
+  // (`resolvedFrom`), so a module without that name in its text imports
+  // nothing from it. Parsing every module of both trees put the arms reading
+  // the whole tree past vitest's five seconds on a starved node.
+  const file = subject.slice(subject.lastIndexOf("/") + 1);
+  const fileName = file.replace(/\.(?:ts|tsx)$/, "");
+  if (!source.includes(fileName)) return names;
   walk(parseAst(source, { lang: langOf(path) }), (value) => {
     const from = isNode(value.source) ? text(value.source.value) : null;
     const specifiers = value.specifiers;

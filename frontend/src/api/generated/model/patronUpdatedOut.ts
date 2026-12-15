@@ -8,6 +8,7 @@
 import type { ContactNotice } from "./contactNotice.ts";
 import type { PatronAccountOut } from "./patronAccountOut.ts";
 import type { PatronCodeStateOut } from "./patronCodeStateOut.ts";
+import type { PatronFieldValueOut } from "./patronFieldValueOut.ts";
 import type { PatronLoanOut } from "./patronLoanOut.ts";
 
 /**
@@ -24,6 +25,7 @@ export interface PatronUpdatedOut {
   email?: string | null;
   enrolled_at: string;
   expires_on?: string | null;
+  extra_fields?: PatronFieldValueOut[];
   fee_exempt?: boolean | null;
   forgets_returned_loans?: boolean;
   given_names?: string | null;
@@ -34,6 +36,10 @@ export interface PatronUpdatedOut {
   open_loans?: PatronLoanOut[];
   phone?: string | null;
   postcode?: string | null;
+  preferred_name?: string | null;
   street?: string | null;
   surname: string;
+  wants_due_soon_mail?: boolean;
+  wants_expiry_mail?: boolean;
+  wants_pickup_mail?: boolean;
 }

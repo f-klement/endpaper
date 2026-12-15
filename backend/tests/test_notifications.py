@@ -2527,6 +2527,21 @@ class TestThePatronsOwnNotice:
         assert ("Emma" in household, "Diary" in household) == (True, False)
 
     @pytest.mark.asyncio
+    async def test_a_patron_who_turned_off_every_courtesy_mail_is_still_mailed_the_overdue_notice(
+        self, patron_mail_on, lend_to_patron, sent_mail
+    ):
+        """The overdue notice has no switch (owner, Q364): the library chases a late loan."""
+        loan = lend_to_patron(name="Ada", email="ada@example.org", title="Dune")
+        patron = patron_mail_on.get(Patron, loan.loaned_to_patron_id)
+        patron.wants_pickup_mail = patron.wants_due_soon_mail = patron.wants_expiry_mail = False
+        patron_mail_on.commit()
+
+        await notifications.run_digest(patron_mail_on)
+
+        mailed = {config.recipients: body for config, _subject, body, _thread in sent_mail}
+        assert "Dune" in mailed[("ada@example.org",)]
+
+    @pytest.mark.asyncio
     async def test_a_patron_with_no_address_is_reported_and_left_unstamped(
         self, db, patron_mail_on, lend_to_patron, sent_mail
     ):
@@ -3417,6 +3432,21 @@ class TestTheReadyNoticeSelection:
 
         assert notifications.ready_for_patrons(db, now()) == []
 
+    def test_a_patron_who_declined_pickup_mail_is_selected_again_once_they_take_it(self, db, ready_for):
+        held = ready_for(name="Ada", email="ada@example.org", title="Dune")
+        patron = db.get(Patron, held.loaned_to_patron_id)
+        patron.wants_pickup_mail = False
+        db.commit()
+        declined = notifications.ready_for_patrons(db, now())
+
+        patron.wants_pickup_mail = True
+        db.commit()
+
+        assert (declined, [pickup.id for pickup in notifications.ready_for_patrons(db, now())]) == (
+            [],
+            [held.id],
+        )
+
 
 class TestTheLastDayToCollect:
     def test_a_copy_lapsing_at_midnight_names_the_day_before_it(self):
@@ -3533,6 +3563,13 @@ class TestTheLapsingNoticeSelection:
 
         assert notifications.lapsing_for_patrons(db, now(), 1) == []
 
+    def test_a_copy_for_a_patron_who_declined_pickup_mail_is_not_selected(self, db, told_ready):
+        pickup = told_ready()
+        db.get(Patron, pickup.loaned_to_patron_id).wants_pickup_mail = False
+        db.commit()
+
+        assert notifications.lapsing_for_patrons(db, now(), 1) == []
+
     def test_a_copy_past_its_date_is_not_selected(self, db, told_ready):
         pickup = told_ready()
         pickup.expires_at = a_minute_ago()
@@ -3592,6 +3629,19 @@ class TestTheDueSoonNotice:
 
         due_soon_on.refresh(loan)
         assert (len(sent_mail), loan.due_soon_notified_at is not None) == (1, True)
+
+    async def test_a_patron_who_declined_due_soon_mail_is_passed_over(
+        self, due_soon_on, lend_to_patron, sent_mail
+    ):
+        declined = lend_to_patron(name="Ada", email="ada@example.org", title="Dune", days_late=-2)
+        lend_to_patron(name="Bo", email="bo@example.org", title="Emma", days_late=-2)
+        due_soon_on.get(Patron, declined.loaned_to_patron_id).wants_due_soon_mail = False
+        due_soon_on.commit()
+
+        assert await notifications.run_due_soon_notices(due_soon_on) == 1
+
+        due_soon_on.refresh(declined)
+        assert (set(_ready_mail(sent_mail)), declined.due_soon_notified_at) == ({("bo@example.org",)}, None)
 
     async def test_a_failed_mail_leaves_the_loan_to_be_tried_again(
         self, due_soon_on, lend_to_patron, monkeypatch
@@ -4316,6 +4366,18 @@ class TestTheExpiryNotice:
             "Your library registration ends soon",
             True,
         )
+
+    async def test_a_patron_who_declined_expiry_mail_is_neither_mailed_nor_stamped(
+        self, expiry_on, ending_in, sent_mail
+    ):
+        patron = ending_in(10)
+        patron.wants_expiry_mail = False
+        expiry_on.commit()
+
+        assert await notifications.run_expiry_notices(expiry_on) == 0
+
+        expiry_on.refresh(patron)
+        assert (sent_mail, patron.expiry_notified_on) == ([], None)
 
     async def test_an_end_told_is_not_mailed_again(self, expiry_on, ending_in, sent_mail):
         ending_in(10)

@@ -35,7 +35,7 @@ from typing import Annotated, Final
 
 import anyio.to_thread
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 import csv_import
@@ -51,13 +51,14 @@ from dependencies import CurrentUser, DbSession
 from errors import a_lost_race_answers_409
 from import_readers import ImportReader
 from importing import HarvestKeys, Import, MarcImport, recognise_stored, stored_record
-from models import HARVEST_BASE_URL_MAX, HARVEST_SET_SPEC_MAX, Harvest, User
+from models import HARVEST_BASE_URL_MAX, HARVEST_SET_SPEC_MAX, Book, Harvest, ImportBatch, User
 from ratelimit import import_limiter
 from refusals import refuses
 from schemas import (
     MAX_ROW_ID,
     HarvestPreviewOut,
     HarvestResultOut,
+    ImportBatchOut,
     ImportPreviewOut,
     ImportPreviewRow,
     ImportResultOut,
@@ -65,6 +66,7 @@ from schemas import (
     MarcPreviewRow,
     ResumableHarvestOut,
 )
+from shelf import Shelf
 
 logger = logging.getLogger("endpaper.imports")
 
@@ -478,6 +480,47 @@ REPOSITORY_CHANGED: Final = "repository_changed"
 #: since, in this tab or another, or the run was not cut short. The card words
 #: it by this code and asks again which run it may continue.
 NOT_RESUMABLE: Final = "not_resumable"
+
+#: How many batches `GET /batches` lists, newest first. An undo is for an
+#: import somebody has just noticed was wrong, so the recent ones are the list.
+BATCHES_LISTED: Final = 50
+
+
+@router.get("/batches", response_model=list[ImportBatchOut])
+def import_batches(
+    db: DbSession,
+    current_user: Annotated[User, Depends(require_admin)],
+) -> list[ImportBatchOut]:
+    """The latest CSV and MARC imports that added Books, newest first.
+
+    Admin only. `books_on_shelf` counts through the admin's own shelf, so a
+    Book of the batch another member has made private is not counted, and
+    `DELETE /api/books/import-batches/{batch_id}` skips it alike.
+    """
+    rows = db.execute(
+        select(ImportBatch, User.username)
+        .outerjoin(User, User.id == ImportBatch.run_by_user_id)
+        .order_by(ImportBatch.id.desc())
+        .limit(BATCHES_LISTED)
+    ).all()
+    on_shelf = dict(
+        Shelf.seen_by(db, current_user.id)
+        .where(Book.import_batch_id.in_([batch.id for batch, _ in rows]))
+        .select(Book.import_batch_id, func.count(Book.id))
+        .group_by(Book.import_batch_id)
+        .all()
+    )
+    return [
+        ImportBatchOut(
+            id=batch.id,
+            origin=batch.origin,
+            run_by=username,
+            started_at=batch.started_at,
+            books_added=batch.books_added,
+            books_on_shelf=on_shelf.get(batch.id, 0),
+        )
+        for batch, username in rows
+    ]
 
 
 def _harvest_repository(db: Session) -> str:

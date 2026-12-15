@@ -30,6 +30,7 @@ import type {
   HTTPValidationError,
   HarvestPreviewOut,
   HarvestResultOut,
+  ImportBatchOut,
   ImportCsvParams,
   ImportMarcParams,
   ImportPreviewOut,
@@ -62,6 +63,174 @@ const withQueryKey = <T extends object, K>(
   }
   return result;
 };
+
+export const getImportBatchesUrl = () => {
+  return `/api/imports/batches`;
+};
+
+/**
+ * The latest CSV and MARC imports that added Books, newest first.
+ *
+ * Admin only. `books_on_shelf` counts through the admin's own shelf, so a
+ * Book of the batch another member has made private is not counted, and
+ * `DELETE /api/books/import-batches/{batch_id}` skips it alike.
+ * @summary Import Batches
+ */
+export const importBatches = async (
+  options?: Parameters<typeof customFetch>[1],
+): Promise<ImportBatchOut[]> => {
+  return customFetch<ImportBatchOut[]>(getImportBatchesUrl(), {
+    ...options,
+    method: "GET",
+  });
+};
+
+export const getImportBatchesQueryKey = () => {
+  return [`/api/imports/batches`] as const;
+};
+
+export const getImportBatchesQueryOptions = <
+  TData = Awaited<ReturnType<typeof importBatches>>,
+  TError = Refusal,
+>(options?: {
+  query?: Partial<
+    UseQueryOptions<Awaited<ReturnType<typeof importBatches>>, TError, TData>
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}) => {
+  const { query: queryOptions, request: requestOptions } = options ?? {};
+
+  const queryKey = queryOptions?.queryKey ?? getImportBatchesQueryKey();
+
+  const queryFn: QueryFunction<Awaited<ReturnType<typeof importBatches>>> = ({
+    signal,
+  }) => importBatches({ signal, ...requestOptions });
+
+  return { queryKey, queryFn, ...queryOptions } as UseQueryOptions<
+    Awaited<ReturnType<typeof importBatches>>,
+    TError,
+    TData
+  > & { queryKey: DataTag<QueryKey, TData, TError> };
+};
+
+export type ImportBatchesQueryResult = NonNullable<
+  Awaited<ReturnType<typeof importBatches>>
+>;
+export type ImportBatchesQueryError = Refusal;
+
+/**
+ * The latest CSV and MARC imports that added Books, newest first.
+ *
+ * Admin only. `books_on_shelf` counts through the admin's own shelf, so a
+ * Book of the batch another member has made private is not counted, and
+ * `DELETE /api/books/import-batches/{batch_id}` skips it alike.
+ * @summary Import Batches
+ */
+export function useImportBatches<
+  TData = Awaited<ReturnType<typeof importBatches>>,
+  TError = Refusal,
+>(
+  options: {
+    query: Partial<
+      UseQueryOptions<Awaited<ReturnType<typeof importBatches>>, TError, TData>
+    > &
+      Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof importBatches>>,
+          TError,
+          Awaited<ReturnType<typeof importBatches>>
+        >,
+        "initialData"
+      >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): DefinedUseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * The latest CSV and MARC imports that added Books, newest first.
+ *
+ * Admin only. `books_on_shelf` counts through the admin's own shelf, so a
+ * Book of the batch another member has made private is not counted, and
+ * `DELETE /api/books/import-batches/{batch_id}` skips it alike.
+ * @summary Import Batches
+ */
+export function useImportBatches<
+  TData = Awaited<ReturnType<typeof importBatches>>,
+  TError = Refusal,
+>(
+  options?: {
+    query?: Partial<
+      UseQueryOptions<Awaited<ReturnType<typeof importBatches>>, TError, TData>
+    > &
+      Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof importBatches>>,
+          TError,
+          Awaited<ReturnType<typeof importBatches>>
+        >,
+        "initialData"
+      >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * The latest CSV and MARC imports that added Books, newest first.
+ *
+ * Admin only. `books_on_shelf` counts through the admin's own shelf, so a
+ * Book of the batch another member has made private is not counted, and
+ * `DELETE /api/books/import-batches/{batch_id}` skips it alike.
+ * @summary Import Batches
+ */
+export function useImportBatches<
+  TData = Awaited<ReturnType<typeof importBatches>>,
+  TError = Refusal,
+>(
+  options?: {
+    query?: Partial<
+      UseQueryOptions<Awaited<ReturnType<typeof importBatches>>, TError, TData>
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * The latest CSV and MARC imports that added Books, newest first.
+ *
+ * Admin only. `books_on_shelf` counts through the admin's own shelf, so a
+ * Book of the batch another member has made private is not counted, and
+ * `DELETE /api/books/import-batches/{batch_id}` skips it alike.
+ * @summary Import Batches
+ */
+export function useImportBatches<
+  TData = Awaited<ReturnType<typeof importBatches>>,
+  TError = Refusal,
+>(
+  options?: {
+    query?: Partial<
+      UseQueryOptions<Awaited<ReturnType<typeof importBatches>>, TError, TData>
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+} {
+  const queryOptions = getImportBatchesQueryOptions(options);
+
+  const query = useQuery(queryOptions, queryClient) as UseQueryResult<
+    TData,
+    TError
+  > & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
 
 export const getImportCsvUrl = (params?: ImportCsvParams) => {
   const normalizedParams = new URLSearchParams();

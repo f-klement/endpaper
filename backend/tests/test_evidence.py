@@ -498,6 +498,7 @@ _HELD: Final[dict[str, Any]] = {
     "description": "Held",
     "language": "de",
     "page_count": 1,
+    "contents_note": "Held",
     "categories": "Held",
     "series_name": "Held",
     "series_index": 1.0,
@@ -511,6 +512,7 @@ _ASSERTED: Final[dict[str, Any]] = {
     "publisher": "Chilton",
     "year": 1965,
     "description": "Arrakis.",
+    "contents_note": "Dune ; Dune Messiah",
     "language": "en",
     "page_count": 412,
     "series_name": "Dune Chronicles",
@@ -524,9 +526,9 @@ _ASSERTED: Final[dict[str, Any]] = {
 #: Spelled out rather than read off `evidence.REFRESHED`, so a column joining or
 #: leaving that tuple is a diff here as well as there. A refresh writing one of
 #: the four it skips past the tuple reddens too: `_ASSERTED` asserts each of
-#: them, `categories` through its subject. Why these nine and not `categories`,
+#: them, `categories` through its subject. Why these ten and not `categories`,
 #: the series fields or `google_books_id` is in `docs/decisions.md`.
-_REFRESHED_NINE: Final = frozenset(
+_REFRESHED_TEN: Final = frozenset(
     {
         "title",
         "subtitle",
@@ -536,19 +538,20 @@ _REFRESHED_NINE: Final = frozenset(
         "description",
         "language",
         "page_count",
+        "contents_note",
         "cover_url",
     }
 )
 
 
-class TestARefreshWritesExactlyItsNineColumns:
-    def test_it_writes_the_nine_and_nothing_else(self):
+class TestARefreshWritesExactlyItsTenColumns:
+    def test_it_writes_the_ten_and_nothing_else(self):
         book = Book(**_HELD)
 
         changed = evidence.apply_record(book, Record(**_ASSERTED), Policy.REFRESH)
 
-        assert sorted(changed) == sorted(_REFRESHED_NINE)
-        assert {*evidence.REFRESHED, "cover_url"} == _REFRESHED_NINE
+        assert sorted(changed) == sorted(_REFRESHED_TEN)
+        assert {*evidence.REFRESHED, "cover_url"} == _REFRESHED_TEN
         assert (book.categories, book.series_name, book.series_index) == (
             "Held",
             "Held",
@@ -556,12 +559,12 @@ class TestARefreshWritesExactlyItsNineColumns:
         )
         assert book.google_books_id == "heldheldheld"
 
-    def test_a_source_silent_on_a_column_clears_five_and_keeps_three(self):
+    def test_a_source_silent_on_a_column_clears_five_and_keeps_four(self):
         book = Book(**_HELD)
 
         evidence.apply_record(book, Record(), Policy.REFRESH)
 
-        assert (book.title, book.language, book.page_count) == ("Held", "de", 1)
+        assert (book.title, book.language, book.page_count, book.contents_note) == ("Held", "de", 1, "Held")
         assert (book.subtitle, book.author, book.publisher, book.year, book.description) == (
             None,
             None,
@@ -630,10 +633,10 @@ class TestWhatAnAppliedRecordDoesToProvenance:
         assert (changed, book.record_modified_here) == (["cover_url"], False)
 
 
-#: Spelled out for `_REFRESHED_NINE`'s reason. A record no Member selected
+#: Spelled out for `_REFRESHED_TEN`'s reason. A record no Member selected
 #: writes what a refresh writes, less `title`, which is work identity outside a
 #: refresh. Owner's ruling of 2026-10-15.
-_ENRICHED_EIGHT: Final = _REFRESHED_NINE - {"title"}
+_ENRICHED_NINE: Final = _REFRESHED_TEN - {"title"}
 _SELECTED_ONLY: Final = frozenset({"categories", "series_name", "series_index", "google_books_id"})
 
 
@@ -643,24 +646,24 @@ class TestARecordNobodySelectedWritesWhatARefreshWrites:
         [(Policy.FILL_GAPS, {"title": "Held"}), (Policy.OVERWRITE, _HELD)],
         ids=["fill_gaps", "overwrite"],
     )
-    def test_enrichment_writes_the_eight_and_nothing_else(self, policy, held):
+    def test_enrichment_writes_the_nine_and_nothing_else(self, policy, held):
         book = Book(**held)
 
         changed = evidence.apply_record(book, Record(**_ASSERTED), policy)
 
-        assert sorted(changed) == sorted(_ENRICHED_EIGHT)
+        assert sorted(changed) == sorted(_ENRICHED_NINE)
         assert set(evidence.SELECTED_ONLY) == _SELECTED_ONLY
         assert book.title == "Held"
         assert (book.categories, book.series_name, book.series_index, book.google_books_id) == tuple(
             held.get(name) for name in ("categories", "series_name", "series_index", "google_books_id")
         )
 
-    def test_an_own_volume_record_writes_the_eight_and_the_volume_id(self):
+    def test_an_own_volume_record_writes_the_nine_and_the_volume_id(self):
         book = Book(title="Held")
 
         changed = evidence.apply_own_volume(book, Record(**_ASSERTED), "gbid00000001", Policy.FILL_GAPS)
 
-        assert sorted(changed) == sorted(_ENRICHED_EIGHT | {"google_books_id"})
+        assert sorted(changed) == sorted(_ENRICHED_NINE | {"google_books_id"})
         assert book.google_books_id == "gbid00000001"
         assert (book.categories, book.series_name, book.series_index) == (
             None,
@@ -673,10 +676,10 @@ class TestARecordNobodySelectedWritesWhatARefreshWrites:
 
         changed = evidence.apply_own_volume(book, Record(**_ASSERTED), "otherotherid", Policy.FILL_GAPS)
 
-        assert sorted(changed) == sorted(_ENRICHED_EIGHT)
+        assert sorted(changed) == sorted(_ENRICHED_NINE)
         assert book.google_books_id is None
 
-    def test_a_selected_record_writes_the_four(self, db):
+    def test_a_selected_record_writes_what_an_unselected_one_does_not(self, db):
         """The picker is now the only door for them, so its half is pinned."""
         book = Book(title="Held")
 

@@ -64,6 +64,12 @@ describe("LoanRow", () => {
     expect(screen.getByText(/borrower/)).toBeInTheDocument();
   });
 
+  it("names which volume of the title is out", () => {
+    row({ book: makeBook({ title: "Piranesi", volume: "Bd. 3" }) });
+
+    expect(screen.getByText("Bd. 3")).toBeInTheDocument();
+  });
+
   it("says a registered patron has the book, and never which one", () => {
     row({ loaned_to: null, loaned_to_user_id: null, to_patron: true });
 

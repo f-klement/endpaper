@@ -18,5 +18,6 @@ export interface PatronRegisteredOut {
   expires_on?: string | null;
   given_names?: string | null;
   id: number;
+  preferred_name?: string | null;
   surname: string;
 }

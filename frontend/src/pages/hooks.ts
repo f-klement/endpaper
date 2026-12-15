@@ -88,6 +88,7 @@ import {
   getSearchPatronsQueryKey,
   useCreatePatron,
   useFindPatrons,
+  useListPatronFields,
   usePlanCards,
   useRegisterPatron as useRegisterPatronAtTheDesk,
   useSearchPatrons,
@@ -121,6 +122,7 @@ import {
   type DigitalReferenceIn,
   type DigitalReferenceOut,
   type PatronCategoryOut,
+  type PatronFieldOut,
   type PatronCreate,
   type PatronFoundOut,
   type PatronOut,
@@ -1444,6 +1446,19 @@ export function usePatronCategories(
     [list.data],
   );
 }
+
+/**
+ * The fields an admin defined for every patron, which the patron form draws
+ * a box each for, or `undefined` while the list has not arrived or was
+ * refused, as it is to anybody but an admin. Shares its key with the
+ * settings section, so a field defined there is drawn here without a reload.
+ */
+export function usePatronFields(
+  enabled: boolean,
+): PatronFieldOut[] | undefined {
+  return useListPatronFields({ query: { enabled, retry: false } }).data;
+}
+
 /** What a print job asks for beside the copies: everything the dialog sets. */
 export type LabelChoices = Omit<LabelRequest, "book_ids">;
 

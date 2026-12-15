@@ -178,8 +178,18 @@ class TestFeatureFlags:
             "default_locale",
             "library_mode",
             "public_catalogue_published",
+            "public_availability_shown",
             "patron_accounts_offered",
         }
+
+    def test_shows_availability_only_on_a_published_catalogue_with_its_switch_on(self, client, db):
+        """The switch alone, then with the catalogue published: the flag is the
+        conjunction the availability route answers by."""
+        settings_store.set_value(db, SettingKey.PUBLIC_AVAILABILITY_ENABLED, "true")
+        assert client.get("/api/settings/features").json()["public_availability_shown"] is False
+        settings_store.set_value(db, SettingKey.LIBRARY_MODE, "true")
+        settings_store.set_value(db, SettingKey.PUBLIC_CATALOGUE_ENABLED, "true")
+        assert client.get("/api/settings/features").json()["public_availability_shown"] is True
 
     def test_carries_no_secrets(self, client, admin):
         client.put(

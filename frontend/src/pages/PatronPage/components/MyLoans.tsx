@@ -5,6 +5,7 @@ import type {
   PatronCardLoanOut,
   PatronCardOut,
   PatronHoldOut,
+  PatronNotices,
 } from "../../../api/generated/model";
 import { ErrorState, Spinner } from "../../../components";
 import { useTranslation, type MessageKey, type Translate } from "../../../i18n";
@@ -45,7 +46,14 @@ const QUIET = "text-sm text-paper-600 dark:text-paper-400";
  * author only**, which is all the server sends of a copy: never its shelf, so
  * a private copy lent to the patron does not say where it stands.
  */
-export default function MyLoans({ signedIn }: { signedIn: boolean }) {
+export default function MyLoans({
+  signedIn,
+  atLectern = false,
+}: {
+  signedIn: boolean;
+  /** A Lectern is a shared terminal, so its card offers no switch of the mails (ticket 878). */
+  atLectern?: boolean;
+}) {
   const { t } = useTranslation();
   const card = usePatronCard(signedIn);
 
@@ -68,6 +76,7 @@ export default function MyLoans({ signedIn }: { signedIn: boolean }) {
       <PaidForYou card={card.card} />
       <Returned card={card.card} />
       <Forgetting card={card} loans={card.card} />
+      {!atLectern && <Mails card={card} notices={card.card.notices} />}
     </div>
   );
 }
@@ -549,6 +558,60 @@ function confirmsForgetting(
 ): boolean {
   if (!on || historyTotal === 0) return true;
   return confirm(t("patron.forget.confirm", { count: historyTotal }));
+}
+
+/** The courtesy mails a patron may turn off, each with its label (ticket 878). */
+const MAILS: readonly { field: keyof PatronNotices; label: MessageKey }[] = [
+  { field: "wants_pickup_mail", label: "patron.mails.pickup" },
+  { field: "wants_due_soon_mail", label: "patron.mails.dueSoon" },
+  { field: "wants_expiry_mail", label: "patron.mails.expiry" },
+];
+
+/**
+ * Which courtesy mails the patron takes. Each box sends all three, as the
+ * server takes them; the overdue notice and the account mails have no box.
+ */
+function Mails({
+  card,
+  notices,
+}: {
+  card: UsePatronCardResult;
+  notices: PatronNotices;
+}) {
+  const { t } = useTranslation();
+  return (
+    <fieldset className="space-y-1">
+      <legend className="text-sm font-medium text-paper-800 dark:text-paper-100">
+        {t("patron.mails.heading")}
+      </legend>
+      {MAILS.map(({ field, label }) => (
+        <label
+          key={field}
+          className="flex items-start gap-2 text-sm text-paper-800 dark:text-paper-100"
+        >
+          <input
+            type="checkbox"
+            checked={notices[field]}
+            disabled={card.isSettingNotices}
+            onChange={(event) =>
+              card.setNotices({ ...notices, [field]: event.target.checked })
+            }
+            className="mt-0.5"
+          />
+          <span>{t(label)}</span>
+        </label>
+      ))}
+      <p className="text-xs text-paper-600 dark:text-paper-400">
+        {t("patron.mails.explain")}
+      </p>
+      {card.noticesError != null && (
+        <ErrorState
+          error={card.noticesError}
+          fallback={t("patron.mails.couldNotSave")}
+        />
+      )}
+    </fieldset>
+  );
 }
 
 function Titled({

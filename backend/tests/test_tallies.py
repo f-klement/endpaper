@@ -385,14 +385,38 @@ class TestACopyComingAndGoing:
     def test_a_held_copy_trashed_counts_withdrawn_for_other(self, db, lender):
         book = _copy(db, lender, ownership=OwnershipStatus.OWNED)
 
-        tallies.count_trashed(db, book, AT)
+        tallies.count_trashed(db, [book], AT)
 
         assert _measures(db) == [("withdrawn", WithdrawalReason.OTHER.value)]
+
+    def test_held_copies_trashed_together_count_one_withdrawal_each_under_their_own_collection(
+        self, db, lender
+    ):
+        shelf = _collection(db, "Fiction")
+        held = [_copy(db, lender, ownership=OwnershipStatus.OWNED, collection_id=shelf.id) for _ in range(2)]
+        held.append(_copy(db, lender, ownership=OwnershipStatus.OWNED))
+
+        tallies.count_trashed(db, [*held, _copy(db, lender, ownership=OwnershipStatus.NOT_OWNED)], AT)
+
+        counted = [(row.collection_id, row.value) for row in _months(db)]
+        assert counted == [(tallies.NONE_ID, 1), (shelf.id, 2)]
+
+    def test_a_private_copy_trashed_beside_public_ones_of_its_collection_leaves_their_count_whole(
+        self, db, lender
+    ):
+        shelf = _collection(db, "Fiction")
+        held = {"ownership": OwnershipStatus.OWNED, "collection_id": shelf.id}
+        private = _copy(db, lender, is_private=True, **held)
+        public = [_copy(db, lender, **held) for _ in range(2)]
+
+        tallies.count_trashed(db, [private, *public], AT)
+
+        assert [(row.collection_id, row.value) for row in _months(db)] == [(shelf.id, 2)]
 
     def test_a_copy_not_held_trashed_counts_nothing(self, db, lender):
         book = _copy(db, lender, ownership=OwnershipStatus.NOT_OWNED)
 
-        tallies.count_trashed(db, book, AT)
+        tallies.count_trashed(db, [book], AT)
 
         assert _measures(db) == []
 

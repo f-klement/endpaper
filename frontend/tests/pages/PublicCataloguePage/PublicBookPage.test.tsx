@@ -18,8 +18,13 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { clearPatronToken, setPatronToken } from "../../../src/api/mutator";
 import { Locale, type LibraryBookOut } from "../../../src/api/generated/model";
 import { en, interpolate, type Translate } from "../../../src/i18n";
-import { PublicBookPage } from "../../../src/pages/PublicCataloguePage";
-import { publicFacts } from "../../../src/pages/PublicCataloguePage/PublicBookPage";
+import PublicCataloguePage, {
+  PublicBookPage,
+} from "../../../src/pages/PublicCataloguePage";
+import {
+  publicFacts,
+  type Fact,
+} from "../../../src/pages/PublicCataloguePage/PublicBookPage";
 import { answersOf } from "../../lib/schemaArbitrary";
 import { holds, PROFILE, PROPERTY, witness } from "../../property";
 import { forget, overSchema } from "../../schemaPage";
@@ -92,9 +97,28 @@ describe("PublicBookPage", () => {
     render();
 
     expect(await screen.findByText("Book One")).toBeInTheDocument();
-    expect(screen.getByText("by Frank Herbert")).toBeInTheDocument();
+    expect(
+      screen.getByRole("link", { name: "Frank Herbert" }).closest("p"),
+    ).toHaveTextContent("by Frank Herbert");
     expect(screen.getByText("Space opera")).toBeInTheDocument();
     expect(screen.getByText("A desert planet.")).toBeInTheDocument();
+  });
+
+  it("draws the contents note under its own heading", async () => {
+    api.on(/\/api\/public\/books\/12/, {
+      body: { ...RECORD, contents_note: "Dune ; Dune Messiah" },
+    });
+    render();
+
+    const heading = await screen.findByRole("heading", { name: "Contents" });
+    expect(heading.nextElementSibling).toHaveTextContent("Dune ; Dune Messiah");
+  });
+
+  it("draws no contents heading for a record without a note", async () => {
+    render();
+
+    await screen.findByText("A desert planet.");
+    expect(screen.queryByRole("heading", { name: "Contents" })).toBeNull();
   });
 
   it("says a book is on loan where the library shows it", async () => {
@@ -191,6 +215,60 @@ describe("PublicBookPage", () => {
     expect(
       await screen.findByRole("link", { name: "Back to the catalogue" }),
     ).toHaveAttribute("href", "/catalogue");
+  });
+});
+
+describe("PublicBookPage, its headings as links", () => {
+  const TAGGED = {
+    ...RECORD,
+    authors: ["Frank Herbert", "Brian Herbert"],
+    tags: [{ id: 3, name: "Space opera", category: "custom", key: null }],
+  };
+
+  beforeEach(() => {
+    api.on(/\/api\/public\/books\/12/, { body: TAGGED });
+  });
+
+  it("links each author to the catalogue searched for that name", async () => {
+    render();
+
+    expect(
+      await screen.findByRole("link", { name: "Brian Herbert" }),
+    ).toHaveAttribute("href", "/catalogue?q=Brian+Herbert");
+    expect(
+      screen.getByRole("link", { name: "Frank Herbert" }).closest("p"),
+    ).toHaveTextContent("by Frank Herbert, Brian Herbert");
+  });
+
+  it("links the series to the catalogue narrowed to it, whatever the number", async () => {
+    render();
+
+    expect(await screen.findByRole("link", { name: "Dune 1" })).toHaveAttribute(
+      "href",
+      "/catalogue?series=Dune",
+    );
+  });
+
+  it("links a tag to the catalogue narrowed to it, and arrives with the tag named", async () => {
+    // An empty listing, so the tag's name can only be the one the link carried.
+    api.on(/\/api\/public\/books\?/, {
+      body: { items: [], total: 0, page: 1, page_size: 24 },
+    });
+    renderWithProviders(
+      <Routes>
+        <Route path="/catalogue" element={<PublicCataloguePage />} />
+        <Route path="/catalogue/:id" element={<PublicBookPage />} />
+      </Routes>,
+      { route: "/catalogue/12" },
+    );
+
+    const tag = await screen.findByRole("link", { name: "Space opera" });
+    expect(tag).toHaveAttribute("href", "/catalogue?tags=3");
+    await userEvent.click(tag);
+
+    expect(await screen.findByLabelText("Tags")).toHaveDisplayValue(
+      "Space opera",
+    );
   });
 });
 
@@ -640,7 +718,7 @@ describe("PublicBookPage, a patron reporting a problem with the record", () => {
 const english: Translate = (key, params) =>
   interpolate(en[key], params ?? {}, Locale.en);
 
-function factsOf(overrides: Partial<LibraryBookOut> = {}): [string, string][] {
+function factsOf(overrides: Partial<LibraryBookOut> = {}): Fact[] {
   return publicFacts({ ...RECORD, ...overrides } as LibraryBookOut, english);
 }
 
@@ -653,7 +731,7 @@ describe("publicFacts", () => {
       ["Language", "en"],
       ["Pages", "412"],
       ["Format", "Paperback"],
-      ["Series", "Dune 1"],
+      ["Series", "Dune 1", { to: "/catalogue?series=Dune" }],
       ["Record source", "Library of Congress"],
     ]);
   });
@@ -722,7 +800,11 @@ describe("publicFacts", () => {
   });
 
   it("names a series without a number when it has none", () => {
-    expect(factsOf({ series_index: null })).toContainEqual(["Series", "Dune"]);
+    expect(factsOf({ series_index: null })).toContainEqual([
+      "Series",
+      "Dune",
+      { to: "/catalogue?series=Dune" },
+    ]);
   });
 });
 

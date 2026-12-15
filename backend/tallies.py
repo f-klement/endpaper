@@ -329,7 +329,8 @@ class FileEnd(StrEnum):
     #: Its LCP licence was returned, revoked or cancelled at the library's
     #: server: `lcp_licences.poll`.
     AT_THE_SERVER = "at_the_server"
-    #: Its file left lending, or its Book went to the trash: `digital_loans.end_all`.
+    #: Its file left lending (`digital_loans.end_all`), or its Book went to the
+    #: trash (`digital_loans.end_every`).
     WITHDRAWN = "withdrawn"
 
 
@@ -596,16 +597,28 @@ def count_holding(
         count_copy(db, Measure.WITHDRAWN, book, at, detail=_code(book.withdrawal_reason))
 
 
-def count_trashed(db: Session, book: Book, at: datetime) -> None:
-    """Count a copy just moved to the trash: a held one leaves stock, as a
+def count_trashed(db: Session, books: Iterable[Book], at: datetime) -> None:
+    """Count copies just moved to the trash: a held one leaves stock, as a
     withdrawal for `other`, and a restore brings it back (`count_restored`).
 
     A trashed copy leaves the catalogue whatever its ownership says, so the
     stock figure would otherwise keep it for ever, a purge included. A copy
     not held was never in stock and counts nothing.
+
+    **One `count` for each set of copies counted alike**, not one a copy:
+    each `count` flushes and walks the session, so one a copy is a statement
+    and a walk for each Book of an import undone, which trashes a whole file's
+    worth in one request. A group is keyed by everything `count` reads off its
+    copy.
     """
-    if book.ownership == OwnershipStatus.OWNED:
-        count_copy(db, Measure.WITHDRAWN, book, at, detail=WithdrawalReason.OTHER.value)
+    alike: dict[tuple[Dims, bool, bool], list[Book]] = {}
+    for book in books:
+        if book.ownership == OwnershipStatus.OWNED:
+            key = (of_copy(book), book.is_private, _on_a_restricted_shelf(book))
+            alike.setdefault(key, []).append(book)
+    detail = WithdrawalReason.OTHER.value
+    for group in alike.values():
+        count_copy(db, Measure.WITHDRAWN, group[0], at, detail=detail, by=len(group))
 
 
 def count_restored(db: Session, book: Book, trashed_at: datetime | None, at: datetime) -> None:

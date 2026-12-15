@@ -44,6 +44,7 @@ export interface BookColumns {
   classifications?: ClassificationOut[];
   collection_id?: number | null;
   condition?: BookCondition | null;
+  contents_note: string | null;
   cover_url: string | null;
   deleted_at?: string | null;
   description: string | null;
@@ -73,6 +74,7 @@ export interface BookColumns {
   subtitle: string | null;
   tags?: TagOut[];
   title: string;
+  volume?: string | null;
   withdrawal_reason?: WithdrawalReason | null;
   withdrawn_at?: string | null;
   year: number | null;

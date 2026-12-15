@@ -32,6 +32,7 @@ export interface BookDetailsUpdate {
    */
   categories?: string[];
   condition?: BookCondition | null;
+  contents_note?: string | null;
   description?: string | null;
   existing_number?: string | null;
   format?: BookFormat | null;
@@ -46,5 +47,6 @@ export interface BookDetailsUpdate {
   series_name?: string | null;
   subtitle?: string | null;
   title?: string | null;
+  volume?: string | null;
   year?: number | null;
 }

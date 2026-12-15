@@ -128,6 +128,7 @@ export function makeBook(overrides: Partial<BookOut> = {}): BookOut {
     publisher: "Chilton",
     year: 1965,
     description: null,
+    contents_note: null,
     cover_url: null,
     added_at: "2026-01-01T12:00:00Z",
     is_private: false,

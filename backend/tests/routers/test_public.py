@@ -15,16 +15,17 @@ from typing import get_args
 
 import pytest
 from fastapi.routing import APIRoute
+from httpx import Response
 from pydantic import BaseModel
 from sqlalchemy.exc import OperationalError
 
 import lending
 import settings_store
 import tallies
-from dependencies import MAX_IDS_IN_A_FILTER
+from dependencies import MAX_IDS_IN_A_FILTER, MAX_LANGUAGE_CODES
 from enums import LIVE_PICKUP_STATES, OwnershipStatus, PickupState, SettingKey
 from main import app, iter_api_routes
-from models import Book, Loan, SearchTerm, TallyMonth
+from models import LANGUAGE_MAX, Book, Loan, SearchTerm, TallyMonth
 from routers.public import PUBLIC_PAGE_PREFIX, PUBLIC_PREFIX, public_reader
 from schemas import PublicBookOut
 from tallies import NONE_CODE
@@ -684,6 +685,94 @@ class TestTheListingIsARowPerTitle:
         assert (walked, {body["total"] for body in pages}) == ([shelf["public"], other.id], {2})
 
 
+class TestTheAvailableNowFilterObeysTheAvailabilitySwitch:
+    """Ticket 874: the listing keeps the titles with a copy in, and only while
+    the library shows availability, since the filter reads what the switch
+    withholds."""
+
+    @staticmethod
+    def _in_now(client) -> Response:
+        return client.get(f"{PUBLIC_PREFIX}/books", params={"copy_in": "true"})
+
+    def test_it_is_the_gates_404_while_availability_is_not_shown(self, client, db, shelf):
+        """Its body is an unpublished catalogue's, so a stranger cannot tell the
+        two apart; the same request with the switch set answers, so the 404 is
+        the switch's."""
+        unpublished = self._in_now(client)
+        _publish(db)
+        refused = self._in_now(client)
+        settings_store.set_value(db, SettingKey.PUBLIC_AVAILABILITY_ENABLED, "true")
+
+        assert (refused.status_code, refused.json(), self._in_now(client).status_code) == (
+            404,
+            unpublished.json(),
+            200,
+        )
+
+    def test_it_drops_a_title_with_every_copy_out(self, client, db, admin, shelf):
+        _publish(db)
+        settings_store.set_value(db, SettingKey.PUBLIC_AVAILABILITY_ENABLED, "true")
+        lent = Book(title="Lent Book", added_by_user_id=admin["user"]["id"])
+        db.add(lent)
+        db.commit()
+        _lend(db, admin, lent.id)
+
+        assert [row["id"] for row in self._in_now(client).json()["items"]] == [shelf["public"]]
+
+    def test_a_private_copy_in_does_not_keep_a_title(self, client, db, admin, shelf):
+        """The public copy is out and a private copy of the same title is in: the
+        title kept would tell a stranger that the private copy exists and is in."""
+        _publish(db)
+        settings_store.set_value(db, SettingKey.PUBLIC_AVAILABILITY_ENABLED, "true")
+        _copy(db, admin, shelf["public"], is_private=True)
+        _lend(db, admin, shelf["public"])
+
+        assert self._in_now(client).json()["items"] == []
+
+
+class TestTheLanguageFilter:
+    def test_it_keeps_the_titles_catalogued_in_that_language(self, client, db, admin):
+        _publish(db)
+        german = Book(title="Der Process", language="de", added_by_user_id=admin["user"]["id"])
+        db.add_all([german, Book(title="The Trial", language="en", added_by_user_id=admin["user"]["id"])])
+        db.commit()
+
+        body = client.get(f"{PUBLIC_PREFIX}/books", params={"language": "de"}).json()
+
+        assert [row["id"] for row in body["items"]] == [german.id]
+
+    def test_one_language_stored_under_two_codes_keeps_the_titles_of_both(self, client, db, admin):
+        """A reader picks English once, and a MARC import stored it as `eng`."""
+        _publish(db)
+        lender = admin["user"]["id"]
+        db.add_all(
+            Book(title=title, language=code, added_by_user_id=lender)
+            for title, code in (("Emma", "en"), ("Middlemarch", "eng"), ("Effi Briest", "de"))
+        )
+        db.commit()
+
+        body = client.get(f"{PUBLIC_PREFIX}/books", params={"language": ["en", "eng"]}).json()
+
+        assert sorted(row["title"] for row in body["items"]) == ["Emma", "Middlemarch"]
+
+    @pytest.mark.parametrize(
+        ("codes", "status"),
+        [
+            (["en"] * MAX_LANGUAGE_CODES, 200),
+            (["en"] * (MAX_LANGUAGE_CODES + 1), 422),
+            (["x" * LANGUAGE_MAX], 200),
+            (["x" * (LANGUAGE_MAX + 1)], 422),
+        ],
+        ids=["codes at the bound", "one code too many", "a code at the width", "a code too wide"],
+    )
+    def test_it_refuses_more_codes_or_a_wider_code_than_its_bounds(self, client, db, codes, status):
+        _publish(db)
+
+        response = client.get(f"{PUBLIC_PREFIX}/books", params={"language": codes})
+
+        assert response.status_code == status
+
+
 class TestEveryPublicRouteIsGated:
     """The structural half: the gate is on the router, so it cannot be omitted.
 
@@ -1135,3 +1224,56 @@ class TestTheSearchCannotFindAWithheldCallNumber:
         res = client.get("/api/books", params={"q": "QX 42"}, headers=admin["headers"])
 
         assert [row["id"] for row in res.json()["items"]] == [shelf["public"]]
+
+
+def _noted(db, book_id: int, note: str) -> None:
+    db.get(Book, book_id).contents_note = note
+    db.commit()
+
+
+class TestTheSearchFindsABookByItsContentsNote:
+    """Owner, Q365: the one search box finds a story inside an anthology. The
+    visit page's half is `tests/routers/test_visit.py`, SRU's `tests/test_sru.py`."""
+
+    def test_the_public_catalogue_finds_a_book_by_a_title_in_its_note(self, client, db, shelf):
+        _publish(db)
+        _noted(db, shelf["public"], "The gift of the magi ; The ransom of Red Chief")
+
+        res = client.get(f"{PUBLIC_PREFIX}/books", params={"q": "ransom of red"})
+
+        assert [row["id"] for row in items(res)] == [shelf["public"]]
+
+    def test_a_members_shelf_finds_a_book_by_a_title_in_its_note(self, client, db, admin, shelf):
+        _noted(db, shelf["public"], "The gift of the magi ; The ransom of Red Chief")
+
+        res = client.get("/api/books", params={"q": "gift of the magi"}, headers=admin["headers"])
+
+        assert [row["id"] for row in res.json()["items"]] == [shelf["public"]]
+
+    def test_a_note_searched_for_a_wildcard_matches_it_literally(self, client, db, admin, shelf):
+        """`%` in the search box is a per cent sign, not "anything"."""
+        _noted(db, shelf["public"], "Chapter 1 ; Chapter 2")
+
+        res = client.get("/api/books", params={"q": "Chapter%2"}, headers=admin["headers"])
+
+        assert res.json()["items"] == []
+
+    def test_a_private_books_note_is_found_by_neither_another_member_nor_the_public(
+        self, client, db, admin, shelf
+    ):
+        """Rule 2: the private book belongs to `member`, and `admin` is somebody else."""
+        _publish(db)
+        _noted(db, shelf["private"], "The secret garden party")
+
+        public = client.get(f"{PUBLIC_PREFIX}/books", params={"q": "secret garden"})
+        other = client.get("/api/books", params={"q": "secret garden"}, headers=admin["headers"])
+
+        assert (total(public), other.json()["items"]) == (0, [])
+
+    def test_its_owner_finds_it(self, client, db, member, shelf):
+        """The control for the test above: the term does match the note."""
+        _noted(db, shelf["private"], "The secret garden party")
+
+        res = client.get("/api/books", params={"q": "secret garden"}, headers=member["headers"])
+
+        assert [row["id"] for row in res.json()["items"]] == [shelf["private"]]

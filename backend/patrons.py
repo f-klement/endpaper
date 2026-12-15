@@ -46,29 +46,27 @@ from sqlalchemy.sql.elements import ColumnElement
 import accession
 import fees
 import logs
+import patron_data
 import tallies
 from database import SessionLocal
 from enums import PatronMessageKind
 from models import (
-    DeskHoldCode,
     Fee,
-    Hold,
     Loan,
     LoanRequest,
     Patron,
     PatronAccount,
     PatronCode,
+    PatronField,
+    PatronFieldValue,
     PatronListEntry,
     PatronMessage,
-    PatronNote,
     PatronSession,
-    Pickup,
     Receipt,
-    RecordReport,
     Refund,
-    RefusedRequest,
     User,
     WithdrawnCardNumber,
+    fold_category_name,
     fold_patron_name,
 )
 
@@ -214,6 +212,115 @@ def _escaped(term: str) -> str:
     return term
 
 
+#: How many possible duplicates a registration is warned of: enough to tell
+#: the one in front of the desk from a namesake, never a page of the register.
+DUPLICATES_SHOWN: Final = 5
+
+
+def possible_duplicates(
+    db: Session, surname: str, given_names: str | None, email: str | None
+) -> list[Patron]:
+    """The patrons a new registration may repeat (ticket 880), by surname, at most `DUPLICATES_SHOWN`.
+
+    The same surname and given names, folded as the search folds them, so
+    "Muller" warns of "Müller"; or, where `email` is given, the same address
+    in any case. **The member's door passes no address**, for
+    `find_for_member`'s reason: a match would tell them who uses one.
+    """
+    given = "" if given_names is None else fold_patron_name(given_names)
+    given_column = _GIVEN
+    same_name = and_(Patron.surname_folded == fold_patron_name(surname), given_column == given)
+    matches: list[ColumnElement[bool]] = [same_name]
+    if email is not None:
+        matches.append(Patron.id.in_(_same_address(db, email)))
+    query = select(Patron).where(or_(*matches)).order_by(*_BY_SURNAME).limit(DUPLICATES_SHOWN)
+    return list(db.scalars(query))
+
+
+def _same_address(db: Session, email: str) -> list[int]:
+    """The ids of the patrons whose address is `email` in any case.
+
+    Folded here and not in SQL, as `patron_access.request_reset` does: SQLite's
+    `lower()` folds ASCII only, so `Ärzte@` would never warn of `ärzte@`. Only
+    the id and the address of each patron with one are read.
+    """
+    wanted = email.strip().lower()
+    rows = db.execute(select(Patron.id, Patron.email).where(Patron.email.is_not(None)))
+    return [patron_id for patron_id, address in rows if (address or "").strip().lower() == wanted]
+
+
+class UnknownField(Exception):
+    """A value was sent for a patron field that does not exist."""
+
+
+def field_values(db: Session, patron_ids: Collection[int]) -> dict[int, list[tuple[PatronField, str]]]:
+    """Each patron's values of the fields an admin defined, by field name, in one statement."""
+    found: dict[int, list[tuple[PatronField, str]]] = {patron_id: [] for patron_id in patron_ids}
+    rows = db.execute(
+        select(PatronFieldValue.patron_id, PatronField, PatronFieldValue.value)
+        .join(PatronField, PatronField.id == PatronFieldValue.field_id)
+        .where(PatronFieldValue.patron_id.in_(found))
+        .order_by(PatronField.name_folded, PatronField.id)
+    )
+    for patron_id, field, value in rows:
+        found[patron_id].append((field, value))
+    return found
+
+
+def set_field_values(db: Session, patron_id: int, values: dict[int, str | None]) -> None:
+    """Write one patron's values of these fields; None clears one. Flushes nothing.
+
+    `UnknownField` for an id no field carries, before anything is written, so
+    a form opened before an admin deleted a field saves nothing rather than half.
+    """
+    if not values:
+        return  # an edit sending no values, so no empty IN select
+    known = set(db.scalars(select(PatronField.id).where(PatronField.id.in_(values))))
+    if known != set(values):
+        raise UnknownField
+    held = {
+        row.field_id: row
+        for row in db.scalars(
+            select(PatronFieldValue).where(
+                PatronFieldValue.patron_id == patron_id, PatronFieldValue.field_id.in_(values)
+            )
+        )
+    }
+    for field_id, value in values.items():
+        _set_one_value(db, patron_id, field_id, value, held.get(field_id))
+
+
+def _set_one_value(
+    db: Session, patron_id: int, field_id: int, value: str | None, row: PatronFieldValue | None
+) -> None:
+    """Insert, change or delete one value, as `value` and the row held ask."""
+    if value is None:
+        if row is not None:
+            db.delete(row)
+    elif row is None:
+        db.add(PatronFieldValue(patron_id=patron_id, field_id=field_id, value=value))
+    else:
+        row.value = value
+
+
+def field_name_taken(db: Session, name: str, *, other_than: int | None = None) -> bool:
+    """Whether another field already carries this name, case folded."""
+    query = select(PatronField.id).where(PatronField.name_folded == fold_category_name(name))
+    if other_than is not None:
+        query = query.where(PatronField.id != other_than)
+    return db.scalar(query.limit(1)) is not None
+
+
+def delete_field(db: Session, field: PatronField) -> None:
+    """Delete a field and every patron's value of it. Flushes and does not commit."""
+    db.execute(
+        delete(PatronFieldValue)
+        .where(PatronFieldValue.field_id == field.id)
+        .execution_options(synchronize_session=False)
+    )
+    db.delete(field)
+
+
 def card_number_taken(db: Session, card_number: str, *, other_than: int | None = None) -> bool:
     """Whether another patron already carries this card number.
 
@@ -275,9 +382,8 @@ def erase(db: Session, patron_ids: Collection[int], now: datetime) -> int:
     over money (owner, Q69).
 
     The patron's account and codes go with the row (`forget_accounts`), and
-    every loan request, pickup, hold, refused typed card request, staff
-    note, desk hold code, logged notice, private list entry and report of a
-    problem with a record naming them.
+    so does every row of a personal or transient table naming them: which
+    tables those are, and why each goes, is `patron_data.PATRON_TABLES`.
 
     Flushes and does not commit, so the caller decides the transaction and the
     statements land together or not at all.
@@ -318,61 +424,15 @@ def erase(db: Session, patron_ids: Collection[int], now: datetime) -> int:
         .values(patron_id=None, anonymised_at=now)
         .execution_options(synchronize_session=False)
     )
-    # A hold naming them goes, waiting or closed: a place in a queue for
-    # nobody, and a closed one a reading interest with a name on it. Before
-    # the pickups, one of which a filled hold may name.
-    db.execute(delete(Hold).where(Hold.patron_id.in_(ids)).execution_options(synchronize_session=False))
-    # A refused typed card request is the same reading interest, never filed.
-    db.execute(
-        delete(RefusedRequest)
-        .where(RefusedRequest.patron_id.in_(ids))
-        .execution_options(synchronize_session=False)
-    )
-    # A pickup naming them is deleted, live or closed: a live one
-    # holds a copy for nobody, and a closed one is a reading interest with a
-    # name on it. The copy reads as in at once.
-    db.execute(
-        delete(Pickup).where(Pickup.loaned_to_patron_id.in_(ids)).execution_options(synchronize_session=False)
-    )
-    # A request naming them asks to lend to nobody, and unlike a loan it
-    # records nothing the archive needs, so it goes rather than anonymised.
-    db.execute(
-        delete(LoanRequest)
-        .where(LoanRequest.loaned_to_patron_id.in_(ids))
-        .execution_options(synchronize_session=False)
-    )
+    # Every personal and transient table, in the order `PATRON_TABLES` declares,
+    # which keeps the holds and the print queue ahead of the pickups they may name.
+    for declared in patron_data.DELETED_ON_ERASURE:
+        db.execute(
+            delete(declared.table).where(declared.rows(ids)).execution_options(synchronize_session=False)
+        )
     # Their account and every code they were handed, in this transaction, so
     # erasure stays one function and leaves no sign in behind the record.
     forget_accounts(db, ids)
-    # Staff notes are about the person and nothing else, so they go with the row.
-    db.execute(
-        delete(PatronNote).where(PatronNote.patron_id.in_(ids)).execution_options(synchronize_session=False)
-    )
-    # A desk hold code holding them would hold nobody, and its row names them.
-    db.execute(
-        delete(DeskHoldCode)
-        .where(DeskHoldCode.patron_id.in_(ids))
-        .execution_options(synchronize_session=False)
-    )
-    # The notices mailed to them say which loans ran late, so they go too.
-    db.execute(
-        delete(PatronMessage)
-        .where(PatronMessage.patron_id.in_(ids))
-        .execution_options(synchronize_session=False)
-    )
-    # Their private list is a reading interest with their name on it.
-    db.execute(
-        delete(PatronListEntry)
-        .where(PatronListEntry.patron_id.in_(ids))
-        .execution_options(synchronize_session=False)
-    )
-    # A report of a problem with a record names them (Q358). Written out though
-    # the key cascades, so erasure stays one readable list of what goes.
-    db.execute(
-        delete(RecordReport)
-        .where(RecordReport.patron_id.in_(ids))
-        .execution_options(synchronize_session=False)
-    )
     # The years they borrowed in (Q215 B): the one statistic keyed by them.
     tallies.forget_borrowers(db, ids)
     db.execute(delete(Patron).where(Patron.id.in_(ids)).execution_options(synchronize_session=False))

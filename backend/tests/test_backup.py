@@ -61,6 +61,9 @@ from main import seed_catalogue_targets
 from migrations.versions import (
     b7d4e6f01a95_a_catalogue_source_becomes_a_row as a_catalogue_source_becomes_a_row,
 )
+from migrations.versions.a871c0e5d505_an_instance_holds_its_contents_note import (
+    COLUMN as ADDED_WITH_THE_CONTENTS_NOTE,
+)
 from migrations.versions.b02c2708987e_a_book_is_an_item_of_an_instance import MOVED
 from migrations.versions.d2f18f1aa623_the_cover_moves_to_the_instance import MOVED as MOVED_WITH_THE_COVER
 from migrations.versions.e5d608a3183d_the_isbn_moves_to_the_instance import MOVED as MOVED_WITH_THE_ISBN
@@ -1827,7 +1830,7 @@ class TestRestoringABlankTextColumn:
     revision nulled, and restoring it must not put them back.
 
     **And it must not null anything else.** The first book of the archive gets
-    the blank in all five columns and every other book gets text, padded and
+    the blank in all six columns and every other book gets text, padded and
     ending in an ideographic space, so a restore that nulls the whole column
     (the one failure a blank only arm cannot see, and a silent loss of every
     author) reddens on the kept values."""
@@ -1838,6 +1841,7 @@ class TestRestoringABlankTextColumn:
         "publisher": "Ace\u3000",
         "description": "\n  Two lines\nof text \t",
         "series_name": "\u3000Dune",
+        "contents_note": " The Gift ; The Return\u3000",
     }
 
     @pytest.mark.parametrize("blank", ["", " \t"])
@@ -2081,11 +2085,13 @@ class TestRestoringAnArchiveTakenBeforeTheSplit:
 
     def test_a_book_row_gives_up_exactly_the_columns_the_split_the_isbn_and_the_cover_moved(self):
         """`instances` holds what `collapse`, `move_isbn` and `move_cover` placed there,
-        and the column e8c4b19a2f6d added, which no book row held, and nothing more.
-        `copy_group` moved nowhere: the instance says it."""
+        and the columns e8c4b19a2f6d and a871c0e5d505 added, which no book row held, and
+        nothing more. Such an archive restores null in both. `copy_group` moved nowhere:
+        the instance says it."""
         moved = set(MOVED) | (set(MOVED_WITH_THE_ISBN) - {"copy_group"}) | set(MOVED_WITH_THE_COVER)
-        assert set(Instance.__table__.c.keys()) - {"id", ADDED_WITH_THE_TYPED_CATALOGUE} == moved, (
-            "`instances` gained or lost a column after revision e8c4b19a2f6d. A book row of an"
+        added = {"id", ADDED_WITH_THE_TYPED_CATALOGUE, ADDED_WITH_THE_CONTENTS_NOTE}
+        assert set(Instance.__table__.c.keys()) - added == moved, (
+            "`instances` gained or lost a column after revision a871c0e5d505. A book row of an"
             " archive taken before d2f18f1aa623 gives up only the `MOVED` of it and of e5d608a3183d and"
             " b02c2708987e, so the revision that changed `instances` must chain its own conversion"
             " after `backup._forget_a_typed_catalogue_the_archive_lacks`, and add its names to this"

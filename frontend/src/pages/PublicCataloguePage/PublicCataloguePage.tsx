@@ -1,6 +1,8 @@
 import { useState } from "react";
-import { useSearchParams } from "react-router-dom";
+import { useLocation, useSearchParams } from "react-router-dom";
 
+import { TagCategory, type PublicTagOut } from "../../api/generated/model";
+import { usePublicAvailabilityShown } from "../../app/hooks";
 import { Button, EmptyState, ErrorState } from "../../components";
 import { useTranslation } from "../../i18n";
 import {
@@ -10,6 +12,7 @@ import {
   PageCount,
   PageHeader,
   SearchBar,
+  type CatalogueFilterValues,
 } from "../components";
 import PublicBookCard from "./components/PublicBookCard";
 import PublicShell from "./components/PublicShell";
@@ -46,15 +49,16 @@ import {
  */
 export default function PublicCataloguePage() {
   const { t } = useTranslation();
-  // `q` on arrival is the search an OpenURL link in hands over when it names
-  // several titles (`routers/public.py`, `resolve_openurl`).
-  const [searchParams] = useSearchParams();
-  const [query, setQuery] = useState(() => searchParams.get("q") ?? "");
-  const [filters, setFilters] = useState(NO_CATALOGUE_FILTERS);
-  const catalogue = usePublicCatalogue(query, filters);
+  const { arrivedQuery, filters, choose } = useAddressedFilters();
+  const [query, setQuery] = useState(arrivedQuery);
+  const availabilityShown = usePublicAvailabilityShown();
+  const [copyIn, setCopyIn] = useState(false);
+  // Asked only while offered: the listing refuses it with the gate's 404 otherwise.
+  const inNow = availabilityShown && copyIn;
+  const catalogue = usePublicCatalogue(query, filters, inNow);
   useCountTheVisit();
 
-  if (catalogue.isClosed) {
+  if (closedRatherThanRefused(catalogue.isClosed, inNow, setCopyIn)) {
     return (
       <PublicShell>
         <Page width="narrow">
@@ -92,15 +96,26 @@ export default function PublicCataloguePage() {
 
         <CatalogueFilters
           value={filters}
-          onChange={setFilters}
+          onChange={choose}
           books={catalogue.books}
-        />
+        >
+          {availabilityShown && (
+            <label className="flex items-center gap-2 self-end text-sm text-paper-700 dark:text-paper-200">
+              <input
+                type="checkbox"
+                checked={copyIn}
+                onChange={(event) => setCopyIn(event.target.checked)}
+              />
+              {t("public.onTheShelfNow")}
+            </label>
+          )}
+        </CatalogueFilters>
 
         <ResultCount catalogue={catalogue} />
 
         <Results
           catalogue={catalogue}
-          narrowed={query !== "" || filters !== NO_CATALOGUE_FILTERS}
+          narrowed={query !== "" || inNow || anyFilterIn(filters)}
         />
       </Page>
     </PublicShell>
@@ -204,4 +219,132 @@ function LoadMore({ catalogue }: { catalogue: UsePublicCatalogueResult }) {
       </Button>
     </div>
   );
+}
+
+/** What a heading link carries beside its address: the tag whole, so its name shows at once. */
+interface LinkState {
+  tag?: PublicTagOut;
+}
+
+/** A heading a record links to: an author, a series or a tag. */
+type Heading = { author: string } | { series: string } | { tag: PublicTagOut };
+
+/**
+ * Where a record's heading links: the catalogue narrowed to it, as a path and
+ * the state the link carries. An author is searched for, since the public
+ * listing has no author filter; a series and a tag are the filters a reader
+ * would pick. `useAddressedFilters` reads the address back.
+ */
+export function catalogueLink(heading: Heading): {
+  to: string;
+  state?: LinkState;
+} {
+  if ("author" in heading) return { to: addressed("q", heading.author) };
+  if ("series" in heading) return { to: addressed("series", heading.series) };
+  return {
+    to: addressed("tags", String(heading.tag.id)),
+    state: { tag: heading.tag },
+  };
+}
+
+function addressed(name: string, value: string): string {
+  return `/catalogue?${new URLSearchParams({ [name]: value }).toString()}`;
+}
+
+/**
+ * Whether the listing's 404 means the catalogue is closed. The flags are
+ * cached, so the availability switch may have gone off since they were read,
+ * and the listing then refuses a ticked box with the gate's 404. That 404 says
+ * nothing about the catalogue, and the closed state would leave the box out of
+ * reach under it, so the box is dropped instead and the listing asked again.
+ */
+function closedRatherThanRefused(
+  isClosed: boolean,
+  inNow: boolean,
+  dropTheBox: (ticked: false) => void,
+): boolean {
+  if (isClosed && inNow) dropTheBox(false);
+  return isClosed && !inNow;
+}
+
+/**
+ * The filters, of which the series and the tag live in the address: read on
+ * every render and written back as they change, so the bar and the listing
+ * never disagree, whether the page was reached by a record's linked heading
+ * (`catalogueLink`), by the shell's own bare link, or by a reload. The search
+ * is read on arrival only: the one an OpenURL link in hands over when it names
+ * several titles (`routers/public.py`, `resolve_openurl`), or an author's.
+ */
+function useAddressedFilters(): {
+  arrivedQuery: string;
+  filters: CatalogueFilterValues;
+  choose: (next: CatalogueFilterValues) => void;
+} {
+  const [searchParams, setSearchParams] = useSearchParams();
+  const carried = (useLocation().state as LinkState | null)?.tag;
+  const [chosen, setChosen] = useState(NO_CATALOGUE_FILTERS);
+  return {
+    arrivedQuery: searchParams.get("q") ?? "",
+    filters: filtersFrom(chosen, searchParams, carried),
+    choose: (next) => {
+      setChosen(next);
+      // Replaced rather than pushed, so Back leaves the catalogue rather than
+      // stepping through every filter; the tag rides along to keep its name.
+      setSearchParams(addressOf(searchParams, next), {
+        replace: true,
+        state: next.tag === null ? null : { tag: next.tag },
+      });
+    },
+  };
+}
+
+/**
+ * Whether any filter differs from none, compared value by value: the filters
+ * are rebuilt from the address and from each choice, so a set cleared back to
+ * nothing is a fresh object, and an identity check would call an empty
+ * catalogue a search that found nothing.
+ */
+function anyFilterIn(filters: CatalogueFilterValues): boolean {
+  return (Object.keys(filters) as (keyof CatalogueFilterValues)[]).some(
+    (key) => filters[key] !== NO_CATALOGUE_FILTERS[key],
+  );
+}
+
+/**
+ * The filters chosen, with the series and tag the address names. `chosen`
+ * itself where the address agrees with it, so a render with nothing new builds
+ * nothing new. A tag arrives as its id; its name is the one the
+ * link carried, else blank until the first page, every row of which carries the
+ * tag, names it.
+ */
+function filtersFrom(
+  chosen: CatalogueFilterValues,
+  params: URLSearchParams,
+  carried: PublicTagOut | undefined,
+): CatalogueFilterValues {
+  const series = params.get("series");
+  const tagId = Number(params.get("tags") ?? Number.NaN);
+  const tag =
+    Number.isInteger(tagId) && tagId > 0 ? tagNamed(tagId, carried) : null;
+  if (series === chosen.series && tag?.id === chosen.tag?.id) return chosen;
+  return { ...chosen, series, tag };
+}
+
+function tagNamed(id: number, carried: PublicTagOut | undefined): PublicTagOut {
+  return carried?.id === id
+    ? carried
+    : { id, name: "", category: TagCategory.custom };
+}
+
+/** The address with the series and tag of `next` in place of its own, the rest kept. */
+function addressOf(
+  params: URLSearchParams,
+  next: CatalogueFilterValues,
+): URLSearchParams {
+  const address = new URLSearchParams(params);
+  address.delete("series");
+  address.delete("tags");
+  if (next.series !== null) address.set("series", next.series);
+  if (next.tag !== null) address.set("tags", String(next.tag.id));
+  return address;
 }

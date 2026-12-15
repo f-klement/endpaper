@@ -15,6 +15,7 @@ import type { RecordOrigin } from "./recordOrigin.ts";
 export interface BookLookup {
   author?: string | null;
   classifications?: ClassificationIn[];
+  contents_note?: string | null;
   cover_url?: string | null;
   description?: string | null;
   isbn: string;

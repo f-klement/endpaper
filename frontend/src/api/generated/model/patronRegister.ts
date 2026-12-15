@@ -26,7 +26,9 @@ export interface PatronRegister {
   house_number?: string | null;
   phone?: string | null;
   postcode?: string | null;
+  preferred_name?: string | null;
   street?: string | null;
   /** @maxLength 120 */
   surname: string;
+  warn_of_duplicates?: boolean;
 }

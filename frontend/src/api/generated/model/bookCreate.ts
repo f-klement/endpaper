@@ -27,6 +27,7 @@ export interface BookCreate {
   classifications?: ClassificationIn[];
   collection_id?: number | null;
   condition?: BookCondition | null;
+  contents_note?: string | null;
   cover_url?: string | null;
   description?: string | null;
   format?: BookFormat | null;

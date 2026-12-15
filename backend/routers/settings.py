@@ -444,6 +444,7 @@ def get_feature_flags(request: Request, db: DbSession) -> FeatureFlagsOut:
         # no token reads to decide whether there is a public catalogue to
         # offer, and it has to give the same answer the routes do.
         public_catalogue_published=settings_store.public_catalogue_is_published(db),
+        public_availability_shown=settings_store.availability_is_shown(db),
         # The predicate every patron route gates on, so the desk offers an
         # invite exactly where one would be answered.
         patron_accounts_offered=patron_access.offered(db, secure=request_is_https(request)),

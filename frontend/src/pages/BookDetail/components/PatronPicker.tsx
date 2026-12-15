@@ -163,6 +163,9 @@ function PatronSummary({ picked }: { picked: PickedPatron }) {
   return (
     <span className="text-sm text-paper-700 dark:text-paper-200">
       <span className="font-medium">{patronFullName(patron)}</span>{" "}
+      {/* The name they ask to be called by, as `patronListName` shows it:
+          the desk says it, the loan and its slip keep the registered name. */}
+      {patron.preferred_name && `(${patron.preferred_name}) `}
       <span className="text-xs font-mono text-paper-600 dark:text-paper-400">
         {patron.card_number === undefined
           ? t("patrons.desk.cardTail", { digits: patron.card_last_four ?? "" })

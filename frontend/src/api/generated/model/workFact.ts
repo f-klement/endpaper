@@ -19,6 +19,7 @@ export const WorkFact = {
   publisher: "publisher",
   year: "year",
   description: "description",
+  contents_note: "contents_note",
   page_count: "page_count",
   language: "language",
   categories: "categories",

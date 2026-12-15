@@ -32,6 +32,7 @@ export interface LibraryBookOut {
   call_numbers?: CopyCallNumberOut[];
   categories?: string[];
   classifications?: PublicClassificationOut[];
+  contents_note?: string | null;
   cover_url?: string | null;
   description?: string | null;
   format?: BookFormat | null;
