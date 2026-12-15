@@ -1,7 +1,7 @@
 import { createContext, useContext, type ReactNode } from "react";
 import { Link, useLocation } from "react-router-dom";
 
-import { useLibraryMode } from "../../../app/hooks";
+import { useLibraryMode, usePublicNumbersShown } from "../../../app/hooks";
 import { Icon } from "../../../components";
 import { useTranslation } from "../../../i18n";
 import { DEVICE_PATH, signInFrom } from "../../../lib/signInDoor";
@@ -95,15 +95,25 @@ export default function PublicShell({ children }: PublicShellProps) {
 }
 
 /**
- * The library's address and legal pages, and "Set up this device". A
+ * The library's address and legal pages, "the library in numbers" while it
+ * is published, and "Set up this device". A
  * household has neither: it publishes no legal pages and has no doors to open.
  */
 function SignedOutFooter() {
   const { t } = useTranslation();
+  const numbers = usePublicNumbersShown();
   if (!useLibraryMode()) return null;
   return (
     <footer className="max-w-6xl mx-auto px-4 sm:px-6 py-6 space-y-3 text-sm">
       <LegalFooter />
+      {numbers && (
+        <Link
+          to="/catalogue/numbers"
+          className="block font-medium text-accent-700 dark:text-accent-300"
+        >
+          {t("public.numbers.link")}
+        </Link>
+      )}
       <Link
         to={DEVICE_PATH}
         className="block font-medium text-accent-700 dark:text-accent-300"

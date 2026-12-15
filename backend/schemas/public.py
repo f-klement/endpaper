@@ -162,6 +162,38 @@ class PublicAvailabilityOut(BaseModel):
     status: PublicAvailability
 
 
+class PublicNumberYearsOut(BaseModel):
+    """The closed years "the library in numbers" publishes, newest first (ticket 930)."""
+
+    years: list[int]
+
+
+class PublicNumberOut(BaseModel):
+    """One published line of a closed year's return: an ISO 2789 core figure.
+
+    `key` names the figure (`yearly_return.PUBLISHED`). `complete` is false
+    where the counting did not cover the whole year, so the figure is a floor.
+    `fewer_than` is set where the line counts patrons and too few to show
+    (`analytics.suppress`): the page says "fewer than" it, and `value` is 0
+    and means nothing.
+    """
+
+    key: str
+    value: int
+    complete: bool
+    fewer_than: int | None
+
+
+class PublicNumbersOut(BaseModel):
+    """One closed year's totals, and nothing else: no title, no patron, no money.
+
+    A line with no value in the return is left out rather than sent as null.
+    """
+
+    year: int
+    lines: list[PublicNumberOut]
+
+
 class PublicOnlineLinkOut(BaseModel):
     """A catalogue's online link, MARC 856: a fact about the object as a record.
 

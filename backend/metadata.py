@@ -4253,7 +4253,7 @@ def _z3950_root(target: targets.Target, answer: z3950.Answer) -> ElementTree.Ele
 
     **The client renders each record as MARCXML in UTF-8**, converting from the
     row's `targets.Target.record_charset`, so the readers here are the SRU
-    door's own and nothing reads ISO 2709. Each record goes through `_parsed`,
+    door's own and none of them reads ISO 2709. Each record goes through `_parsed`,
     which refuses the doctype that unbounds a parse; `z3950.MAX_RESPONSE_BYTES`
     is the other half, for the reason `_parsed` gives about `fetch`'s.
 

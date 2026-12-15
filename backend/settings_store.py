@@ -165,6 +165,8 @@ DEFAULTS: Final[dict[SettingKey, str]] = {
     # Off: a public record says nothing about loans until an admin says so
     # (owner's decision on issue #29). See `availability_is_shown`.
     SettingKey.PUBLIC_AVAILABILITY_ENABLED: "false",
+    # Off: a library publishes its yearly totals only once an admin says so.
+    SettingKey.PUBLIC_NUMBERS_ENABLED: "false",
     # None: members borrow under the default terms until an admin names one.
     SettingKey.MEMBER_LOAN_CATEGORY: "",
     # An empty JSON object: no sender has run yet. Not a preference, so it has
@@ -1215,6 +1217,14 @@ def availability_is_shown(db: Session) -> bool:
     something without saying so.
     """
     return public_catalogue_is_published(db) and get_bool(db, SettingKey.PUBLIC_AVAILABILITY_ENABLED)
+
+
+def numbers_are_published(db: Session) -> bool:
+    """Whether the public catalogue serves each closed year's totals (ticket 930).
+
+    Its own switch **and** the publish state, for `availability_is_shown`'s reason.
+    """
+    return public_catalogue_is_published(db) and get_bool(db, SettingKey.PUBLIC_NUMBERS_ENABLED)
 
 
 def accounts_are_open_to_outsiders(db: Session) -> bool:

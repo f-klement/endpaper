@@ -69,7 +69,7 @@ export default function MarcImport({
       </p>
 
       <FilePicker
-        accept=".xml,.marcxml,application/marcxml+xml,text/xml,application/xml"
+        accept=".xml,.marcxml,.mrc,application/marcxml+xml,text/xml,application/xml,application/marc"
         label={t("marc.chooseFile")}
         busy={isPreviewing}
         busyLabel={t("marc.reading")}

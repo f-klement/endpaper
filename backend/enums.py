@@ -1348,6 +1348,11 @@ class SettingKey(StrEnum):
     # nothing showed availability before, so off is the default for a fresh
     # deployment and an upgraded one alike.
     PUBLIC_AVAILABILITY_ENABLED = "public_availability_enabled"
+    # Whether the public catalogue serves "the library in numbers": each closed
+    # year's totals from its yearly return (ticket 930, owner Q225 B). Off by
+    # default, read with the publish state by `settings_store.numbers_are_published`.
+    # No migration: nothing published them before.
+    PUBLIC_NUMBERS_ENABLED = "public_numbers_enabled"
     # The patron category whose loan terms members and admins borrow under in
     # library mode, as its id, or empty for the default terms (ticket 841,
     # design section 3). A setting rather than a column on `users`, so one set

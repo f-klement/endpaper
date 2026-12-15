@@ -179,6 +179,7 @@ class TestFeatureFlags:
             "library_mode",
             "public_catalogue_published",
             "public_availability_shown",
+            "public_numbers_shown",
             "patron_accounts_offered",
         }
 
@@ -190,6 +191,15 @@ class TestFeatureFlags:
         settings_store.set_value(db, SettingKey.LIBRARY_MODE, "true")
         settings_store.set_value(db, SettingKey.PUBLIC_CATALOGUE_ENABLED, "true")
         assert client.get("/api/settings/features").json()["public_availability_shown"] is True
+
+    def test_shows_the_library_in_numbers_only_on_a_published_catalogue_with_its_switch_on(self, client, db):
+        """The switch alone, then with the catalogue published: the footer link
+        follows the conjunction the numbers routes answer by."""
+        settings_store.set_value(db, SettingKey.PUBLIC_NUMBERS_ENABLED, "true")
+        assert client.get("/api/settings/features").json()["public_numbers_shown"] is False
+        settings_store.set_value(db, SettingKey.LIBRARY_MODE, "true")
+        settings_store.set_value(db, SettingKey.PUBLIC_CATALOGUE_ENABLED, "true")
+        assert client.get("/api/settings/features").json()["public_numbers_shown"] is True
 
     def test_carries_no_secrets(self, client, admin):
         client.put(

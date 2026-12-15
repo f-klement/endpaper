@@ -353,6 +353,7 @@ class TestLibraryModeAndThePublicCatalogue:
                 SettingKey.PUBLIC_CATALOGUE_INDEXING_ENABLED,
                 SettingKey.SRU_SERVER_ENABLED,
                 SettingKey.PUBLIC_AVAILABILITY_ENABLED,
+                SettingKey.PUBLIC_NUMBERS_ENABLED,
             )
             if config.env_variable_name(key)
         ]

@@ -121,6 +121,9 @@ _STORED_BOOL: Final[dict[str, SettingKey]] = {
     # Whether a public record shows on the shelf or on loan. Stored whatever
     # the publish state: `settings_store.availability_is_shown` reads both.
     "public_availability_enabled": SettingKey.PUBLIC_AVAILABILITY_ENABLED,
+    # Whether the public catalogue shows each closed year's totals. Stored
+    # whatever the publish state: `settings_store.numbers_are_published` reads both.
+    "public_numbers_enabled": SettingKey.PUBLIC_NUMBERS_ENABLED,
     # The library page's vocabulary offer, put away for the installation.
     "vocabulary_offer_dismissed": SettingKey.VOCABULARY_OFFER_DISMISSED,
     # Whether a book's heading field offers headings from the local vocabulary
@@ -393,6 +396,7 @@ def _read_settings(db: DbSession) -> SettingsOut:
         open_access_email=settings_store.get_raw(db, SettingKey.OPEN_ACCESS_EMAIL),
         link_resolver_url=settings_store.get_raw(db, SettingKey.LINK_RESOLVER_URL),
         public_availability_enabled=settings_store.get_bool(db, SettingKey.PUBLIC_AVAILABILITY_ENABLED),
+        public_numbers_enabled=settings_store.get_bool(db, SettingKey.PUBLIC_NUMBERS_ENABLED),
         card_shows_valid_until=settings_store.get_bool(db, SettingKey.CARD_SHOWS_VALID_UNTIL),
         print_labels_at_accession=settings_store.get_bool(db, SettingKey.PRINT_LABELS_AT_ACCESSION),
         print_card_at_issue=settings_store.get_bool(db, SettingKey.PRINT_CARD_AT_ISSUE),
@@ -445,6 +449,7 @@ def get_feature_flags(request: Request, db: DbSession) -> FeatureFlagsOut:
         # offer, and it has to give the same answer the routes do.
         public_catalogue_published=settings_store.public_catalogue_is_published(db),
         public_availability_shown=settings_store.availability_is_shown(db),
+        public_numbers_shown=settings_store.numbers_are_published(db),
         # The predicate every patron route gates on, so the desk offers an
         # invite exactly where one would be answered.
         patron_accounts_offered=patron_access.offered(db, secure=request_is_https(request)),

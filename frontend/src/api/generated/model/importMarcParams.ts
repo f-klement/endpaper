@@ -5,8 +5,11 @@
  * Catalogue, lend and track a collection of books, on the shelf and in files, shared by the people who use it.
  * OpenAPI spec version: 1.0.0
  */
+import type { RecordCharset } from "./recordCharset.ts";
 
 export type ImportMarcParams = {
   /** Add records this catalogue does not already hold */
   create_missing?: boolean;
+  /** Read every ISO 2709 record from this character set, whatever its leader/09 says. Unset, leader/09 decides: a is UTF-8 and anything else MARC-8. A MARCXML file ignores it. */
+  charset?: RecordCharset | null;
 };

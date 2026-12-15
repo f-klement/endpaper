@@ -174,13 +174,15 @@ const KEYS: Record<string, readonly unknown[]> = {
   }),
   authorWikipedia: books.getAuthorWikipediaQueryKey({ lang: Locale.en }),
   listCollections: collections.getListCollectionsQueryKey(),
-  // The published catalogue, and the **first four keys in this file with no
+  // The published catalogue, and the **first six keys in this file with no
   // session behind them**. They are deliberately not part of any write: see
   // "leaves the published catalogue to its own staleness rule" below.
   listPublicBooks: publicCatalogue.getListPublicBooksQueryKey(),
   listPublicBooksInfinite: publicCatalogue.getListPublicBooksInfiniteQueryKey(),
   getPublicBook: publicCatalogue.getGetPublicBookQueryKey(7),
   getPublicAvailability: publicCatalogue.getGetPublicAvailabilityQueryKey(7),
+  listPublicNumberYears: publicCatalogue.getListPublicNumberYearsQueryKey(),
+  getPublicNumbers: publicCatalogue.getGetPublicNumbersQueryKey(2025),
   listVisitBooks: visit.getListVisitBooksQueryKey(),
   listVisitBooksInfinite: visit.getListVisitBooksInfiniteQueryKey(),
   getVisitBook: visit.getGetVisitBookQueryKey(7),
@@ -718,7 +720,8 @@ describe("the catalogue is everything derived from the books table", () => {
   it("leaves the published catalogue to its own staleness rule", () => {
     // **Excluded by decision, and the decision is not the one the four outward
     // lookups get.** Those four are excluded because no write can make them
-    // stale. These four can, a loan included: editing a book does change what a visitor sees.
+    // stale. These six can, a loan included: editing a book does change what a visitor sees,
+    // and a typed figure changes a year of the library in numbers.
     //
     // What decides it is who pays. The public queries are the only ones in
     // this file with no session behind them, and they are answered under a
@@ -744,6 +747,8 @@ describe("the catalogue is everything derived from the books table", () => {
       "listPublicBooksInfinite",
       "getPublicBook",
       "getPublicAvailability",
+      "listPublicNumberYears",
+      "getPublicNumbers",
     ]) {
       expect(isCatalogueQuery(query(KEYS[name]!)), name).toBe(false);
     }

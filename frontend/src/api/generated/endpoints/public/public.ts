@@ -31,6 +31,8 @@ import type {
   ListPublicBooksParams,
   PageLibraryBookOut,
   PublicAvailabilityOut,
+  PublicNumberYearsOut,
+  PublicNumbersOut,
   Refusal,
 } from "../../model";
 
@@ -1145,6 +1147,375 @@ export function useGetPublicAvailability<
   queryKey: DataTag<QueryKey, TData, TError>;
 } {
   const queryOptions = getGetPublicAvailabilityQueryOptions(bookId, options);
+
+  const query = useQuery(queryOptions, queryClient) as UseQueryResult<
+    TData,
+    TError
+  > & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+export const getListPublicNumberYearsUrl = () => {
+  return `/api/public/numbers`;
+};
+
+/**
+ * Every ended year with a return, newest first; never the year in progress.
+ * @summary The closed years the library publishes its totals for
+ */
+export const listPublicNumberYears = async (
+  options?: Parameters<typeof customFetch>[1],
+): Promise<PublicNumberYearsOut> => {
+  return customFetch<PublicNumberYearsOut>(getListPublicNumberYearsUrl(), {
+    ...options,
+    method: "GET",
+  });
+};
+
+export const getListPublicNumberYearsQueryKey = () => {
+  return [`/api/public/numbers`] as const;
+};
+
+export const getListPublicNumberYearsQueryOptions = <
+  TData = Awaited<ReturnType<typeof listPublicNumberYears>>,
+  TError = Refusal,
+>(options?: {
+  query?: Partial<
+    UseQueryOptions<
+      Awaited<ReturnType<typeof listPublicNumberYears>>,
+      TError,
+      TData
+    >
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}) => {
+  const { query: queryOptions, request: requestOptions } = options ?? {};
+
+  const queryKey = queryOptions?.queryKey ?? getListPublicNumberYearsQueryKey();
+
+  const queryFn: QueryFunction<
+    Awaited<ReturnType<typeof listPublicNumberYears>>
+  > = ({ signal }) => listPublicNumberYears({ signal, ...requestOptions });
+
+  return { queryKey, queryFn, ...queryOptions } as UseQueryOptions<
+    Awaited<ReturnType<typeof listPublicNumberYears>>,
+    TError,
+    TData
+  > & { queryKey: DataTag<QueryKey, TData, TError> };
+};
+
+export type ListPublicNumberYearsQueryResult = NonNullable<
+  Awaited<ReturnType<typeof listPublicNumberYears>>
+>;
+export type ListPublicNumberYearsQueryError = Refusal;
+
+/**
+ * Every ended year with a return, newest first; never the year in progress.
+ * @summary The closed years the library publishes its totals for
+ */
+export function useListPublicNumberYears<
+  TData = Awaited<ReturnType<typeof listPublicNumberYears>>,
+  TError = Refusal,
+>(
+  options: {
+    query: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof listPublicNumberYears>>,
+        TError,
+        TData
+      >
+    > &
+      Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof listPublicNumberYears>>,
+          TError,
+          Awaited<ReturnType<typeof listPublicNumberYears>>
+        >,
+        "initialData"
+      >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): DefinedUseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * Every ended year with a return, newest first; never the year in progress.
+ * @summary The closed years the library publishes its totals for
+ */
+export function useListPublicNumberYears<
+  TData = Awaited<ReturnType<typeof listPublicNumberYears>>,
+  TError = Refusal,
+>(
+  options?: {
+    query?: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof listPublicNumberYears>>,
+        TError,
+        TData
+      >
+    > &
+      Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof listPublicNumberYears>>,
+          TError,
+          Awaited<ReturnType<typeof listPublicNumberYears>>
+        >,
+        "initialData"
+      >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * Every ended year with a return, newest first; never the year in progress.
+ * @summary The closed years the library publishes its totals for
+ */
+export function useListPublicNumberYears<
+  TData = Awaited<ReturnType<typeof listPublicNumberYears>>,
+  TError = Refusal,
+>(
+  options?: {
+    query?: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof listPublicNumberYears>>,
+        TError,
+        TData
+      >
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * Every ended year with a return, newest first; never the year in progress.
+ * @summary The closed years the library publishes its totals for
+ */
+export function useListPublicNumberYears<
+  TData = Awaited<ReturnType<typeof listPublicNumberYears>>,
+  TError = Refusal,
+>(
+  options?: {
+    query?: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof listPublicNumberYears>>,
+        TError,
+        TData
+      >
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+} {
+  const queryOptions = getListPublicNumberYearsQueryOptions(options);
+
+  const query = useQuery(queryOptions, queryClient) as UseQueryResult<
+    TData,
+    TError
+  > & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+export const getGetPublicNumbersUrl = (year: number) => {
+  return `/api/public/numbers/${year}`;
+};
+
+/**
+ * The year's ISO 2789 core lines as its return files them (`yearly_return.published`).
+ *
+ * **Totals alone**: no title, no patron, no money. 404 for the year in
+ * progress, a year to come and a year before anything counted, as for the
+ * switch off.
+ * @summary One closed year's totals from its yearly return
+ */
+export const getPublicNumbers = async (
+  year: number,
+  options?: Parameters<typeof customFetch>[1],
+): Promise<PublicNumbersOut> => {
+  return customFetch<PublicNumbersOut>(getGetPublicNumbersUrl(year), {
+    ...options,
+    method: "GET",
+  });
+};
+
+export const getGetPublicNumbersQueryKey = (year: number) => {
+  return [`/api/public/numbers/${year}`] as const;
+};
+
+export const getGetPublicNumbersQueryOptions = <
+  TData = Awaited<ReturnType<typeof getPublicNumbers>>,
+  TError = Refusal | HTTPValidationError,
+>(
+  year: number,
+  options?: {
+    query?: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof getPublicNumbers>>,
+        TError,
+        TData
+      >
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+) => {
+  const { query: queryOptions, request: requestOptions } = options ?? {};
+
+  const queryKey = queryOptions?.queryKey ?? getGetPublicNumbersQueryKey(year);
+
+  const queryFn: QueryFunction<
+    Awaited<ReturnType<typeof getPublicNumbers>>
+  > = ({ signal }) => getPublicNumbers(year, { signal, ...requestOptions });
+
+  return {
+    queryKey,
+    queryFn,
+    enabled: year !== null && year !== undefined,
+    ...queryOptions,
+  } as UseQueryOptions<
+    Awaited<ReturnType<typeof getPublicNumbers>>,
+    TError,
+    TData
+  > & { queryKey: DataTag<QueryKey, TData, TError> };
+};
+
+export type GetPublicNumbersQueryResult = NonNullable<
+  Awaited<ReturnType<typeof getPublicNumbers>>
+>;
+export type GetPublicNumbersQueryError = Refusal | HTTPValidationError;
+
+/**
+ * The year's ISO 2789 core lines as its return files them (`yearly_return.published`).
+ *
+ * **Totals alone**: no title, no patron, no money. 404 for the year in
+ * progress, a year to come and a year before anything counted, as for the
+ * switch off.
+ * @summary One closed year's totals from its yearly return
+ */
+export function useGetPublicNumbers<
+  TData = Awaited<ReturnType<typeof getPublicNumbers>>,
+  TError = Refusal | HTTPValidationError,
+>(
+  year: number,
+  options: {
+    query: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof getPublicNumbers>>,
+        TError,
+        TData
+      >
+    > &
+      Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof getPublicNumbers>>,
+          TError,
+          Awaited<ReturnType<typeof getPublicNumbers>>
+        >,
+        "initialData"
+      >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): DefinedUseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * The year's ISO 2789 core lines as its return files them (`yearly_return.published`).
+ *
+ * **Totals alone**: no title, no patron, no money. 404 for the year in
+ * progress, a year to come and a year before anything counted, as for the
+ * switch off.
+ * @summary One closed year's totals from its yearly return
+ */
+export function useGetPublicNumbers<
+  TData = Awaited<ReturnType<typeof getPublicNumbers>>,
+  TError = Refusal | HTTPValidationError,
+>(
+  year: number,
+  options?: {
+    query?: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof getPublicNumbers>>,
+        TError,
+        TData
+      >
+    > &
+      Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof getPublicNumbers>>,
+          TError,
+          Awaited<ReturnType<typeof getPublicNumbers>>
+        >,
+        "initialData"
+      >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * The year's ISO 2789 core lines as its return files them (`yearly_return.published`).
+ *
+ * **Totals alone**: no title, no patron, no money. 404 for the year in
+ * progress, a year to come and a year before anything counted, as for the
+ * switch off.
+ * @summary One closed year's totals from its yearly return
+ */
+export function useGetPublicNumbers<
+  TData = Awaited<ReturnType<typeof getPublicNumbers>>,
+  TError = Refusal | HTTPValidationError,
+>(
+  year: number,
+  options?: {
+    query?: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof getPublicNumbers>>,
+        TError,
+        TData
+      >
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * The year's ISO 2789 core lines as its return files them (`yearly_return.published`).
+ *
+ * **Totals alone**: no title, no patron, no money. 404 for the year in
+ * progress, a year to come and a year before anything counted, as for the
+ * switch off.
+ * @summary One closed year's totals from its yearly return
+ */
+export function useGetPublicNumbers<
+  TData = Awaited<ReturnType<typeof getPublicNumbers>>,
+  TError = Refusal | HTTPValidationError,
+>(
+  year: number,
+  options?: {
+    query?: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof getPublicNumbers>>,
+        TError,
+        TData
+      >
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+} {
+  const queryOptions = getGetPublicNumbersQueryOptions(year, options);
 
   const query = useQuery(queryOptions, queryClient) as UseQueryResult<
     TData,

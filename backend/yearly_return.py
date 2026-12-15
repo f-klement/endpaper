@@ -22,14 +22,16 @@ collection and format the copy had at the loan (owner, Q213 A), and sorted
 by today's mapping.
 
 The only writer of `annual_figures`, `dbs_collections` and `closed_stacks`.
-Every figure here is an admin's: the return carries patron and money figures.
+Every figure here is an admin's, since the return carries patron and money
+figures, except `published`: a closed year's ISO 2789 core lines, which the
+public catalogue serves while its own switch is on (ticket 930).
 """
 
 import logging
 from collections import Counter
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
-from datetime import datetime
+from datetime import datetime, timedelta
 from types import MappingProxyType
 from typing import Final
 
@@ -41,6 +43,7 @@ import analytics
 import fees
 import money
 import snapshots
+import tallies
 from database import log_on_commit
 from enums import (
     BookFormat,
@@ -689,6 +692,121 @@ def _unmarked(
         and kind not in _NON_PRINT
         and collection_id != snapshots.NONE_ID
         and collection_id not in categories
+    )
+
+
+# ── Publishing (ticket 930) ───────────────────────────────────────────────────
+
+#: The lines "the library in numbers" publishes (owner, Q225 B): the ISO 2789
+#: core sheet, by key. **Written out, not derived from `_ISO_2789`**: a line a
+#: later edition adds to that sheet, such as an expenditure, reaches the public
+#: only by an edit here. Refused at import unless each is on the sheet.
+PUBLISHED: Final = (
+    "loans",
+    "renewals",
+    "active_users",
+    "visits",
+    "in_house_use",
+    "additions",
+    "withdrawals",
+    "stock",
+)
+
+#: The published lines counted from patron data (`analytics.Privacy.PATRON`).
+#: Below `analytics.SMALLEST_GROUP` each reads "fewer than" it, through
+#: `analytics.suppress` (owner, Q5): "1 active user, 12 loans" names a person.
+_FROM_PATRONS: Final = frozenset({"active_users"})
+
+_OFF_THE_SHEET: Final = (set(PUBLISHED) - {position.key for position in _ISO_2789}) | (
+    _FROM_PATRONS - set(PUBLISHED)
+)
+if _OFF_THE_SHEET:
+    raise RuntimeError(
+        f"Published lines off the ISO 2789 sheet, or from patrons and not published: {sorted(_OFF_THE_SHEET)}"
+    )
+
+
+@dataclass(frozen=True)
+class Published:
+    """One published line of a closed year: its key, what the return files, and whether it is whole.
+
+    `fewer_than` is set where the line counts patrons and too few to show:
+    `value` is then 0 and means nothing.
+    """
+
+    key: str
+    value: int
+    complete: bool
+    fewer_than: int | None = None
+
+
+def closed_years(db: Session, now: datetime) -> tuple[int, ...]:
+    """The years whose return the public may read, newest first: every ended year
+    from the first one anything counted, by the tallies or by an admin's hand.
+
+    **Never the year in progress**, whose return is a draft (`Return.ended`).
+    """
+    first = [analytics.today(db, began).year] if (began := tallies.epoch(db)) else []
+    typed = db.query(func.min(AnnualFigure.year)).scalar()
+    if typed is not None:
+        first.append(typed)
+    if not first:
+        return ()
+    return tuple(range(analytics.today(db, now).year - 1, min(first) - 1, -1))
+
+
+#: How long a closed year's published lines are served before `read` runs again.
+#: **Without it every anonymous request is a whole `read`**, bounded only by a
+#: limiter per address, which many addresses multiply. **A lifetime, not an
+#: invalidation key**: an ended year still moves when an admin types a figure or
+#: a visit month, when the year end snapshot is taken late, or when the epoch or
+#: the zone changes, and a staff screen, not this page, is where it is checked.
+_KEPT_FOR: Final = timedelta(seconds=300)
+
+#: Each closed year's published lines, by year, with when they were read.
+_kept: dict[int, tuple[datetime, tuple[Published, ...]]] = {}
+
+
+def published(db: Session, year: int, now: datetime) -> tuple[Published, ...] | None:
+    """`PUBLISHED`'s lines of `year`'s return, in its order, leaving out a line
+    with no value; None for a year `closed_years` does not name. A line from
+    patron data `analytics.suppress` hides is sent as `fewer_than`.
+
+    Kept for `_KEPT_FOR` after `closed_years` is asked, so the year in progress
+    still answers None at once.
+    """
+    if year not in closed_years(db, now):
+        return None
+    kept = _kept.get(year)
+    if kept is not None and kept[0] <= now < kept[0] + _KEPT_FOR:
+        return kept[1]
+    lines = _published(db, year, now)
+    _kept[year] = (now, lines)
+    return lines
+
+
+def forget_published() -> None:
+    """Drop every kept year: the tests empty the database under it."""
+    _kept.clear()
+
+
+def _published(db: Session, year: int, now: datetime) -> tuple[Published, ...]:
+    filed = {
+        line.position.key: (line.value, line.complete)
+        for line in read(db, year, now).lines
+        if line.position.sheet is ReturnSheet.ISO
+        and line.position.key in PUBLISHED
+        and line.value is not None
+    }
+    hidden = analytics.suppress({key: value for key, (value, _) in filed.items() if key in _FROM_PATRONS})
+    return tuple(
+        Published(key, 0, complete, analytics.SMALLEST_GROUP)
+        if key in hidden
+        else Published(key, value, complete)
+        for key, (value, complete) in filed.items()
+        # A partial count is a floor, so "fewer than" it would be false for a
+        # year that had more: a hidden one is left out, as a line with no value is.
+        if complete or key not in hidden
     )
 
 

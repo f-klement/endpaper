@@ -69,6 +69,7 @@ export default function PublicCatalogueSettingsPage() {
                 showsAvailability={
                   settings.public_availability_enabled ?? false
                 }
+                showsNumbers={settings.public_numbers_enabled ?? false}
                 state={state}
                 onClose={() => setConfirming(null)}
               />
@@ -179,6 +180,7 @@ function PublishSection({ settings, state, onConfirm }: SectionProps) {
 
       <IndexingField settings={settings} state={state} />
       <AvailabilityField settings={settings} state={state} />
+      <NumbersField settings={settings} state={state} />
     </SettingsSection>
   );
 }
@@ -234,6 +236,44 @@ function AvailabilityField({
           state.save({ public_availability_enabled: checked })
         }
       />
+    </div>
+  );
+}
+
+/**
+ * Whether the catalogue serves "the library in numbers" (ticket 930): each
+ * ended year's totals from its yearly return. Disabled until the catalogue is
+ * live, like availability, because the server answers only then
+ * (`settings_store.numbers_are_published`). No confirmation: the totals carry
+ * no title, patron or money, and the publish confirmation names them.
+ */
+function NumbersField({
+  settings,
+  state,
+}: {
+  settings: SettingsOut;
+  state: UseSettingsResult;
+}) {
+  const { t } = useTranslation();
+
+  return (
+    <div className="mt-4">
+      <ToggleField
+        label={t("settings.numbers.label")}
+        hint={t("settings.numbers.hint")}
+        checked={settings.public_numbers_enabled ?? false}
+        disabled={state.isSaving || !settings.public_catalogue_published}
+        onChange={(checked) => state.save({ public_numbers_enabled: checked })}
+      />
+      {settings.public_numbers_enabled &&
+        settings.public_catalogue_published && (
+          <Link
+            to="/catalogue/numbers"
+            className="mt-2 inline-block text-sm text-accent-700 dark:text-accent-300"
+          >
+            {t("settings.numbers.link")}
+          </Link>
+        )}
     </div>
   );
 }
@@ -360,12 +400,15 @@ function OaiField({
 function PublishConfirmation({
   confirming,
   showsAvailability,
+  showsNumbers,
   state,
   onClose,
 }: {
   confirming: Exclude<Confirming, null>;
   /** The availability row is stored on, so publishing shows loans at once. */
   showsAvailability: boolean;
+  /** The numbers row is stored on, so publishing shows each closed year's totals at once. */
+  showsNumbers: boolean;
   state: UseSettingsResult;
   onClose: () => void;
 }) {
@@ -386,6 +429,7 @@ function PublishConfirmation({
         {showsAvailability && (
           <li>{t("settings.availability.confirmShown")}</li>
         )}
+        {showsNumbers && <li>{t("settings.numbers.confirmShown")}</li>}
         <li>{t("settings.public.confirmWithheld")}</li>
         <li>{t("settings.public.confirmPrivate")}</li>
         <li>{t("settings.public.confirmIndexing")}</li>

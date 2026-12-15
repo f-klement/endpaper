@@ -1343,7 +1343,7 @@ repeat the argument.
 | A Book is an item; its description is an instance (2026-11-23) | [The revision and a restore version a cover by its bytes](decisions.md#the-revision-and-a-restore-version-a-cover-by-its-bytes) | 44 |
 | A Book is an item; its description is an instance (2026-11-23) | [The revision keeps a losing cover as an image; a merge sweeps it](decisions.md#the-revision-keeps-a-losing-cover-as-an-image-a-merge-sweeps-it) | 99 |
 | A Book is an item; its description is an instance (2026-11-23) | [Each revision commits on its own](decisions.md#each-revision-commits-on-its-own) | 64 |
-|  | [A library forks and types its own catalogue sources (2026-11-25)](decisions.md#a-library-forks-and-types-its-own-catalogue-sources-2026-11-25) | 12,075 |
+|  | [A library forks and types its own catalogue sources (2026-11-25)](decisions.md#a-library-forks-and-types-its-own-catalogue-sources-2026-11-25) | 12,661 |
 | A library forks and types its own catalogue sources (2026-11-25) | [A fork is an overlay that keeps the shipped door](decisions.md#a-fork-is-an-overlay-that-keeps-the-shipped-door) | 213 |
 | A library forks and types its own catalogue sources (2026-11-25) | [A fork edits the timeout alone, up to the existing ceiling](decisions.md#a-fork-edits-the-timeout-alone-up-to-the-existing-ceiling) | 191 |
 | A library forks and types its own catalogue sources (2026-11-25) | [A fork, a revert and a list reset exist in library mode only](decisions.md#a-fork-a-revert-and-a-list-reset-exist-in-library-mode-only) | 238 |
@@ -1399,4 +1399,6 @@ repeat the argument.
 | A library forks and types its own catalogue sources (2026-11-25) | [The credentialed routes are derived, and the archive is keyed on its book owned tables (2026-12-14)](decisions.md#the-credentialed-routes-are-derived-and-the-archive-is-keyed-on-its-book-owned-tables-2026-12-14) | 190 |
 | A library forks and types its own catalogue sources (2026-11-25) | [A book's contents note: one line, searched by the one box, refreshed and never cleared (2026-12-14)](decisions.md#a-books-contents-note-one-line-searched-by-the-one-box-refreshed-and-never-cleared-2026-12-14) | 393 |
 | A library forks and types its own catalogue sources (2026-11-25) | [The merged gate runs in shards and stops at the first red (2026-12-14)](decisions.md#the-merged-gate-runs-in-shards-and-stops-at-the-first-red-2026-12-14) | 386 |
+| A library forks and types its own catalogue sources (2026-11-25) | [The library in numbers publishes the ISO 2789 core sheet of an ended year, and nothing else (2026-12-15)](decisions.md#the-library-in-numbers-publishes-the-iso-2789-core-sheet-of-an-ended-year-and-nothing-else-2026-12-15) | 339 |
+| A library forks and types its own catalogue sources (2026-11-25) | [ISO 2709 read through libyaz (2026-12-15)](decisions.md#iso-2709-read-through-libyaz-2026-12-15) | 221 |
 <!-- index: end -->

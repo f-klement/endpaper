@@ -11,6 +11,7 @@ import LoginPage from "../pages/LoginPage";
 import PatronJoinPage from "../pages/PatronJoinPage";
 import PublicCataloguePage, {
   LegalPage,
+  NumbersPage,
   PublicBookPage,
 } from "../pages/PublicCataloguePage";
 import type * as Settings from "../pages/SettingsPage";
@@ -319,6 +320,7 @@ export default function AppRoutes({ user, mode, onSignIn }: AppRoutesProps) {
             public endpoints, which attach no token and answer the same to
             everybody. */}
         <Route path="/catalogue" element={<PublicCataloguePage />} />
+        <Route path="/catalogue/numbers" element={<NumbersPage />} />
         <Route path="/catalogue/:id" element={<PublicBookPage />} />
         <Route path={`${LEGAL_PATH}/:page`} element={<LegalPage />} />
         {/* A signed in desk may open an invite or reset link to check it;

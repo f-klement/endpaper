@@ -1187,9 +1187,15 @@ browser is advice to one client. 403 rather than the 404 the public catalogue
 gives, because the caller here holds a session and
 `GET /api/settings/features` already publishes `library_mode` to anybody.
 
-**MARCXML only, never ISO 2709.** The binary serialisation carries a directory
-of byte offsets that has to agree with the field data after every change, and
-every consumer that reads it reads MARCXML too.
+**MARCXML or ISO 2709 in, MARCXML only out.** An upload is told apart by its
+first bytes. An ISO 2709 file is framed and checked record by record and
+converted to MARCXML by the YAZ library the image ships, so a record failing
+the MARC 21 structure counts in `skipped` as a record with no title does, and
+a server without the library answers such a file 400. `charset` (`utf8`,
+`marc8` or `iso5426`) reads every ISO 2709 record from that set whatever its
+leader/09 says; unset, `a` there is UTF-8 and anything else MARC-8. The export
+never writes ISO 2709: its directory of byte offsets has to agree with the field
+data after every change, and every consumer that reads it reads MARCXML too.
 
 **The reader is the one that parses live catalogue answers.** `backend/marc.py`
 composes `metadata.py`'s MARC primitives rather than restating them, so an
@@ -2461,6 +2467,8 @@ evaluated on the server, so a publish row left on while library mode is off serv
 | GET | `/api/public/books/{book_id}` | **public** | One record. **404** for a book that is private, trashed or absent |
 | GET | `/api/public/books/{book_id}/availability` | **public** | `on_shelf`, `on_loan` or `not_for_loan` for the title (`not_for_loan` when every such copy is on a reserved shelf), any copy the library owns and has in counting as on the shelf, an ebook or an audiobook file as much as a printed copy: the copies the catalogue in the building counts. **404** while its own switch is off, and for every reason the record route gives one |
 | POST | `/api/public/visits` | **public** | Counts one virtual visit (HRS7) and answers 204 with no body. Counts nothing when `Sec-Fetch-Site` is present and not `same-origin`, so another site's page cannot post it. Behind the same switches and rate limit. **A script can still raise the figure** within that limit: it is a count of page loads, not of people |
+| GET | `/api/public/numbers` | **public** | "The library in numbers": the ended years with a yearly return, newest first, from the first year the tallies counted or an admin typed a figure. **404** while its own switch is off, as for the catalogue unpublished |
+| GET | `/api/public/numbers/{year}` | **public** | One ended year's ISO 2789 core lines as its return files them: key, value, whether the value covers the whole year, and `fewer_than`, set where active users are fewer than five and sent then in place of the count. No title, patron or money line. **404** for the year in progress, a year before anything counted, and while the switch is off |
 | GET | `/sru` | **public** | The SRU base URL. Same switches plus its own, same rate limit. Not in the OpenAPI schema |
 | GET | `/oai` | **public** | The OAI-PMH base URL. Same switches plus its own, same rate limit. Not in the OpenAPI schema |
 | GET | `/robots.txt` | **public** | Generated from the switches. Not in the OpenAPI schema |

@@ -24,6 +24,7 @@ both an export and an SRU response can call them.
 
 from __future__ import annotations
 
+import io
 import logging
 import re
 import unicodedata
@@ -33,13 +34,14 @@ from typing import TYPE_CHECKING, Final
 from xml.etree import ElementTree
 
 import bibliographic
+import iso2709
 import logs
 import marc_fields
 import metadata
 import xml_parse
 from authors import NAME_SEPARATOR
 from catalogue import Heading, Link, Record
-from enums import ClassificationScheme, HeadingKind, LinkRelationship, RecordOrigin
+from enums import ClassificationScheme, HeadingKind, LinkRelationship, RecordCharset, RecordOrigin
 from marc_fields import CopyQuestion, Fields, Subfields
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -907,6 +909,9 @@ _SNIFF: Final = 1024
 #: tightened while the other stayed as it was.
 _DOCTYPE_BYTES: Final = metadata.DOCTYPE.encode("ascii")
 
+#: A byte order mark, which UTF-8 does not need and some editors write before the prolog.
+_UTF8_BOM: Final = b"\xef\xbb\xbf"
+
 
 def _parsed(content: bytes) -> ElementTree.Element:
     """The upload as an element tree, refusing what makes its size a lie.
@@ -917,7 +922,7 @@ def _parsed(content: bytes) -> ElementTree.Element:
     carries one, including the ones this module writes. Decoding first and
     parsing the result would fail on the app's own export.
 
-    Two refusals, in this order:
+    Three refusals, in this order:
 
     * **A NUL byte in the first kilobyte.** That is a UTF-16 or UTF-32 file,
       and it is refused rather than supported for one reason: the doctype check
@@ -925,6 +930,9 @@ def _parsed(content: bytes) -> ElementTree.Element:
       and blind to the others. Refusing the encodings the scan cannot see is
       what makes the scan a guarantee rather than a guess. No catalogue writes
       MARCXML in UTF-16.
+    * **Anything but markup first.** `read` sends ISO 2709 elsewhere before this, so a
+      file reaching here that does not open with `<` is neither format, and the
+      refusal names both rather than quoting the XML parser's complaint.
     * **A doctype anywhere.** `xml.etree` expands internal entities, so a
       5 MB upload carrying one can define an entity worth a thousand times its
       own bytes, and the upload cap stops bounding the cost. `metadata._parsed`
@@ -934,6 +942,8 @@ def _parsed(content: bytes) -> ElementTree.Element:
     """
     if b"\x00" in content[:_SNIFF]:
         raise MarcError("That file is not text this reader can take. MARCXML is written in UTF-8.")
+    if not content.removeprefix(_UTF8_BOM).lstrip().startswith(b"<"):
+        raise MarcError("That file is neither MARCXML nor ISO 2709, the two MARC files this reader takes.")
     if _DOCTYPE_BYTES in content:
         raise MarcError("That file carries a document type declaration, which is refused.")
     try:
@@ -1087,8 +1097,16 @@ def _record(fields: Fields) -> Record | None:
 type CopyLookup = Callable[[set[CopyQuestion]], frozenset[CopyQuestion]]
 
 
-def read(content: bytes, copies: CopyLookup | None = None) -> ParsedMarc:
-    """An uploaded MARCXML file as records, counting what it could not read.
+def read(
+    content: bytes, copies: CopyLookup | None = None, charset: RecordCharset | None = None
+) -> ParsedMarc:
+    """An uploaded MARCXML or ISO 2709 file as records, counting what it could not read.
+
+    **ISO 2709 is told apart by its first record** (`iso2709.sniff`) and converted record by
+    record to MARCXML, so from there both read the same code. A record the framing or the
+    library refuses is counted in `skipped`, as a record with no title is. `charset` reads
+    every ISO 2709 record from that set whatever its leader/09 says, and a MARCXML file
+    ignores it, since XML declares its own encoding.
 
     **One unreadable record costs one record.** A file a library hands over is
     the product of years and is not uniformly clean; failing the batch on the
@@ -1097,8 +1115,10 @@ def read(content: bytes, copies: CopyLookup | None = None) -> ParsedMarc:
     applied to a different format for the same reason.
 
     **The file being the wrong thing entirely is a different answer**, and is
-    `MarcError`: no XML, a doctype, an encoding this reader refuses, no
-    `<record>` element anywhere, or more records than `MAX_RECORDS`.
+    `MarcError`: neither MARCXML nor ISO 2709, XML that does not parse, a
+    doctype, an encoding this reader refuses, no `<record>` element anywhere,
+    more records than `MAX_RECORDS`, or an ISO 2709 file on a server whose
+    converter cannot run.
 
     **A scalar is bounded here and a heading is not**, and the two are not one
     rule. `_record` builds through `catalogue.Record.from_upload`, so a title,
@@ -1110,42 +1130,110 @@ def read(content: bytes, copies: CopyLookup | None = None) -> ParsedMarc:
     where an unusable entry is dropped, one layer later, with the whole record
     in hand.
 
-    **`copies` answers every record's copy questions in one call**, so an
-    upload costs a query per vocabulary rather than one per subject field.
+    **`copies` answers every chunk's copy questions in one call**, so an
+    upload costs a query per vocabulary per chunk rather than one per subject
+    field. A MARCXML file is one chunk; an ISO 2709 file is one per
+    `_CHUNK_RECORDS` records or `_CHUNK_BYTES` of MARCXML.
     Without it no second indicator counts outside a Library of Congress record.
     """
-    nodes = _record_nodes(_parsed(content))
-    # Built twice where a lookup is passed: `held` must exist before the
-    # records it confirms. Here rather than in a helper, since a function
-    # building `Fields` outside the carrier door is what
-    # `test_metadata.py::TestTheCarrierTestIsTheOnlyWayIn` refuses.
-    asked = {question for node in nodes for question in Fields(node).copy_questions()} if copies else set()
-    held = _held(copies, asked)
-
     records = []
     links = []
     skipped = 0
-    for node in nodes:
-        fields = Fields(node, held)
-        record = _record(fields)
-        if record is None:
-            skipped += 1
-        else:
-            records.append(record)
-            links.append(tuple(fields.online_links()))
+    refused = 0
+    for nodes, unreadable in _chunks(content, charset):
+        refused += unreadable
+        # Built twice where a lookup is passed: `held` must exist before the
+        # records it confirms. Here rather than in a helper, since a function
+        # building `Fields` outside the carrier door is what
+        # `test_metadata.py::TestTheCarrierTestIsTheOnlyWayIn` refuses.
+        asked = (
+            {question for node in nodes for question in Fields(node).copy_questions()} if copies else set()
+        )
+        held = _held(copies, asked)
+        for node in nodes:
+            fields = Fields(node, held)
+            record = _record(fields)
+            if record is None:
+                skipped += 1
+            else:
+                records.append(record)
+                links.append(tuple(fields.online_links()))
     if skipped:
         logger.info(
             "Skipped %d MARC records with no title",
             skipped,
             extra=logs.event("marc_record.skipped", count=skipped, reason="no_title"),
         )
-    return ParsedMarc(records=tuple(records), skipped=skipped, links=tuple(links))
+    return ParsedMarc(records=tuple(records), skipped=skipped + refused, links=tuple(links))
 
 
 def _held(copies: CopyLookup | None, asked: set[CopyQuestion]) -> frozenset[CopyQuestion]:
     """What `copies` confirms of `asked`, asking nothing where there is no
     lookup or no question."""
     return copies(asked) if copies and asked else frozenset()
+
+
+#: How many converted ISO 2709 records are parsed into trees before they become `Record`s.
+#:
+#: **A bound on memory, not on the file**: a tree costs up to `ALLOCATION_FACTOR` times its
+#: MARCXML, and ISO 2709 converts to more MARCXML than its own size (a two byte empty
+#: subfield is a thirty byte element), so the file's trees are never held at once. Whichever
+#: of the two is reached first ends a chunk; a record over the byte figure is a chunk alone.
+_CHUNK_RECORDS: Final = 500
+_CHUNK_BYTES: Final = 1024 * 1024
+
+
+def _chunks(content: bytes, charset: RecordCharset | None) -> Iterator[tuple[list[ElementTree.Element], int]]:
+    """The file's `<record>` elements in chunks, each with how many records were refused
+    before they could become one. A MARCXML file is one chunk, as it is one tree."""
+    if not iso2709.sniff(content):
+        yield _record_nodes(_parsed(content)), 0
+        return
+    nodes: list[ElementTree.Element] = []
+    refused = size = 0
+    for converted in _converted(content, charset):
+        node = _record_node(converted)
+        if node is None:
+            refused += 1
+        else:
+            nodes.append(node)
+            size += len(converted or b"")
+        if len(nodes) >= _CHUNK_RECORDS or size >= _CHUNK_BYTES:
+            yield nodes, refused
+            nodes, refused, size = [], 0, 0
+    yield nodes, refused
+
+
+def _converted(content: bytes, charset: RecordCharset | None) -> Iterator[bytes | None]:
+    """`iso2709.converted` over the upload, with more records than `MAX_RECORDS` and a
+    converter that cannot run each as `MarcError`.
+
+    **Counted as framed, refusals included, and before any record is converted**, so the cap
+    is on what the file holds and costs no library call. **A converter that cannot run is a
+    400 rather than a 500**, so the member is told their file was not read; why is the
+    install's business and not theirs, so the converter has logged it at error and the member
+    is told no path.
+    """
+    try:
+        yield from iso2709.converted(io.BytesIO(content), charset, most=MAX_RECORDS)
+    except iso2709.TooManyRecords as error:
+        raise MarcError(
+            f"That file holds more than {MAX_RECORDS} records. Split it and import the parts."
+        ) from error
+    except iso2709.Unavailable as error:
+        raise MarcError("This server cannot read ISO 2709 files.") from error
+
+
+def _record_node(converted: bytes | None) -> ElementTree.Element | None:
+    """One converted record as its element, or None where it is not one well formed MARCXML
+    `<record>`: a character the XML grammar forbids costs that record and not the file."""
+    if converted is None:
+        return None
+    try:
+        root = _parsed(converted)
+    except MarcError:
+        return None
+    return root if root.tag == marc_fields.RECORD_TAG else None
 
 
 def _record_nodes(root: ElementTree.Element) -> list[ElementTree.Element]:

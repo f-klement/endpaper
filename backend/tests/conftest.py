@@ -334,6 +334,7 @@ import lcp  # noqa: E402
 import main  # noqa: E402
 import metadata  # noqa: E402
 import ratelimit  # noqa: E402
+import yearly_return  # noqa: E402
 import z3950  # noqa: E402
 from database import Base, SessionLocal, engine  # noqa: E402
 from models import CatalogueTarget, User  # noqa: E402
@@ -944,6 +945,9 @@ def clean_database(_schema_once: None) -> None:
     and without that a case reading a literal id passes on one engine only.
     """
     _empty_and_reseed()
+    # Kept by year for minutes, so without this a test is served the year an
+    # earlier test's database published.
+    yearly_return.forget_published()
 
 
 _HAS_A_SEQUENCE = text("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'sqlite_sequence'")

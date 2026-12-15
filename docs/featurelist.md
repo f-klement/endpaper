@@ -391,9 +391,13 @@ created a record where it has a citable MARC organization code. The export write
 per title rather than per copy, and each copy you can see is a holding in it: its shelf in
 `852 $c`, its id and its label in `876`, and in `876 $x` the number the copy carried before the app.
 
-**ISO 2709 is deliberately not read or written**, the binary MARC serialisation. It carries a
-directory of byte offsets that has to agree with the field data after every
-change, and every consumer that reads it reads MARCXML too. Authority record
+**ISO 2709 (`.mrc`) is read and deliberately not written**, the binary MARC serialisation a
+library system's export usually is. Each record is checked against the MARC 21 structure and
+converted to MARCXML, so one damaged record is skipped and counted rather than failing the
+file. The character set is read from the record's leader, and the import can be told which
+set to read instead, for an export whose leader says the wrong thing. Writing it is refused
+because it carries a directory of byte offsets that has to agree with the field data after
+every change, and every consumer that reads it reads MARCXML too. Authority record
 import is also out: this app stores an author identifier, not an authority
 record.
 

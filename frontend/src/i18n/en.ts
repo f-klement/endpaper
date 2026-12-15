@@ -1570,6 +1570,12 @@ export const en = {
     "Each published record says on the shelf or on loan. A visitor never sees who has a book or when it is due back.",
   "settings.availability.confirmShown":
     "Shown as well: whether each book is on the shelf or on loan, never who has it or when it is due back.",
+  "settings.numbers.label": "Publish the library in numbers",
+  "settings.numbers.hint":
+    "A public page shows each ended year's totals from the yearly return: loans, renewals, active users, visits, additions, withdrawals and stock. Never a title, a patron or money, and never the year in progress.",
+  "settings.numbers.confirmShown":
+    "Shown as well: each ended year's totals from the yearly return, never a title, a patron or money.",
+  "settings.numbers.link": "Open the library in numbers",
   "settings.lending.title": "Lending",
   "settings.lending.summary":
     "Reminders for books that are late, and where they are sent.",
@@ -4001,7 +4007,7 @@ export const en = {
   // ── MARC (library mode) ─────────────────────────────────────────────────
   "marc.title": "Take a catalogue across",
   "marc.explain":
-    "A MARCXML file another library exported. Records are matched on ISBN, then on author and title together, so importing the same file twice does not double the catalogue.",
+    "A MARCXML or ISO 2709 (.mrc) file another library exported. Records are matched on ISBN, then on author and title together, so importing the same file twice does not double the catalogue.",
   "marc.chooseFile": "Choose a MARC file",
   "marc.reading": "Reading the file...",
   "marc.importing": "Importing...",
@@ -4375,6 +4381,25 @@ export const en = {
   "public.backToCatalogue": "Back to the catalogue",
   "public.closedTitle": "Nothing here",
   "public.closedHint": "This library does not publish its catalogue.",
+  "public.numbers.link": "The library in numbers",
+  "public.numbers.title": "The library in numbers, {year}",
+  "public.numbers.years": "Years",
+  "public.numbers.noYear":
+    "No year has ended yet that this library has figures for.",
+  "public.numbers.nothing": "This year has no figures yet.",
+  "public.numbers.unpublished": "This library does not publish its figures.",
+  "public.numbers.atLeast": "at least {value}",
+  "public.numbers.fewerThan": "fewer than {value}",
+  "public.numbers.partialHint":
+    "A figure marked at least was not counted for the whole year.",
+  "public.numbers.loans": "Loans",
+  "public.numbers.renewals": "Renewals",
+  "public.numbers.activeUsers": "Active users",
+  "public.numbers.visits": "Visits",
+  "public.numbers.inHouseUse": "In house use",
+  "public.numbers.additions": "Items added",
+  "public.numbers.withdrawals": "Items withdrawn",
+  "public.numbers.stock": "Items held at the end of the year",
   "public.classifications": "Classification",
   "public.fact.isbn": "ISBN",
   "public.fact.publisher": "Publisher",

@@ -23,12 +23,13 @@ from sqlalchemy import delete
 from sqlalchemy.exc import IntegrityError, NoResultFound
 
 import importing
+import iso2709
 import main
 import marc
 import recognition
 import settings_store
 import vocabulary_copy
-from enums import LinkRelationship, OwnershipStatus, SettingKey
+from enums import LinkRelationship, OwnershipStatus, RecordCharset, SettingKey
 from models import (
     AUTHOR_LINE_MAX,
     CLASSIFICATION_LABEL_MAX,
@@ -52,6 +53,8 @@ from schemas.classification import MAX_CLASSIFICATIONS_PER_BOOK
 from tests.corpus import application_modules
 from tests.routers.test_imports import batch_rows
 from tests.test_errors import postgres_shaped_error
+from tests.test_iso2709 import TitleConverter
+from tests.test_iso2709 import record as iso_record
 from vocabularies import Entry
 
 TREE_GUARDS = {
@@ -1209,11 +1212,52 @@ class TestTheImport:
         library_mode(db)
         res = upload(client, admin["headers"], b"Title,Author\nStoner,John Williams\n")
         assert res.status_code == 400
-        assert "not XML" in res.json()["detail"]
+        assert "neither MARCXML nor ISO 2709" in res.json()["detail"]
 
     def test_an_empty_file_is_refused(self, client, admin, db):
         library_mode(db)
         assert upload(client, admin["headers"], b"").status_code == 400
+
+
+@pytest.fixture
+def converter(monkeypatch: pytest.MonkeyPatch) -> TitleConverter:
+    """The converter every ISO 2709 upload in the test goes through, in place of libyaz."""
+    fake = TitleConverter()
+    monkeypatch.setattr(iso2709, "_default_converter", lambda: fake)
+    return fake
+
+
+class TestAnIso2709Upload:
+    def test_it_is_previewed(self, client, admin, db, converter):
+        library_mode(db)
+        res = upload(
+            client,
+            admin["headers"],
+            iso_record(title=b"Stoner") + iso_record(title=b"Butcher's Crossing"),
+            path="/api/imports/marc/preview",
+        )
+        assert res.status_code == 200, res.text
+        assert (res.json()["total_records"], res.json()["readable"]) == (2, 2)
+        assert db.query(Book).count() == 0
+
+    def test_it_is_imported(self, client, admin, db, converter):
+        library_mode(db)
+        res = upload(client, admin["headers"], iso_record(title=b"Stoner"))
+        assert res.status_code == 200, res.text
+        assert db.query(Book).join(Book.instance).filter(Book.title == "Stoner").count() == 1
+
+    def test_the_charset_asked_for_reads_every_record(self, client, admin, db, converter):
+        library_mode(db)
+        res = upload(client, admin["headers"], iso_record(), path="/api/imports/marc/preview", charset="utf8")
+        assert res.status_code == 200, res.text
+        assert converter.charsets == [RecordCharset.UTF8]
+
+    def test_a_charset_that_is_not_one_is_a_422(self, client, admin, db, converter):
+        library_mode(db)
+        res = upload(
+            client, admin["headers"], iso_record(), path="/api/imports/marc/preview", charset="latin1"
+        )
+        assert res.status_code == 422
 
 
 def link_field(url: str, text: str | None = None, ind2: str = " ") -> str:

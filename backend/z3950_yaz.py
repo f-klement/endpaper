@@ -29,6 +29,7 @@ import logging
 from typing import Any, Final, Protocol
 
 from enums import RecordCharset
+from libyaz import LIBRARY, load, not_loaded
 from z3950 import (
     MAX_RESPONSE_BYTES,
     BadQuery,
@@ -44,29 +45,6 @@ from z3950 import (
 )
 
 logger = logging.getLogger("endpaper.z3950")
-
-#: The library this loads, at the path the image puts it and nowhere else.
-#:
-#: **No setting, no environment variable and no search path can move it, deliberately.**
-#: `ctypes.CDLL` runs a library's initialisers as it loads, so a path read from outside is
-#: a switch that runs code in this process. A runtime setting would hand that switch to an
-#: admin; an environment variable hands it to whoever sets the environment, who could
-#: already `LD_PRELOAD`, so it would buy them nothing and cost a knob that has to be bounded,
-#: documented and tested. A bare `libyaz.so.5` would ask the loader's search path, which is
-#: the same switch spelled differently. **What is refused is a switch at run time, not a
-#: second build**: a build that ships the library elsewhere, as a desktop bundle must,
-#: changes this constant when it is built.
-#:
-#: **The prefix is fixed by the build rather than chosen here.** `docker/build-yaz.sh`
-#: configures YAZ into `/opt/yaz` and libtool bakes that prefix into the binaries as their
-#: RUNPATH, so the tree is not relocatable; the Dockerfile copies it to the same path.
-#: `test_z3950_yaz.py` reads both files and fails if either moves without this, and the
-#: image smoke test loads the library from this path in the finished image.
-#:
-#: Without the file, as in a run from source, an open is `Unreachable` rather than an
-#: error, so a source on this transport degrades the way an unanswering target does, and
-#: the failure is logged where `YazClient` raises it so it is not read as an outage.
-LIBRARY: Final = "/opt/yaz/lib/libyaz.so.5"
 
 #: The client's own diagnostic set. Anything else came from the target.
 #:
@@ -212,15 +190,7 @@ class CtypesBindings:
     """
 
     def __init__(self, path: str = LIBRARY) -> None:
-        lib = ctypes.CDLL(path)
-        # Every signature is declared. ctypes defaults an undeclared return to `int`, which
-        # truncates a 64 bit pointer on the platforms where it matters, and that failure is
-        # a segfault rather than an exception.
-        for name, restype, argtypes in SIGNATURES:
-            function = getattr(lib, name)
-            function.restype = restype
-            function.argtypes = argtypes
-        self._lib = lib
+        self._lib = load(SIGNATURES, path)
 
     def create(self) -> int:
         return int(self._lib.ZOOM_connection_create(None) or 0)
@@ -382,28 +352,18 @@ class _YazSession:
             self._resultset = 0
 
 
-#: What to do about a library that will not load: the path is fixed, and a run from source
-#: needs YAZ installed under it.
-_NOT_LOADED: Final = "Path fixed in backend/z3950_yaz.py; outside the image build YAZ with --prefix=/opt/yaz."
-
-#: What to do about a library that loads without an entry point: it is a YAZ whose ZOOM API
-#: differs from the one `SIGNATURES` declares, so the prefix is not the remedy.
-_NO_ENTRY_POINT: Final = "Another YAZ version: it lacks an entry point SIGNATURES names."
-
-
-def _could_not_start(error: Exception, remedy: str) -> Unreachable:
+def _could_not_start(error: Exception) -> Unreachable:
     """The client failing to start, logged as itself and raised as an unreachable source.
 
     Every caller reads `Unreachable` as the catalogue being down, so this logs at error, at
     the one site that can tell a broken install from an outage. Not cached by the caller: a
     library that appears later, or a transient failure, is read at the next open.
 
-    **The loader's cause comes before the remedy**, because `Unreachable` cuts its text at
-    `MAX_DIAGNOSTIC_CHARS` and the cause is what names what is wrong; musl's names the path
-    as well. The log line is whole, since the loader's words are this host's and not a
-    target's.
+    `Unreachable` cuts its text at `MAX_DIAGNOSTIC_CHARS`, which is why `libyaz.not_loaded`
+    puts the loader's cause first. The log line is whole, since the loader's words are this
+    host's and not a target's.
     """
-    message = f"Z39.50 library {LIBRARY} not loaded: {error}. {remedy}"
+    message = f"Z39.50 {not_loaded(error)}"
     logger.error("The Z39.50 client could not start: %s", message)
     return Unreachable(message)
 
@@ -418,12 +378,10 @@ class YazClient:
         if self._bindings is None:
             try:
                 self._bindings = CtypesBindings()
-            except OSError as error:
-                raise _could_not_start(error, _NOT_LOADED) from error
-            except AttributeError as error:
-                # One that loads without an entry point `SIGNATURES` names, which would
-                # otherwise reach a lookup as a 500.
-                raise _could_not_start(error, _NO_ENTRY_POINT) from error
+            except (OSError, AttributeError) as error:
+                # `AttributeError` is one that loads without an entry point `SIGNATURES`
+                # names, which would otherwise reach a lookup as a 500.
+                raise _could_not_start(error) from error
         return self._bindings
 
     def open(self, target: Target, *, timeout: float) -> Session:

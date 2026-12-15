@@ -344,6 +344,8 @@ listed.
 | Catalogue | [`decoders.py`](../backend/decoders.py) | What a decoder is, and it is never told how the bytes arrived. |
 | Catalogue | [`fetch.py`](../backend/fetch.py) | One door for the catalogue requests this app makes, and every bound on them. |
 | Catalogue | [`google_books.py`](../backend/google_books.py) | Metadata enrichment from the Google Books API. |
+| Catalogue | [`iso2709.py`](../backend/iso2709.py) | ISO 2709 MARC files: framed and checked here, converted to MARCXML by libyaz. |
+| Catalogue | [`iso2709_yaz.py`](../backend/iso2709_yaz.py) | The ISO 2709 converter: a `ctypes` binding to YAZ's MARC code in the `libyaz` the image ships. |
 | Catalogue | [`marc.py`](../backend/marc.py) | MARC21 records in and out, as pure functions over bytes. |
 | Catalogue | [`marc_fields.py`](../backend/marc_fields.py) | How MARC21 spells a bibliographic value, and nothing about where it came from. |
 | Catalogue | [`metadata.py`](../backend/metadata.py) | Turning a scanned ISBN into a book, across several catalogues. |
@@ -370,6 +372,7 @@ listed.
 | Foundations | [`filing.py`](../backend/filing.py) | How a classification scheme's call numbers sort. |
 | Foundations | [`identity.py`](../backend/identity.py) | What makes two books the same book. |
 | Foundations | [`isbn.py`](../backend/isbn.py) | Parsing, validation and canonicalisation of ISBNs. |
+| Foundations | [`libyaz.py`](../backend/libyaz.py) | Where the image's `libyaz` is, how a binding loads it, and what a failed load says. |
 | Foundations | [`logs.py`](../backend/logs.py) | What a log record is: one structured shape, the context it was written in, and what it never carries. |
 | Foundations | [`logvalues.py`](../backend/logvalues.py) | How much of an untrusted value reaches a log line. |
 | Foundations | [`models.py`](../backend/models.py) | The ORM: every table as a SQLAlchemy model, with the constraints the database holds. |
@@ -399,9 +402,9 @@ flowchart TB
   files["Imports and files, 10 modules"]
   domain["Domain, 42 modules"]
   settings["Settings, 2 modules"]
-  catalogue["Catalogue, 18 modules"]
+  catalogue["Catalogue, 20 modules"]
   contracts["Contracts, 1 module"]
-  foundations["Foundations, 23 modules"]
+  foundations["Foundations, 24 modules"]
   app --> routers
   routers --> request
   request --> identity

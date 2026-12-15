@@ -37,6 +37,8 @@
 - The public catalogue links a record's authors, series and tags to their lists. Its search narrows by language, each language offered once by name, and, where the library shows availability, to the titles on the shelf now.
 - A patron at home can show their library card as a barcode on their phone for the desk to scan, and subscribe a calendar app to the due dates of their loans.
 - A book can carry a contents note, read from a MARC record's 505 (or a UNIMARC 327) on import and lookup, shown on the book page and the public catalogue record, written back on MARC export, and filled by a metadata refresh, which never clears it. The search on the shelf, the public catalogue, the visit page, the stocktake and hold searches, and SRU's bare term also find a book by its contents note. A book's description on the member book page keeps its line breaks, as the public page's does. SRU: a bare term now costs 11 of a query's 64 units, so a query holds at most five bare terms where it held twenty one; a phrase under `=` is one term, `any` or `all` make each word one, and `explain` states the count.
+- In library mode, an opt in public page, the library in numbers, shows each ended year's totals from the yearly return: the ISO 2789 core figures, never a title, a patron or money, with fewer than five active users read as "fewer than 5". It has its own switch under the public catalogue settings, and a change to an ended year's figures shows there within five minutes.
+- The MARC import reads ISO 2709 (`.mrc`) files as well as MARCXML, converted through the YAZ library the image already ships, with a character set override for records whose leader says the wrong thing.
 
 ## v0.23.0
 

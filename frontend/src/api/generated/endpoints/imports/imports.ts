@@ -38,6 +38,7 @@ import type {
   MarcPreviewOut,
   PreviewHarvestParams,
   PreviewImportParams,
+  PreviewMarcParams,
   Refusal,
   ResumableHarvestOut,
 } from "../../model";
@@ -903,8 +904,8 @@ export const getImportMarcUrl = (params?: ImportMarcParams) => {
 /**
  * Apply a MARC21 file another library exported.
  *
- * MARCXML only. `enums.ExportFormat` says why the binary serialisation is not
- * read, and it is the same reason it is not written.
+ * MARCXML or ISO 2709 (`.mrc`), told apart by the file's first bytes. ISO 2709
+ * is read and never written: `enums.ExportFormat` says why.
  *
  * **Declared `def`, not `async def`, for `import_csv`'s reason**, which is
  * load bearing rather than stylistic: everything below blocks, and an `async`
@@ -995,8 +996,8 @@ export type ImportMarcMutationVariables = {
 /**
  * Apply a MARC21 file another library exported.
  *
- * MARCXML only. `enums.ExportFormat` says why the binary serialisation is not
- * read, and it is the same reason it is not written.
+ * MARCXML or ISO 2709 (`.mrc`), told apart by the file's first bytes. ISO 2709
+ * is read and never written: `enums.ExportFormat` says why.
  *
  * **Declared `def`, not `async def`, for `import_csv`'s reason**, which is
  * load bearing rather than stylistic: everything below blocks, and an `async`
@@ -1041,8 +1042,20 @@ export const useImportMarc = <
 > => {
   return useMutation(getImportMarcMutationOptions(options), queryClient);
 };
-export const getPreviewMarcUrl = () => {
-  return `/api/imports/marc/preview`;
+export const getPreviewMarcUrl = (params?: PreviewMarcParams) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? "null" : String(value));
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0
+    ? `/api/imports/marc/preview?${stringifiedParams}`
+    : `/api/imports/marc/preview`;
 };
 
 /**
@@ -1074,12 +1087,13 @@ export const getPreviewMarcUrl = () => {
  */
 export const previewMarc = async (
   bodyPreviewMarc: BodyPreviewMarc,
+  params?: PreviewMarcParams,
   options?: Parameters<typeof customFetch>[1],
 ): Promise<MarcPreviewOut> => {
   const formData = new FormData();
   formData.append(`file`, bodyPreviewMarc.file);
 
-  return customFetch<MarcPreviewOut>(getPreviewMarcUrl(), {
+  return customFetch<MarcPreviewOut>(getPreviewMarcUrl(params), {
     ...options,
     method: "POST",
     body: formData,
@@ -1118,9 +1132,9 @@ export const getPreviewMarcMutationOptions = <
     Awaited<ReturnType<typeof previewMarc>>,
     PreviewMarcMutationVariables
   > = (props) => {
-    const { data } = props ?? {};
+    const { data, params } = props ?? {};
 
-    return previewMarc(data, requestOptions);
+    return previewMarc(data, params, requestOptions);
   };
 
   return { mutationFn, ...mutationOptions };
@@ -1131,7 +1145,10 @@ export type PreviewMarcMutationResult = NonNullable<
 >;
 export type PreviewMarcMutationBody = BodyPreviewMarc;
 export type PreviewMarcMutationError = Refusal | HTTPValidationError;
-export type PreviewMarcMutationVariables = { data: BodyPreviewMarc };
+export type PreviewMarcMutationVariables = {
+  data: BodyPreviewMarc;
+  params?: PreviewMarcParams;
+};
 
 /**
  * Read a MARC file and report what it holds, writing nothing.

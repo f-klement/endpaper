@@ -13373,11 +13373,11 @@ as the client failing to start, at the one site that can tell the two apart, and
 message names the fixed path, the file that sets it and the `--prefix` a source run needs.
 
 **Enforced by**: the four load failure tests in `test_z3950_yaz.py` (a missing library, a
-missing entry point, the log line and the message), and
-`TestTheLibraryPathIsWhereTheImagePutsIt` in the same file (the
-recipe's `--prefix`, the runtime subset's copy, the Dockerfile's `COPY --from=yaz` and the
-smoke test's load, each read from executable lines), and the image smoke test, which now
-builds `z3950_yaz.CtypesBindings()` in the finished image under `LD_BIND_NOW`, proving the
+missing entry point, the log line and the message),
+`TestTheLibraryPathIsWhereTheImagePutsIt` in `test_libyaz.py` (the recipe's `--prefix`, the
+runtime subset's copy and the Dockerfile's `COPY --from=yaz`, each read from executable
+lines), `TestTheImageCarriesTheClient` in `test_z3950_yaz.py` (the smoke test's load), and the
+image smoke test, which now builds `z3950_yaz.CtypesBindings()` in the finished image under `LD_BIND_NOW`, proving the
 path and every entry point `SIGNATURES` declares.
 
 ## A shipped login is the bottom of one ladder, and the ladder is walked once
@@ -32269,3 +32269,51 @@ Ticket 927.
 - **Under 25 minutes holds with the build node's two slots free.** One stacked gate measured 1352 s,
   lock wait excluded, with both slots free; a held slot puts it near 39 minutes;
   a full gate with the build was not timed.
+
+### The library in numbers publishes the ISO 2789 core sheet of an ended year, and nothing else (2026-12-15)
+
+Ticket 930.
+
+- **Totals from the closed return only, on the public catalogue** (owner, Q225 B): no title, no
+  patron and no money. The page is the return's ISO 2789 core sheet, the international subset,
+  which carries no money line. It sits behind its own switch, off by default, and shows only
+  where the public catalogue is published, so household mode has nothing of it (owner, Q224).
+  `yearly_return.PUBLISHED` is written out, so a line a later edition adds to the sheet reaches
+  the public only by an edit; the module refuses at import a key off the sheet.
+- **A year is closed once it has ended in the library's zone** (lead's ruling, 2026-12-15). No
+  return has a filed or checked state, so the year just ended is public on 1 January, before an
+  admin has typed or checked anything. The year in progress is a draft and answers 404, as the
+  switch off does.
+- **The one patron derived line takes the staff screens' threshold** (owner, Q5): active users
+  below five are sent as "fewer than 5", through `analytics.suppress`, since one active user
+  beside a loan count names a borrower in a small place. A staff screen leaves a library wide
+  count whole; the anonymous page does not. Nothing on the page totals patrons, so no hidden
+  cell can be given back. **A hidden count read over part of the year is left out**: a partial
+  count is a floor, and "fewer than 5" from it may be false.
+- **A closed year's public lines are kept five minutes, not invalidated.** Every anonymous
+  request would otherwise run a whole return read, and a limiter per address does not bound
+  many addresses. An ended year still moves (a typed figure or visit month, a late year end
+  snapshot, the epoch or the zone), so no single key invalidates it; a staff screen is where a
+  return is checked, and this page may lag it by five minutes. The switch and the year in
+  progress are read on every request.
+
+### ISO 2709 read through libyaz (2026-12-15)
+
+Ticket 896, phase 1.
+
+- **A vendor's `.mrc` file is read, and writing ISO 2709 stays refused** (owner, Q210). The
+  refusal's reasoning was about writing byte offsets; reading goes through a converter the image
+  already ships, the same code `yaz-marcdump` runs, and adds no parser of our own.
+- **ISO 2709 is framed and checked in Python and converted record by record by libyaz**
+  (`iso2709.py`, `iso2709_yaz.py`), so the library never parses a directory Python has not
+  verified, and what reaches `marc.read` is MARCXML. It is not a `decoders.Reader`: framing and
+  a character set are a door's business, not a record model. The record cap is counted on the
+  framed file before any record is converted.
+- **Records are converted and read in chunks**, because ISO 2709 converts to more MARCXML than
+  its own size, and a 5 MiB file's trees held at once would break `marc.ALLOCATION_FACTOR`'s
+  bound.
+- **libyaz is handed each record with eight NUL bytes past its told length**, because YAZ
+  5.38.1's ISO 2709 reader reads up to six bytes past a short last field.
+- **The real library is exercised only by the image smoke test**, as the Z39.50 render types
+  are, because the suite's pods carry no YAZ and a collected skip is refused. The suite drives
+  the framing and the ctypes converter against a stand in.

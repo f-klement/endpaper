@@ -132,6 +132,15 @@ export function usePublicAvailabilityShown(): boolean {
 }
 
 /**
+ * Whether the published catalogue serves "the library in numbers" (ticket
+ * 930): the server's conjunction, so a link to the page shows exactly where
+ * its routes answer.
+ */
+export function usePublicNumbersShown(): boolean {
+  return useFeatureFlagsState().flags?.public_numbers_shown ?? false;
+}
+
+/**
  * Whether this Library is run as a small archive rather than a household.
  *
  * The raw row, and unlike the reader above it there is nothing to conjoin: the

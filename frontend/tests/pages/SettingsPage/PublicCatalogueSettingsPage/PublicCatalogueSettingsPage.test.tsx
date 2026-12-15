@@ -155,6 +155,20 @@ describe("PublicCatalogueSettingsPage", () => {
     expect(screen.queryByText(/^Shown as well:/)).not.toBeInTheDocument();
   });
 
+  it("names the library in numbers in the confirmation while it is stored on", async () => {
+    settings({ library_mode: true, public_numbers_enabled: true });
+    render();
+    await userEvent.click(
+      await screen.findByRole("checkbox", {
+        name: "Let anyone search this catalogue",
+      }),
+    );
+
+    expect(
+      await screen.findByText(/^Shown as well: each ended year/),
+    ).toBeInTheDocument();
+  });
+
   it("writes nothing until the confirmation is accepted", async () => {
     settings({ library_mode: true });
     render();

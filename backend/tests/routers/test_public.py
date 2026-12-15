@@ -859,6 +859,8 @@ class TestEveryPublicRouteIsGated:
             (f"{PUBLIC_PREFIX}/books", ["GET"]),
             (f"{PUBLIC_PREFIX}/books/{{book_id}}", ["GET"]),
             (f"{PUBLIC_PREFIX}/books/{{book_id}}/availability", ["GET"]),
+            (f"{PUBLIC_PREFIX}/numbers", ["GET"]),
+            (f"{PUBLIC_PREFIX}/numbers/{{year}}", ["GET"]),
             (f"{PUBLIC_PREFIX}/visits", ["POST"]),
             ("/openurl", ["GET"]),
             ("/robots.txt", ["GET"]),
@@ -1277,3 +1279,83 @@ class TestTheSearchFindsABookByItsContentsNote:
         res = client.get("/api/books", params={"q": "secret garden"}, headers=member["headers"])
 
         assert [row["id"] for row in res.json()["items"]] == [shelf["private"]]
+
+
+class TestTheLibraryInNumbers:
+    """Ticket 930: each ended year's totals from its return, behind a switch of its own."""
+
+    @staticmethod
+    def _counting_since_2020(db):
+        settings_store.set_value(db, SettingKey.STATISTICS_EPOCH, datetime(2020, 1, 1).isoformat())
+
+    def test_a_published_catalogue_does_not_show_them_by_default(self, client, db):
+        """The default read through the gate, then the same request with the
+        switch set, so the 404 is the switch's and not a missing route's."""
+        self._counting_since_2020(db)
+        _publish(db)
+        assert client.get(f"{PUBLIC_PREFIX}/numbers").status_code == 404
+        assert client.get(f"{PUBLIC_PREFIX}/numbers/2020").status_code == 404
+        settings_store.set_value(db, SettingKey.PUBLIC_NUMBERS_ENABLED, "true")
+        assert client.get(f"{PUBLIC_PREFIX}/numbers/2020").status_code == 200
+
+    def test_the_switch_alone_shows_nothing(self, client, db):
+        self._counting_since_2020(db)
+        settings_store.set_value(db, SettingKey.PUBLIC_NUMBERS_ENABLED, "true")
+        _publish(db, published=False)
+        assert client.get(f"{PUBLIC_PREFIX}/numbers").status_code == 404
+        assert client.get(f"{PUBLIC_PREFIX}/numbers/2020").status_code == 404
+
+    def test_the_ended_years_are_listed_and_the_year_in_progress_is_not_served(self, client, db, monkeypatch):
+        monkeypatch.setattr("routers.public._now", lambda: datetime(2027, 6, 1, 12, 0))
+        self._counting_since_2020(db)
+        _publish(db)
+        settings_store.set_value(db, SettingKey.PUBLIC_NUMBERS_ENABLED, "true")
+
+        years = client.get(f"{PUBLIC_PREFIX}/numbers").json()["years"]
+
+        assert years == [2026, 2025, 2024, 2023, 2022, 2021, 2020]
+        assert client.get(f"{PUBLIC_PREFIX}/numbers/2027").status_code == 404
+        assert client.get(f"{PUBLIC_PREFIX}/numbers/9999").status_code == 404
+        assert client.get(f"{PUBLIC_PREFIX}/numbers/2019").status_code == 404
+
+    def test_a_year_carries_only_its_iso_totals(self, client, db, admin):
+        """A money line and a hand typed DBS line are both in the return, and neither leaves.
+
+        The keys are checked against the ISO 2789 core sheet written out here,
+        not against `yearly_return.PUBLISHED`, so widening that is red."""
+        self._counting_since_2020(db)
+        _publish(db)
+        settings_store.set_value(db, SettingKey.PUBLIC_NUMBERS_ENABLED, "true")
+        for key, value in (("36", 9), ("51", 50_000)):
+            client.put(
+                f"/api/statistics/return/2020/figures/{key}", json={"value": value}, headers=admin["headers"]
+            ).raise_for_status()
+
+        res = client.get(f"{PUBLIC_PREFIX}/numbers/2020")
+        body = res.json()
+
+        assert body["year"] == 2020
+        assert {"key": "additions", "value": 9, "complete": True, "fewer_than": None} in body["lines"]
+        assert {line["key"] for line in body["lines"]} <= {
+            "loans",
+            "renewals",
+            "active_users",
+            "visits",
+            "in_house_use",
+            "additions",
+            "withdrawals",
+            "stock",
+        }
+        assert "50000" not in res.text
+
+    def test_one_active_user_is_published_as_fewer_than_five(self, client, db, admin):
+        self._counting_since_2020(db)
+        _publish(db)
+        settings_store.set_value(db, SettingKey.PUBLIC_NUMBERS_ENABLED, "true")
+        client.put(
+            "/api/statistics/return/2020/figures/active_users", json={"value": 1}, headers=admin["headers"]
+        ).raise_for_status()
+
+        lines = client.get(f"{PUBLIC_PREFIX}/numbers/2020").json()["lines"]
+
+        assert {"key": "active_users", "value": 0, "complete": True, "fewer_than": 5} in lines

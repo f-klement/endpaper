@@ -4,7 +4,7 @@ The stock is arranged as December snapshot rows directly, as `snapshots`
 writes them, so what is pinned is how a return sorts and marks them.
 """
 
-from datetime import datetime
+from datetime import datetime, timedelta
 
 import pytest
 
@@ -22,10 +22,16 @@ from enums import (
     ReturnWhy,
     SettingKey,
 )
-from models import Book, Collection, SnapshotMonth, StockMonth, TallyMonth, User
+from models import Book, Collection, Loan, Patron, SnapshotMonth, StockMonth, TallyMonth, User
 
 #: A day after 2026 ended, in any zone.
 AFTER = datetime(2027, 1, 5, 12, 0)
+
+#: The ISO 2789 core sheet's keys, written out apart from `yearly_return.PUBLISHED`
+#: so that widening it is red here: what the public page may carry.
+ISO_CORE = frozenset(
+    {"loans", "renewals", "active_users", "visits", "in_house_use", "additions", "withdrawals", "stock"}
+)
 
 
 @pytest.fixture
@@ -357,3 +363,99 @@ class TestTheMappings:
         with pytest.raises(LookupError, match=f"^{diaries.id}$"):
             yearly_return.map_collection(db, diaries.id, DbsCategory.CHILDREN, admin.id)
         assert listed == ["Open"]
+
+
+class TestPublishing:
+    """What "the library in numbers" may read (ticket 930): ended years, and their ISO 2789 lines alone."""
+
+    def test_the_closed_years_run_from_the_counting_epoch_to_last_year_newest_first(self, db):
+        settings_store.set_value(db, SettingKey.STATISTICS_EPOCH, datetime(2024, 3, 1).isoformat())
+
+        assert yearly_return.closed_years(db, AFTER) == (2026, 2025, 2024)
+
+    def test_the_year_in_progress_is_not_closed(self, db):
+        settings_store.set_value(db, SettingKey.STATISTICS_EPOCH, datetime(2026, 3, 1).isoformat())
+
+        assert yearly_return.closed_years(db, datetime(2026, 12, 30)) == ()
+        assert yearly_return.published(db, 2026, datetime(2026, 12, 30)) is None
+
+    def test_a_year_typed_in_before_the_epoch_is_closed_too(self, db, admin):
+        settings_store.set_value(db, SettingKey.STATISTICS_EPOCH, datetime(2026, 3, 1).isoformat())
+        yearly_return.enter(db, 2024, "12", 300, admin.id, AFTER)
+        db.commit()
+
+        assert yearly_return.closed_years(db, AFTER) == (2026, 2025, 2024)
+
+    def test_nothing_counted_and_nothing_typed_closes_no_year(self, db):
+        assert yearly_return.closed_years(db, AFTER) == ()
+
+    def test_a_published_year_carries_its_iso_lines_and_no_money_or_dbs_line(self, db, admin):
+        settings_store.set_value(db, SettingKey.STATISTICS_EPOCH, datetime(2026, 1, 1).isoformat())
+        _enter(db, admin, {"36": 9, "51": 50_000, "4": 2})
+
+        lines = {line.key: line.value for line in yearly_return.published(db, 2026, AFTER) or ()}
+
+        assert lines["additions"] == 9
+        assert set(lines) <= ISO_CORE
+
+    def test_the_year_ends_in_the_library_zone_not_in_utc(self, db):
+        """31 December 11:30 UTC is New Year's Day in Auckland: 2026 has ended there."""
+        settings_store.set_value(db, SettingKey.LIBRARY_TIME_ZONE, "Pacific/Auckland")
+        settings_store.set_value(db, SettingKey.STATISTICS_EPOCH, datetime(2026, 3, 1).isoformat())
+
+        assert yearly_return.closed_years(db, datetime(2026, 12, 31, 11, 30)) == (2026,)
+
+    @pytest.mark.parametrize("users", [1, 4])
+    def test_too_few_active_users_read_fewer_than_the_smallest_group(self, db, admin, users):
+        """One active user beside twelve loans would say who borrowed them all."""
+        settings_store.set_value(db, SettingKey.STATISTICS_EPOCH, datetime(2026, 1, 1).isoformat())
+        _enter(db, admin, {"active_users": users})
+
+        lines = {line.key: line for line in yearly_return.published(db, 2026, AFTER) or ()}
+
+        assert (lines["active_users"].value, lines["active_users"].fewer_than) == (0, 5)
+
+    def test_enough_active_users_are_published_whole(self, db, admin):
+        settings_store.set_value(db, SettingKey.STATISTICS_EPOCH, datetime(2026, 1, 1).isoformat())
+        _enter(db, admin, {"active_users": 5})
+
+        lines = {line.key: line for line in yearly_return.published(db, 2026, AFTER) or ()}
+
+        assert (lines["active_users"].value, lines["active_users"].fewer_than) == (5, None)
+
+    def test_too_few_active_users_counted_over_part_of_the_year_are_left_out(self, db, admin):
+        """Counting began on 20 December and older loans are gone: one borrower
+        is a floor, and "fewer than 5" would be false for a year that had fifty."""
+        settings_store.set_value(db, SettingKey.STATISTICS_EPOCH, datetime(2026, 12, 20).isoformat())
+        settings_store.set_value(db, SettingKey.LOAN_RETENTION, "30")
+        book = Book(added_by_user_id=admin.id, title="A copy", ownership=OwnershipStatus.OWNED)
+        patron = Patron(card_number="C1", surname="Lee")
+        db.add_all([book, patron])
+        db.flush()
+        db.add(
+            Loan(
+                book_id=book.id,
+                loaned_to_patron_id=patron.id,
+                loaned_by_user_id=admin.id,
+                loaned_at=datetime(2026, 12, 21),
+            )
+        )
+        db.commit()
+
+        keys = {line.key for line in yearly_return.published(db, 2026, AFTER) or ()}
+
+        assert "active_users" not in keys
+        assert "loans" in keys
+
+    def test_a_closed_year_is_served_as_read_for_five_minutes(self, db, admin):
+        settings_store.set_value(db, SettingKey.STATISTICS_EPOCH, datetime(2026, 1, 1).isoformat())
+        _enter(db, admin, {"36": 9})
+        yearly_return.published(db, 2026, AFTER)
+        _enter(db, admin, {"36": 12})
+
+        def additions(at: datetime) -> int:
+            lines = {line.key: line.value for line in yearly_return.published(db, 2026, at) or ()}
+            return lines["additions"]
+
+        assert additions(AFTER + timedelta(seconds=299)) == 9
+        assert additions(AFTER + timedelta(seconds=300)) == 12

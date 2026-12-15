@@ -1,8 +1,9 @@
 /**
  * The published catalogue's public surface.
  *
- * Three screens, and the **only** ones in this application that show data
- * without a session: the listing, a record, and a legal page (ticket 872).
+ * Four screens, and the **only** ones in this application that show data
+ * without a session: the listing, a record, a legal page (ticket 872) and the
+ * library in numbers (ticket 930).
  * `app/App.tsx` mounts them above the session gate (the listing, on a
  * published library, also at every path the signed out table names no other
  * screen for) and `app/routes.tsx` mounts them again inside it, so a
@@ -14,4 +15,5 @@
 export { default } from "./PublicCataloguePage";
 export { default as PublicBookPage } from "./PublicBookPage";
 export { default as LegalPage } from "./LegalPage";
+export { default as NumbersPage } from "./NumbersPage";
 export { SignedOutCatalogue } from "./components/PublicShell";

@@ -19,6 +19,7 @@ import LoginPage from "../pages/LoginPage";
 import PatronJoinPage from "../pages/PatronJoinPage";
 import PublicCataloguePage, {
   LegalPage,
+  NumbersPage,
   PublicBookPage,
   SignedOutCatalogue,
 } from "../pages/PublicCataloguePage";
@@ -185,6 +186,7 @@ function SessionShell() {
               catalogue draws its own header and has no `NavBar`, so nothing
               here leaks a signed in control to a reader with no account. */}
           <Route path="/catalogue" element={<PublicCataloguePage />} />
+          <Route path="/catalogue/numbers" element={<NumbersPage />} />
           <Route path="/catalogue/:id" element={<PublicBookPage />} />
           {/* A library's imprint, privacy notice and accessibility
               statement, which must be reachable without an account. */}

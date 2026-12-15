@@ -1506,6 +1506,12 @@ export const de: Messages = {
     "Jede veröffentlichte Aufnahme sagt, ob das Buch im Regal steht oder ausgeliehen ist. Wer es hat und wann es zurückkommt, sieht ein Besucher nie.",
   "settings.availability.confirmShown":
     "Außerdem sichtbar: ob ein Buch im Regal steht oder ausgeliehen ist, nie wer es hat oder wann es zurückkommt.",
+  "settings.numbers.label": "Die Bibliothek in Zahlen veröffentlichen",
+  "settings.numbers.hint":
+    "Eine öffentliche Seite zeigt für jedes abgeschlossene Jahr die Summen der Jahresstatistik: Ausleihen, Verlängerungen, aktive Nutzer, Besuche, Zugänge, Abgänge und Bestand. Nie einen Titel, eine Person oder Geld und nie das laufende Jahr.",
+  "settings.numbers.confirmShown":
+    "Außerdem sichtbar: für jedes abgeschlossene Jahr die Summen der Jahresstatistik, nie ein Titel, eine Person oder Geld.",
+  "settings.numbers.link": "Die Bibliothek in Zahlen öffnen",
   "settings.lending.title": "Ausleihe",
   "settings.lending.summary":
     "Erinnerungen an überfällige Bücher, und wohin sie gehen.",
@@ -3758,7 +3764,7 @@ export const de: Messages = {
   // ── MARC (Bibliotheksmodus) ─────────────────────────────────────────────
   "marc.title": "Einen Katalog übernehmen",
   "marc.explain":
-    "Eine MARCXML-Datei, die eine andere Bibliothek exportiert hat. Datensätze werden über die ISBN zugeordnet, sonst über Verfasser und Titel zusammen, damit ein zweiter Import derselben Datei den Katalog nicht verdoppelt.",
+    "Eine MARCXML- oder ISO-2709-Datei (.mrc), die eine andere Bibliothek exportiert hat. Datensätze werden über die ISBN zugeordnet, sonst über Verfasser und Titel zusammen, damit ein zweiter Import derselben Datei den Katalog nicht verdoppelt.",
   "marc.chooseFile": "MARC-Datei auswählen",
   "marc.reading": "Datei wird gelesen...",
   "marc.importing": "Wird importiert...",
@@ -4121,6 +4127,25 @@ export const de: Messages = {
   "public.backToCatalogue": "Zurück zum Katalog",
   "public.closedTitle": "Hier ist nichts",
   "public.closedHint": "Diese Bibliothek veröffentlicht ihren Katalog nicht.",
+  "public.numbers.link": "Die Bibliothek in Zahlen",
+  "public.numbers.title": "Die Bibliothek in Zahlen, {year}",
+  "public.numbers.years": "Jahre",
+  "public.numbers.noYear":
+    "Für kein abgeschlossenes Jahr liegen Zahlen dieser Bibliothek vor.",
+  "public.numbers.nothing": "Für dieses Jahr liegen noch keine Zahlen vor.",
+  "public.numbers.unpublished": "Diese Bibliothek veröffentlicht keine Zahlen.",
+  "public.numbers.atLeast": "mindestens {value}",
+  "public.numbers.fewerThan": "weniger als {value}",
+  "public.numbers.partialHint":
+    "Eine Zahl mit „mindestens“ wurde nicht über das ganze Jahr gezählt.",
+  "public.numbers.loans": "Ausleihen",
+  "public.numbers.renewals": "Verlängerungen",
+  "public.numbers.activeUsers": "Aktive Nutzer",
+  "public.numbers.visits": "Besuche",
+  "public.numbers.inHouseUse": "Präsenznutzung",
+  "public.numbers.additions": "Zugänge",
+  "public.numbers.withdrawals": "Abgänge",
+  "public.numbers.stock": "Bestand am Jahresende",
   "public.classifications": "Klassifikation",
   "public.fact.isbn": "ISBN",
   "public.fact.publisher": "Verlag",

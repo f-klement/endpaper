@@ -695,6 +695,38 @@ describe("PublicCataloguePage", () => {
       ).toHaveAttribute("href", DEVICE_PATH);
     });
 
+    it("links the library in numbers while the library publishes it", async () => {
+      api.on("/api/settings/features", {
+        body: {
+          default_locale: "en",
+          goodreads_lookup_enabled: false,
+          library_mode: true,
+          public_catalogue_published: true,
+          public_numbers_shown: true,
+        },
+      });
+      renderWithProviders(
+        <SignedOutCatalogue>
+          <PublicCataloguePage />
+        </SignedOutCatalogue>,
+      );
+      expect(
+        await screen.findByRole("link", { name: "The library in numbers" }),
+      ).toHaveAttribute("href", "/catalogue/numbers");
+    });
+
+    it("links no library in numbers while it is not published", async () => {
+      renderWithProviders(
+        <SignedOutCatalogue>
+          <PublicCataloguePage />
+        </SignedOutCatalogue>,
+      );
+      await screen.findByRole("link", { name: "Set up this device" });
+      expect(
+        screen.queryByRole("link", { name: "The library in numbers" }),
+      ).not.toBeInTheDocument();
+    });
+
     it("offers a member no set up link, there being no such route signed in", async () => {
       renderWithProviders(<PublicCataloguePage />);
       await screen.findByText("Dune");

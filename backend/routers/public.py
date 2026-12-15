@@ -3,8 +3,8 @@
 **This is the first surface in the application reachable without a session**,
 and everything unusual about this module follows from that one fact.
 
-Seven rules apply here that apply nowhere else, and each is enforced in a
-different place on purpose, because a single check that did all seven would be a
+Eight rules apply here that apply nowhere else, and each is enforced in a
+different place on purpose, because a single check that did all eight would be a
 single check to get wrong:
 
 | Question | Answered by |
@@ -15,6 +15,7 @@ single check to get wrong:
 | May these rows leave the deployment? | `shelf.Outbound` |
 | How fast may a stranger ask? | `ratelimit.public_catalogue_limiter` |
 | May a stranger learn a book is on loan? | `availability_switch`, asking `settings_store` |
+| May a stranger read the yearly totals? | `numbers_switch`; `yearly_return.published` reads no book |
 | May a crawler index it? | `middleware.SecurityHeadersMiddleware` |
 
 **`Outbound` is the type the rows arrive in, and it is the one rule here that
@@ -55,7 +56,7 @@ from datetime import UTC, datetime
 from typing import Annotated, Final
 from urllib.parse import quote
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request, status
 from fastapi.responses import PlainTextResponse, RedirectResponse
 from sqlalchemy import or_, select
 
@@ -63,6 +64,7 @@ import isbn
 import openurl
 import settings_store
 import tallies
+import yearly_return
 from bibliographic import as_doi
 from dependencies import DbSession, LanguageList, Paging, RowId, TagIdList, row_ids
 from enums import BookFormat, BookIdentifierScheme, BookSort, CollectionAccess
@@ -70,7 +72,16 @@ from lending import unavailable_on
 from models import SERIES_NAME_MAX, Book, Collection
 from ratelimit import client_address, public_catalogue_limiter
 from refusals import refuses
-from schemas import LibraryBookOut, Page, PublicAvailability, PublicAvailabilityOut, PublicBookSort
+from schemas import (
+    LibraryBookOut,
+    Page,
+    PublicAvailability,
+    PublicAvailabilityOut,
+    PublicBookSort,
+    PublicNumberOut,
+    PublicNumbersOut,
+    PublicNumberYearsOut,
+)
 from serialisation import books_to_catalogue_out
 from shelf import BookFilters, Loading, Shelf, held_copies_of, order_for
 
@@ -405,6 +416,57 @@ def _public_copies_of(db: DbSession, book_id: int) -> list[int]:
     if row is None:
         return []
     return [copy.id for copy in held_copies_of(db, [row.instance_id])]
+
+
+# ── The library in numbers (ticket 930) ───────────────────────────────────────
+
+
+@refuses(404)
+def numbers_switch(db: DbSession) -> None:
+    """Refuse the numbers routes while their own switch is off, after
+    `public_reader` as `availability_switch` is, with the gate's own 404."""
+    if not settings_store.numbers_are_published(db):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not found")
+
+
+@catalogue.get(
+    "/numbers",
+    response_model=PublicNumberYearsOut,
+    summary="The closed years the library publishes its totals for",
+    dependencies=[Depends(numbers_switch)],
+)
+@refuses(404)
+def list_public_number_years(db: DbSession) -> PublicNumberYearsOut:
+    """Every ended year with a return, newest first; never the year in progress."""
+    return PublicNumberYearsOut(years=list(yearly_return.closed_years(db, _now())))
+
+
+@catalogue.get(
+    "/numbers/{year}",
+    response_model=PublicNumbersOut,
+    summary="One closed year's totals from its yearly return",
+    dependencies=[Depends(numbers_switch)],
+)
+@refuses(404)
+def get_public_numbers(year: Annotated[int, Path(ge=1, le=9999)], db: DbSession) -> PublicNumbersOut:
+    """The year's ISO 2789 core lines as its return files them (`yearly_return.published`).
+
+    **Totals alone**: no title, no patron, no money. 404 for the year in
+    progress, a year to come and a year before anything counted, as for the
+    switch off.
+    """
+    lines = yearly_return.published(db, year, _now())
+    if lines is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Year not found")
+    return PublicNumbersOut(
+        year=year,
+        lines=[
+            PublicNumberOut(
+                key=line.key, value=line.value, complete=line.complete, fewer_than=line.fewer_than
+            )
+            for line in lines
+        ],
+    )
 
 
 #: The OpenURL link in, at the app root because a resolver's target list holds

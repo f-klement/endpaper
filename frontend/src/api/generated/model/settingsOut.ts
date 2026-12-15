@@ -82,6 +82,7 @@ export interface SettingsOut {
   public_catalogue_enabled?: boolean;
   public_catalogue_indexing_enabled?: boolean;
   public_catalogue_published?: boolean;
+  public_numbers_enabled?: boolean;
   /**
    * @minimum 0
    * @maximum 168

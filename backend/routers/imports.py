@@ -48,6 +48,7 @@ from auth import require_admin
 from classifications import bounded_headings
 from config import MAX_UPLOAD_BYTES
 from dependencies import CurrentUser, DbSession
+from enums import RecordCharset
 from errors import a_lost_race_answers_409
 from import_readers import ImportReader
 from importing import HarvestKeys, Import, MarcImport, recognise_stored, stored_record
@@ -290,13 +291,26 @@ def _require_library_mode(db: Session) -> None:
         raise HTTPException(status_code=403, detail="MARC import is a library mode feature.")
 
 
-def _read_marc(db: Session, content: bytes) -> marc.ParsedMarc:
+def _read_marc(db: Session, content: bytes, charset: RecordCharset | None) -> marc.ParsedMarc:
     """The file read with the local copies confirming a second indicator on a
-    record the Library of Congress did not catalogue, asked once for the file."""
+    record the Library of Congress did not catalogue, asked once for each chunk `marc.read` reads."""
     try:
-        return marc.read(content, functools.partial(vocabulary_copy.held_preferred_labels, db))
+        return marc.read(content, functools.partial(vocabulary_copy.held_preferred_labels, db), charset)
     except marc.MarcError as error:
         raise HTTPException(status_code=400, detail=str(error)) from error
+
+
+#: The `charset` both MARC routes take, which only an ISO 2709 file reads.
+#:
+#: **An override, because the leader is not always right**: vendors are known to send UTF-8
+#: under a blank leader/09, which read as MARC-8 loses every accent with nothing refused.
+MarcCharset = Annotated[
+    RecordCharset | None,
+    Query(
+        description="Read every ISO 2709 record from this character set, whatever its leader/09 says. "
+        "Unset, leader/09 decides: a is UTF-8 and anything else MARC-8. A MARCXML file ignores it."
+    ),
+]
 
 
 #: How many records the preview shows.
@@ -313,6 +327,7 @@ def preview_marc(
     db: DbSession,
     current_user: CurrentUser,
     file: Annotated[UploadFile, File()],
+    charset: MarcCharset = None,
 ) -> MarcPreviewOut:
     """Read a MARC file and report what it holds, writing nothing.
 
@@ -342,7 +357,7 @@ def preview_marc(
     _require_library_mode(db)
     import_limiter.check(current_user.username)
 
-    return _previewed(db, current_user.id, _read_marc(db, _read_upload(file)))
+    return _previewed(db, current_user.id, _read_marc(db, _read_upload(file), charset))
 
 
 def _previewed(
@@ -400,11 +415,12 @@ def import_marc(
     create_missing: Annotated[
         bool, Query(description="Add records this catalogue does not already hold")
     ] = True,
+    charset: MarcCharset = None,
 ) -> ImportResultOut:
     """Apply a MARC21 file another library exported.
 
-    MARCXML only. `enums.ExportFormat` says why the binary serialisation is not
-    read, and it is the same reason it is not written.
+    MARCXML or ISO 2709 (`.mrc`), told apart by the file's first bytes. ISO 2709
+    is read and never written: `enums.ExportFormat` says why.
 
     **Declared `def`, not `async def`, for `import_csv`'s reason**, which is
     load bearing rather than stylistic: everything below blocks, and an `async`
@@ -429,7 +445,7 @@ def import_marc(
     _require_library_mode(db)
     import_limiter.check(current_user.username)
 
-    parsed = _read_marc(db, _read_upload(file))
+    parsed = _read_marc(db, _read_upload(file), charset)
 
     # **A merge over the same Books can deadlock with the import**, and Postgres
     # then aborts one of the two. The import locks each Book it adds a link or a

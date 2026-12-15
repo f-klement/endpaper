@@ -265,6 +265,12 @@ UNAUTHENTICATED: dict[str, str] = {
         "one virtual visit to the published catalogue, gated by the publish switch; it writes a "
         "count alone, keeps nothing of the request and answers no body"
     ),
+    "GET /api/public/numbers": (
+        "the ended years the library publishes totals for, gated by the publish switch and its own"
+    ),
+    "GET /api/public/numbers/{year}": (
+        "one ended year's ISO 2789 totals from its return, no title, patron or money, gated as the list is"
+    ),
     "GET /api/settings/features": "which features the sign in page may offer",
     "GET /api/settings/login-image": "the sign in background, chosen by an admin",
     "GET /api/library/public": "the library's name and opening hours, in library mode alone",
@@ -447,7 +453,7 @@ def _withheld_value(name: str) -> str:
 
 
 def _publish(db) -> None:
-    """Every publishing switch on, both protocols' and availability's included, so the
+    """Every publishing switch on, both protocols', availability's and the numbers' included, so the
     catalogue answers rather than 404ing.
 
     The sweep is worth nothing against a deployment publishing nothing: every
@@ -461,6 +467,7 @@ def _publish(db) -> None:
     settings_store.set_value(db, SettingKey.OAI_PROVIDER_ENABLED, "true")
     settings_store.set_value(db, SettingKey.OAI_ADMIN_EMAIL, "catalogue@library.example")
     settings_store.set_value(db, SettingKey.PUBLIC_AVAILABILITY_ENABLED, "true")
+    settings_store.set_value(db, SettingKey.PUBLIC_NUMBERS_ENABLED, "true")
 
 
 @pytest.fixture

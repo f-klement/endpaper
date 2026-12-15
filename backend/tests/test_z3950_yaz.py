@@ -23,10 +23,12 @@ from typing import Any
 
 import pytest
 
+import libyaz
 import z3950
 import z3950_yaz as yaz
 from enums import RecordCharset
 from tests.corpus import REPO
+from tests.test_libyaz import executable_lines
 from z3950 import Syntax, Target
 
 TARGET = Target(host="catalogue.example", port=210, database="EXAMPLE")
@@ -642,7 +644,7 @@ class TestTheCtypesWiringCarriesAnAssociationToTheLibrary:
         client = yaz.YazClient()
         assert loaded == []
         session = client.open(TARGET, timeout=5.0)
-        assert loaded == [yaz.LIBRARY]
+        assert loaded == [libyaz.LIBRARY]
         assert session.search("q") == 3
 
     def test_a_library_that_will_not_load_is_an_unreachable_source(self, monkeypatch):
@@ -668,7 +670,7 @@ class TestTheCtypesWiringCarriesAnAssociationToTheLibrary:
     def test_the_loaders_cause_survives_the_cut(self, monkeypatch):
         # musl's own words, which name what is wrong and where. The remedy may be cut; the
         # log line carries it whole.
-        cause = f"Error loading shared library {yaz.LIBRARY}: No such file or directory"
+        cause = f"Error loading shared library {libyaz.LIBRARY}: No such file or directory"
 
         def missing(path: str) -> None:
             raise OSError(cause)
@@ -692,7 +694,7 @@ class TestTheCtypesWiringCarriesAnAssociationToTheLibrary:
         [entry] = [r for r in caplog.records if r.name == "endpaper.z3950"]
         assert entry.levelno == logging.ERROR
         assert "client could not start" in entry.getMessage()
-        assert yaz.LIBRARY in entry.getMessage()
+        assert libyaz.LIBRARY in entry.getMessage()
 
     def test_the_load_failure_says_the_path_is_fixed_and_where(self, monkeypatch):
         def missing(path: str) -> None:
@@ -701,8 +703,8 @@ class TestTheCtypesWiringCarriesAnAssociationToTheLibrary:
         monkeypatch.setattr(ctypes, "CDLL", missing)
         with pytest.raises(z3950.Unreachable) as raised:
             yaz.YazClient().open(TARGET, timeout=5.0)
-        assert yaz.LIBRARY in str(raised.value)
-        assert "backend/z3950_yaz.py" in str(raised.value)
+        assert libyaz.LIBRARY in str(raised.value)
+        assert "backend/libyaz.py" in str(raised.value)
 
     def test_a_failed_load_is_tried_again_at_the_next_open(self, monkeypatch):
         attempts: list[str] = []
@@ -719,41 +721,13 @@ class TestTheCtypesWiringCarriesAnAssociationToTheLibrary:
         with pytest.raises(z3950.Unreachable):
             client.open(TARGET, timeout=5.0)
         assert client.open(TARGET, timeout=5.0).search("q") == 3
-        assert attempts == [yaz.LIBRARY, yaz.LIBRARY]
+        assert attempts == [libyaz.LIBRARY, libyaz.LIBRARY]
 
 
-def executable_lines(path: Path) -> str:
-    """A shell file or a Dockerfile without its comments, which quote the lines below."""
-    return "\n".join(line for line in path.read_text().splitlines() if not line.lstrip().startswith("#"))
-
-
-class TestTheLibraryPathIsWhereTheImagePutsIt:
-    """`LIBRARY` is fixed, so the build and the copy have to agree with it.
-
-    The prefix is written in three places, the recipe's `--prefix`, the Dockerfile's copy
-    and `LIBRARY`, and libtool's RUNPATH means none of them can move alone. Each arm reads
-    the executable lines only: a comment quoting the old line would otherwise keep it green.
+class TestTheImageCarriesTheClient:
+    """What the image build and its smoke test hold of the client. Each arm reads the
+    executable lines only: a comment quoting the old line would otherwise keep it green.
     """
-
-    PREFIX, _, NAME = yaz.LIBRARY.rpartition("/lib/")
-
-    def test_the_library_path_is_absolute(self):
-        # A bare soname asks the loader's search path, which is a second way to choose
-        # which code is loaded.
-        assert yaz.LIBRARY.startswith("/")
-        assert self.NAME.startswith("libyaz.so.")
-
-    def test_the_recipe_installs_yaz_under_that_prefix(self):
-        recipe = executable_lines(REPO / "docker" / "build-yaz.sh")
-        assert f"--prefix={self.PREFIX} " in recipe
-
-    def test_the_runtime_subset_carries_that_library(self):
-        recipe = executable_lines(REPO / "docker" / "build-yaz.sh")
-        assert f"cp -a {self.PREFIX}/lib/{self.NAME}* /opt/yaz-runtime/lib/" in recipe
-
-    def test_the_image_copies_the_subset_back_to_that_prefix(self):
-        dockerfile = executable_lines(REPO / "Dockerfile")
-        assert f"\nCOPY --from=yaz /opt/yaz-runtime {self.PREFIX}\n" in dockerfile
 
     def test_the_pinned_yaz_can_check_a_certificate(self):
         # `check_cert` arrived in 5.38.0. An older library ignores the option and connects
@@ -784,7 +758,7 @@ class TestTheLibraryPathIsWhereTheImagePutsIt:
         # wrong letters rather than failing, so deleting this leaves it to a member.
         smoke = executable_lines(REPO / "ci" / "smoke-test-image.sh")
         assert 'LD_BIND_NOW=1 python "$(dirname "$0")/smoke-yaz-render.py" "$APP_DIR"' in smoke
-        assert 'render a set wrong." >&2\n    exit 1\n' in smoke
+        assert 'as the lines above say." >&2\n    exit 1\n' in smoke
 
 
 def test_the_client_and_the_session_satisfy_the_seams_protocols():

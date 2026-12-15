@@ -28,11 +28,12 @@ import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
+import iso2709
 import marc
 import marc_fields
 import xml_parse
 from catalogue import Heading, Link
-from enums import ClassificationScheme, HeadingKind, LinkRelationship, RecordOrigin
+from enums import ClassificationScheme, HeadingKind, LinkRelationship, RecordCharset, RecordOrigin
 from models import AUTHOR_LINE_MAX
 from tests.corpus import application_modules
 from tests.strategies import (
@@ -49,6 +50,8 @@ from tests.strategies import (
     witness,
     xml_of,
 )
+from tests.test_iso2709 import TitleConverter
+from tests.test_iso2709 import record as iso_record
 
 TREE_GUARDS = {
     "TestNoModuleReadsAnotherModulesPrivateNames": ("application_modules",),
@@ -1004,7 +1007,7 @@ class TestTheReaderRefusesAWholeFile:
         assert len(marc.read(written).records) == 10
 
     def test_something_that_is_not_xml_is_refused_with_a_reason(self):
-        with pytest.raises(marc.MarcError, match="not XML"):
+        with pytest.raises(marc.MarcError, match="neither MARCXML nor ISO 2709"):
             marc.read(b"Title,Author\nStoner,John Williams\n")
 
     def test_a_file_with_no_records_is_refused(self):
@@ -1234,6 +1237,103 @@ class TestOneBadRecordCostsOneRecord:
         """Writing `dnb` on a record somebody uploaded would attribute a
         stranger's cataloguing to the German National Library."""
         assert marc.read(a_record(datafield("245", ("a", "T")))).records[0].source == "marc"
+
+
+class AskingConverter(TitleConverter):
+    """`TitleConverter` whose every record asks a local copy about one LCSH heading, as a
+    K10plus record's `650` with second indicator 0 does."""
+
+    def __call__(self, record: bytes, charset: RecordCharset) -> bytes | None:
+        written = super().__call__(record, charset) or b""
+        return written.replace(
+            b"</record>",
+            b'<datafield tag="040" ind1=" " ind2=" "><subfield code="a">DE-627</subfield></datafield>'
+            b'<datafield tag="650" ind1=" " ind2="0"><subfield code="a">Psychology</subfield></datafield>'
+            b"</record>",
+        )
+
+
+@pytest.fixture
+def converter(monkeypatch: pytest.MonkeyPatch) -> TitleConverter:
+    """The converter every ISO 2709 file read in the test goes through, in place of libyaz."""
+    fake = TitleConverter()
+    monkeypatch.setattr(iso2709, "_default_converter", lambda: fake)
+    return fake
+
+
+class TestAnIso2709FileIsReadAsMarcxmlIs:
+    def test_its_records_are_read_in_order(self, converter):
+        parsed = marc.read(iso_record(title=b"One") + iso_record(title=b"Two"))
+        assert [record.title for record in parsed.records] == ["One", "Two"]
+
+    def test_the_charset_given_reaches_every_record(self, converter):
+        marc.read(iso_record(leader09=b"a") + iso_record(), charset=RecordCharset.ISO5426)
+        assert converter.charsets == [RecordCharset.ISO5426, RecordCharset.ISO5426]
+
+    def test_a_record_the_framing_refuses_is_counted_as_skipped(self, converter):
+        broken = iso_record(title=b"Broken")
+        broken = broken[:10] + b"3" + broken[11:]
+        parsed = marc.read(iso_record(title=b"One") + broken + iso_record(title=b"Three"))
+        assert [record.title for record in parsed.records] == ["One", "Three"]
+        assert parsed.total == 3
+
+    def test_a_record_converted_to_broken_xml_costs_that_record_alone(self, converter):
+        parsed = marc.read(iso_record(title=b"One") + iso_record(title=b"Bad <") + iso_record(title=b"Three"))
+        assert [record.title for record in parsed.records] == ["One", "Three"]
+        assert parsed.skipped == 1
+
+    def test_records_past_one_chunk_are_all_read_in_order(self, converter, monkeypatch):
+        monkeypatch.setattr(marc, "_CHUNK_RECORDS", 2)
+        titles = [f"Title {n}" for n in range(5)]
+        parsed = marc.read(b"".join(iso_record(title=title.encode()) for title in titles))
+        assert [record.title for record in parsed.records] == titles
+
+    def test_each_chunk_asks_its_copy_questions_in_one_call(self, monkeypatch):
+        monkeypatch.setattr(iso2709, "_default_converter", AskingConverter)
+        monkeypatch.setattr(marc, "_CHUNK_RECORDS", 2)
+        calls: list[set[tuple[str, str]]] = []
+
+        def copies(questions: set[tuple[str, str]]) -> frozenset[tuple[str, str]]:
+            calls.append(questions)
+            return frozenset()
+
+        marc.read(iso_record() * 5, copies)
+        assert len(calls) == 3
+
+    def test_a_chunk_ends_at_its_byte_bound_too(self, monkeypatch):
+        monkeypatch.setattr(iso2709, "_default_converter", AskingConverter)
+        monkeypatch.setattr(marc, "_CHUNK_BYTES", 1)
+        calls: list[set[tuple[str, str]]] = []
+
+        def copies(questions: set[tuple[str, str]]) -> frozenset[tuple[str, str]]:
+            calls.append(questions)
+            return frozenset()
+
+        marc.read(iso_record() * 2, copies)
+        assert len(calls) == 2
+
+    def test_more_records_than_the_cap_aborts_rather_than_truncating(self, converter, monkeypatch):
+        monkeypatch.setattr(marc, "MAX_RECORDS", 2)
+        assert len(marc.read(iso_record() * 2).records) == 2
+        with pytest.raises(marc.MarcError, match="Split it"):
+            marc.read(iso_record() * 3)
+
+    def test_a_file_over_the_cap_is_refused_before_any_record_is_converted(self, converter, monkeypatch):
+        monkeypatch.setattr(marc, "MAX_RECORDS", 2)
+        with pytest.raises(marc.MarcError, match="Split it"):
+            marc.read(iso_record() * 3)
+        assert converter.charsets == []
+
+    def test_a_converter_that_cannot_run_refuses_the_file_naming_no_cause(self, monkeypatch):
+        # The cause names the server's paths, which are the install's business: it is logged.
+        def unavailable(record: bytes, charset: RecordCharset) -> bytes | None:
+            raise iso2709.Unavailable("library /opt/yaz/lib/libyaz.so.5 not loaded")
+
+        monkeypatch.setattr(iso2709, "_default_converter", lambda: unavailable)
+        with pytest.raises(marc.MarcError) as refused:
+            marc.read(iso_record())
+        assert "ISO 2709" in str(refused.value)
+        assert "/opt/yaz" not in str(refused.value)
 
 
 class TestReadingRealCatalogueShapes:

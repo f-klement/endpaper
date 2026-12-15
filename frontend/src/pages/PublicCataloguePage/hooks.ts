@@ -24,7 +24,9 @@ import {
   useGetPublicAvailability,
   useCountAVisit,
   useGetPublicBook,
+  useGetPublicNumbers,
   useListPublicBooksInfinite,
+  useListPublicNumberYears,
 } from "../../api/generated/endpoints/public/public";
 import {
   getPatronHoldsQueryKey,
@@ -39,6 +41,7 @@ import type {
   PageLibraryBookOut,
   PatronRequestOut,
   PublicAvailability,
+  PublicNumbersOut,
   LibraryBookOut,
 } from "../../api/generated/model";
 import { ApiError, onPatronTokenChanged, patronToken } from "../../api/mutator";
@@ -229,6 +232,41 @@ export function usePublicAvailability(
     query: { retry: false, staleTime: 60_000 },
   });
   return result.data?.status;
+}
+
+export interface UsePublicNumbersResult {
+  /** The ended years published, newest first, once read. */
+  years: number[] | undefined;
+  /** The year asked, else the newest listed; undefined until listed or where none is. */
+  year: number | undefined;
+  /** The chosen year's totals, once read. */
+  numbers: PublicNumbersOut | undefined;
+  /** The routes answered 404: the switch is off, or the year is not served. */
+  isMissing: boolean;
+}
+
+/**
+ * "The library in numbers" (ticket 930): the years, and one year's totals,
+ * the newest unless `year` names another. Asks nothing while `shown` is false,
+ * which is the server's own `public_numbers_shown`.
+ */
+export function usePublicNumbers(
+  shown: boolean,
+  year: number | undefined,
+): UsePublicNumbersResult {
+  const years = useListPublicNumberYears({
+    query: { enabled: shown, retry: false, staleTime: 60_000 },
+  });
+  const chosen = year ?? years.data?.years[0];
+  const numbers = useGetPublicNumbers(chosen ?? 0, {
+    query: { enabled: shown && chosen !== undefined, retry: false },
+  });
+  return {
+    years: years.data?.years,
+    year: chosen,
+    numbers: numbers.data,
+    isMissing: isNotFound(years.error) || isNotFound(numbers.error),
+  };
 }
 
 /**

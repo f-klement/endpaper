@@ -7199,6 +7199,11 @@
             "default": false,
             "title": "Public Catalogue Published",
             "type": "boolean"
+          },
+          "public_numbers_shown": {
+            "default": false,
+            "title": "Public Numbers Shown",
+            "type": "boolean"
           }
         },
         "required": [
@@ -18161,6 +18166,81 @@
         "title": "PublicClassificationOut",
         "type": "object"
       },
+      "PublicNumberOut": {
+        "description": "One published line of a closed year's return: an ISO 2789 core figure.\n\n`key` names the figure (`yearly_return.PUBLISHED`). `complete` is false\nwhere the counting did not cover the whole year, so the figure is a floor.\n`fewer_than` is set where the line counts patrons and too few to show\n(`analytics.suppress`): the page says \"fewer than\" it, and `value` is 0\nand means nothing.",
+        "properties": {
+          "complete": {
+            "title": "Complete",
+            "type": "boolean"
+          },
+          "fewer_than": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fewer Than"
+          },
+          "key": {
+            "title": "Key",
+            "type": "string"
+          },
+          "value": {
+            "title": "Value",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "key",
+          "value",
+          "complete",
+          "fewer_than"
+        ],
+        "title": "PublicNumberOut",
+        "type": "object"
+      },
+      "PublicNumberYearsOut": {
+        "description": "The closed years \"the library in numbers\" publishes, newest first (ticket 930).",
+        "properties": {
+          "years": {
+            "items": {
+              "type": "integer"
+            },
+            "title": "Years",
+            "type": "array"
+          }
+        },
+        "required": [
+          "years"
+        ],
+        "title": "PublicNumberYearsOut",
+        "type": "object"
+      },
+      "PublicNumbersOut": {
+        "description": "One closed year's totals, and nothing else: no title, no patron, no money.\n\nA line with no value in the return is left out rather than sent as null.",
+        "properties": {
+          "lines": {
+            "items": {
+              "$ref": "#/components/schemas/PublicNumberOut"
+            },
+            "title": "Lines",
+            "type": "array"
+          },
+          "year": {
+            "title": "Year",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "year",
+          "lines"
+        ],
+        "title": "PublicNumbersOut",
+        "type": "object"
+      },
       "PublicOnlineLinkOut": {
         "description": "A catalogue's online link, MARC 856: a fact about the object as a record.\n\nIts own model rather than `OnlineLinkOut`, for `PublicClassificationOut`'s\nreason below: a field added there must not reach a public reader unreviewed.",
         "properties": {
@@ -20774,6 +20854,11 @@
             "title": "Public Catalogue Published",
             "type": "boolean"
           },
+          "public_numbers_enabled": {
+            "default": false,
+            "title": "Public Numbers Enabled",
+            "type": "boolean"
+          },
           "reshelving_hours": {
             "default": 0,
             "maximum": 168.0,
@@ -21356,6 +21441,17 @@
               }
             ],
             "title": "Public Catalogue Indexing Enabled"
+          },
+          "public_numbers_enabled": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Public Numbers Enabled"
           },
           "reshelving_hours": {
             "anyOf": [
@@ -37938,7 +38034,7 @@
     },
     "/api/imports/marc": {
       "post": {
-        "description": "Apply a MARC21 file another library exported.\n\nMARCXML only. `enums.ExportFormat` says why the binary serialisation is not\nread, and it is the same reason it is not written.\n\n**Declared `def`, not `async def`, for `import_csv`'s reason**, which is\nload bearing rather than stylistic: everything below blocks, and an `async`\nhandler runs on the event loop, so a running import stops the whole\napplication answering. Measured on a 3000 row file, `GET /api/books` went\nfrom 7ms to 14.4 seconds.\n\n**Nothing personal is written.** A catalogue record carries no reading\nstatus, no rating and no review, so this touches no `user_books` row and\nchanges nothing about what anybody has read. `statuses_updated` comes back\nzero for that reason rather than because nothing needed changing.\n\n**`create_missing` defaults to true, where the CSV importer defaults it to\nfalse.** A reading history is mostly books the household does not own, so\ncreating them by default would fill the shelf; a catalogue transfer that\nadds no records has transferred nothing.\n\nRecords added this way arrive `ownership=unknown`: another institution's\nrecord says that institution holds the book. They are confirmed together\nfrom the library view, which is what the bulk ownership endpoint is for.",
+        "description": "Apply a MARC21 file another library exported.\n\nMARCXML or ISO 2709 (`.mrc`), told apart by the file's first bytes. ISO 2709\nis read and never written: `enums.ExportFormat` says why.\n\n**Declared `def`, not `async def`, for `import_csv`'s reason**, which is\nload bearing rather than stylistic: everything below blocks, and an `async`\nhandler runs on the event loop, so a running import stops the whole\napplication answering. Measured on a 3000 row file, `GET /api/books` went\nfrom 7ms to 14.4 seconds.\n\n**Nothing personal is written.** A catalogue record carries no reading\nstatus, no rating and no review, so this touches no `user_books` row and\nchanges nothing about what anybody has read. `statuses_updated` comes back\nzero for that reason rather than because nothing needed changing.\n\n**`create_missing` defaults to true, where the CSV importer defaults it to\nfalse.** A reading history is mostly books the household does not own, so\ncreating them by default would fill the shelf; a catalogue transfer that\nadds no records has transferred nothing.\n\nRecords added this way arrive `ownership=unknown`: another institution's\nrecord says that institution holds the book. They are confirmed together\nfrom the library view, which is what the bulk ownership endpoint is for.",
         "operationId": "import_marc",
         "parameters": [
           {
@@ -37951,6 +38047,24 @@
               "description": "Add records this catalogue does not already hold",
               "title": "Create Missing",
               "type": "boolean"
+            }
+          },
+          {
+            "description": "Read every ISO 2709 record from this character set, whatever its leader/09 says. Unset, leader/09 decides: a is UTF-8 and anything else MARC-8. A MARCXML file ignores it.",
+            "in": "query",
+            "name": "charset",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/RecordCharset"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Read every ISO 2709 record from this character set, whatever its leader/09 says. Unset, leader/09 decides: a is UTF-8 and anything else MARC-8. A MARCXML file ignores it.",
+              "title": "Charset"
             }
           }
         ],
@@ -38021,6 +38135,26 @@
       "post": {
         "description": "Read a MARC file and report what it holds, writing nothing.\n\n**`already_held` is the number this exists for.** Importing the same file\ntwice is the ordinary accident in a catalogue transfer, and \"will this\ndouble my catalogue\" has to be answerable before the write.\n\n**Every answer the import acts on is counted, not only the match.**\n`already_held` counts what it will match, `in_trash` what only their trash\nholds and `ambiguous` what two Books answer, through\n`importing.recognise_stored`, the same index and the same question\n`MarcImport` asks, over the same stored records. Each reads only Books\nthis member can see: a record whose ISBN only hidden Books hold is created\nas their own, and counted with the records nothing holds.\n\n**What is left is an upper bound rather than an equality, and it errs\ntowards promising less.** The index is read once here and grows during an\nimport: `recognition.Index.remember` makes a freshly created Book findable,\nso a work listed twice in one file is created once and matched once, while\nthis counts both as additions. Measured, two identical records: the preview\nwould add 2 and the import created 1 and matched 1.\n\nRate limited together with the import, so a preview and the import that\nfollows it spend two of the three a minute allows. Parsing is the expensive\nhalf and `_read_upload` caps the body without capping the rate.",
         "operationId": "preview_marc",
+        "parameters": [
+          {
+            "description": "Read every ISO 2709 record from this character set, whatever its leader/09 says. Unset, leader/09 decides: a is UTF-8 and anything else MARC-8. A MARCXML file ignores it.",
+            "in": "query",
+            "name": "charset",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/RecordCharset"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Read every ISO 2709 record from this character set, whatever its leader/09 says. Unset, leader/09 decides: a is UTF-8 and anything else MARC-8. A MARCXML file ignores it.",
+              "title": "Charset"
+            }
+          }
+        ],
         "requestBody": {
           "content": {
             "multipart/form-data": {
@@ -50356,6 +50490,95 @@
           }
         },
         "summary": "Whether a published record is on the shelf or on loan",
+        "tags": [
+          "public",
+          "public"
+        ]
+      }
+    },
+    "/api/public/numbers": {
+      "get": {
+        "description": "Every ended year with a return, newest first; never the year in progress.",
+        "operationId": "list_public_number_years",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PublicNumberYearsOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Not Found"
+          }
+        },
+        "summary": "The closed years the library publishes its totals for",
+        "tags": [
+          "public",
+          "public"
+        ]
+      }
+    },
+    "/api/public/numbers/{year}": {
+      "get": {
+        "description": "The year's ISO 2789 core lines as its return files them (`yearly_return.published`).\n\n**Totals alone**: no title, no patron, no money. 404 for the year in\nprogress, a year to come and a year before anything counted, as for the\nswitch off.",
+        "operationId": "get_public_numbers",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "year",
+            "required": true,
+            "schema": {
+              "maximum": 9999,
+              "minimum": 1,
+              "title": "Year",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PublicNumbersOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "One closed year's totals from its yearly return",
         "tags": [
           "public",
           "public"

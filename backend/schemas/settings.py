@@ -410,6 +410,10 @@ class FeatureFlagsOut(BaseModel):
     #: availability tells them; the catalogue reads it to offer an available
     #: now filter only where the listing would answer it.
     public_availability_shown: bool = False
+    #: Whether the published catalogue serves each closed year's totals:
+    #: `settings_store.numbers_are_published`, the answer the numbers routes
+    #: give. False while nothing is published.
+    public_numbers_shown: bool = False
 
     # ── Patron accounts ──────────────────────────────────────────────────
     #: Whether a patron may hold an account here: library mode, HTTPS and not
@@ -606,6 +610,9 @@ class SettingsOut(BaseModel):
     #: Whether a public record says if its book is on the shelf or on loan, as
     #: stored. Like the SRU switch, it also needs the catalogue published.
     public_availability_enabled: bool = False
+    #: Whether the public catalogue shows each closed year's totals, as stored.
+    #: It also needs the catalogue published.
+    public_numbers_enabled: bool = False
     #: Whether a library card prints the patron's registration end date, when
     #: their record has one. Off until an admin turns it on (owner, Q57).
     card_shows_valid_until: bool = False
@@ -875,6 +882,9 @@ class SettingsUpdate(BaseModel):
     #: Whether a public record shows on the shelf or on loan. Stored whatever
     #: the publish state, for the SRU switch's reason.
     public_availability_enabled: bool | None = None
+    #: Whether the public catalogue shows each closed year's totals. Stored
+    #: whatever the publish state.
+    public_numbers_enabled: bool | None = None
     #: Whether a library card prints the patron's registration end date.
     card_shows_valid_until: bool | None = None
     #: The automatic print jobs. See `SettingsOut`.
