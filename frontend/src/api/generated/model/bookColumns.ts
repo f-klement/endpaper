@@ -56,6 +56,7 @@ export interface BookColumns {
   is_private?: boolean;
   isbn: string | null;
   language?: string | null;
+  last_seen_at?: string | null;
   lending?: LendingWillingness | null;
   location?: string | null;
   online_links?: OnlineLinkOut[];

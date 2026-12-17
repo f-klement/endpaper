@@ -242,6 +242,8 @@ DEFAULTS: Final[dict[SettingKey, str]] = {
     # (owner, 2026-11-22). Read with library mode, so a household that reads
     # no setting never meets it.
     SettingKey.HEADINGS_FROM_VOCABULARY: "true",
+    # Off: patrons suggest nothing until an admin says so (owner, Q401).
+    SettingKey.PURCHASE_SUGGESTIONS_ENABLED: "false",
     # Unchosen, so the mode decides: a household keeps loan history, a library
     # keeps it for a short period. Neither prunes until the count is confirmed.
     SettingKey.LOAN_RETENTION: "",
@@ -1309,6 +1311,15 @@ def headings_from_vocabulary(db: Session) -> bool:
     `docs/decisions.md` records for #135; `routers.books.add_heading` says why.
     """
     return library_mode(db) and get_bool(db, SettingKey.HEADINGS_FROM_VOCABULARY)
+
+
+def suggestions_are_taken(db: Session) -> bool:
+    """Whether patrons may suggest a title to buy and staff read the suggestions (ticket 879).
+
+    **Its own switch and library mode**, for `headings_from_vocabulary`'s
+    reason: a household has no patrons to suggest anything.
+    """
+    return library_mode(db) and get_bool(db, SettingKey.PURCHASE_SUGGESTIONS_ENABLED)
 
 
 def digest_inbox_line(db: Session) -> bool:

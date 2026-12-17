@@ -26,6 +26,7 @@ import * as lcp from "../../src/api/generated/endpoints/lcp/lcp";
 import * as library from "../../src/api/generated/endpoints/library/library";
 import * as loans from "../../src/api/generated/endpoints/loans/loans";
 import * as mailTexts from "../../src/api/generated/endpoints/mail-texts/mail-texts";
+import * as news from "../../src/api/generated/endpoints/news/news";
 import * as openAccess from "../../src/api/generated/endpoints/open-access/open-access";
 import * as openathens from "../../src/api/generated/endpoints/openathens/openathens";
 import * as opds from "../../src/api/generated/endpoints/opds/opds";
@@ -35,6 +36,7 @@ import * as patrons from "../../src/api/generated/endpoints/patrons/patrons";
 import * as pickups from "../../src/api/generated/endpoints/pickups/pickups";
 import * as printing from "../../src/api/generated/endpoints/printing/printing";
 import * as publicCatalogue from "../../src/api/generated/endpoints/public/public";
+import * as purchaseSuggestions from "../../src/api/generated/endpoints/purchase-suggestions/purchase-suggestions";
 import * as readwise from "../../src/api/generated/endpoints/readwise/readwise";
 import * as recordReports from "../../src/api/generated/endpoints/record-reports/record-reports";
 import * as settings from "../../src/api/generated/endpoints/settings/settings";
@@ -264,6 +266,11 @@ const KEYS: Record<string, readonly unknown[]> = {
   // again after a removal and `useKeepOnList` after keeping or removing a
   // title; `usePatron` removes it with `patronMe` when the token goes.
   patronList: patron.getPatronListQueryKey(),
+  // The signed in patron's own purchase suggestions. Under `/api/patron`,
+  // so a catalogue write leaves it. `usePatronOwnSuggestions` asks it again
+  // after a suggestion is taken, and signing out drops it with the rest of
+  // `/api/patron`.
+  patronSuggestions: patron.getPatronSuggestionsQueryKey(),
   // The signed in patron's own fees and receipts. Under `/api/patron`, so a
   // catalogue write leaves it. `usePatronCard` asks it again after the
   // patron's own renewal, which can freeze a late fee into it, and `usePatron`
@@ -272,6 +279,11 @@ const KEYS: Record<string, readonly unknown[]> = {
   // reach no patron's cache, so `usePatronOwnFees` reads it afresh on every
   // mount rather than wait on any of them.
   patronFees: patron.getPatronFeesQueryKey(),
+  // Those the signed in patron answers for, with their loans and fees, at
+  // home only. Under `/api/patron`, so a catalogue write leaves it; nothing
+  // writes it, and `usePatronOwnGuaranteed` reads it afresh on every mount,
+  // since a payment at the desk reaches no patron's cache.
+  patronGuaranteed: patron.getPatronGuaranteedQueryKey(),
   // The signed in patron's own contact details, at home only. Under
   // `/api/patron`, so a catalogue write leaves it. `usePatronMyContact` writes
   // the answer of an edit or a confirmed code into it and asks it again after
@@ -311,6 +323,13 @@ const KEYS: Record<string, readonly unknown[]> = {
   // library mode. Under `/api/welcome`, so a catalogue write leaves both.
   getWelcomeSettings: welcome.getGetWelcomeSettingsQueryKey(),
   getWelcomeScreen: welcome.getGetWelcomeScreenQueryKey(),
+  // Library news (ticket 884): the admin's list, and the copies the public
+  // catalogue and a Lectern read. Under `/api/news`, `/api/public/news` and
+  // `/api/visit/news`, so a catalogue write leaves all three; the editor's own
+  // writes drop the admin's list (`useNews`).
+  listNews: news.getListNewsQueryKey(),
+  listPublicNews: publicCatalogue.getListPublicNewsQueryKey(),
+  listVisitNews: visit.getListVisitNewsQueryKey(),
   // The overdue fee settings, the patron categories and the overdue rules,
   // admin only and library mode only. Under `/api/fees`, so a catalogue write
   // leaves all three; only the fees editor's own routes write them.
@@ -565,6 +584,11 @@ const KEYS: Record<string, readonly unknown[]> = {
   // `/api/record-reports`, so a catalogue write leaves it; Done drops it
   // (`useRecordReports`), and the page asks again on mount.
   listRecordReports: recordReports.getListRecordReportsQueryKey(),
+  // What patrons suggest the library buy, under the reports. Under
+  // `/api/purchase-suggestions`, so a catalogue write leaves it; a decision
+  // drops it (`usePurchaseSuggestions`), and the page asks again on mount.
+  listPurchaseSuggestions:
+    purchaseSuggestions.getListPurchaseSuggestionsQueryKey(),
 };
 
 /**
@@ -872,6 +896,9 @@ describe("the catalogue is everything derived from the books table", () => {
       "getPublicLegalPages",
       "getWelcomeSettings",
       "getWelcomeScreen",
+      "listNews",
+      "listPublicNews",
+      "listVisitNews",
       "listDigitalCopies",
       "getDigitalCopy",
       "getLendingStore",

@@ -350,6 +350,20 @@ class LoanPatronOut(BaseModel):
     model_config = {"from_attributes": True}
 
 
+class PatronGuarantorOut(BaseModel):
+    """A guarantor, or a child they answer for, on an admin's patron record
+    (ticket 885): the names and the card, and no contact, which is on that
+    patron's own record one click away. `card_number` is null in a right of
+    access export, which hands the file to one of the two, and a whole card
+    lends at a self service station."""
+
+    id: int
+    surname: str
+    given_names: str | None = None
+    card_number: str | None = None
+    model_config = {"from_attributes": True}
+
+
 class PatronLoanOut(BaseModel):
     """One loan a patron still holds, as their record lists it.
     `in_building` marks a reading room loan (ticket 848)."""
@@ -415,6 +429,11 @@ class PatronOut(BaseModel):
     #: Whether the desk may invite by mail: an address on the record and a mail
     #: server configured. False offers the printed slip alone.
     invite_by_mail: bool = False
+    #: The patron who answers for this one, and those this one answers for
+    #: (ticket 885); at most one of the two is ever filled, since a guarantor
+    #: has none. Filled by the router, never off the row.
+    guaranteed_by: PatronGuarantorOut | None = None
+    guarantees: list[PatronGuarantorOut] = []
     model_config = {"from_attributes": True}
 
 

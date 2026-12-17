@@ -31,6 +31,7 @@ import type {
   LecternRequestIn,
   ListVisitBooksParams,
   PageVisitBookOut,
+  PublicNewsItemOut,
   Refusal,
   VisitBookOut,
 } from "../../model";
@@ -735,6 +736,164 @@ export function useGetVisitBook<
   queryKey: DataTag<QueryKey, TData, TError>;
 } {
   const queryOptions = getGetVisitBookQueryOptions(bookId, options);
+
+  const query = useQuery(queryOptions, queryClient) as UseQueryResult<
+    TData,
+    TError
+  > & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+export const getListVisitNewsUrl = () => {
+  return `/api/visit/news`;
+};
+
+/**
+ * The items an admin marked for the Lectern, newest first (owner, Q402
+ * amended): an item is the public catalogue's alone unless so marked. In
+ * library mode whether or not the catalogue is published, as every route here.
+ * @summary The library's news for the Lectern
+ */
+export const listVisitNews = async (
+  options?: Parameters<typeof customFetch>[1],
+): Promise<PublicNewsItemOut[]> => {
+  return customFetch<PublicNewsItemOut[]>(getListVisitNewsUrl(), {
+    ...options,
+    method: "GET",
+  });
+};
+
+export const getListVisitNewsQueryKey = () => {
+  return [`/api/visit/news`] as const;
+};
+
+export const getListVisitNewsQueryOptions = <
+  TData = Awaited<ReturnType<typeof listVisitNews>>,
+  TError = Refusal,
+>(options?: {
+  query?: Partial<
+    UseQueryOptions<Awaited<ReturnType<typeof listVisitNews>>, TError, TData>
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}) => {
+  const { query: queryOptions, request: requestOptions } = options ?? {};
+
+  const queryKey = queryOptions?.queryKey ?? getListVisitNewsQueryKey();
+
+  const queryFn: QueryFunction<Awaited<ReturnType<typeof listVisitNews>>> = ({
+    signal,
+  }) => listVisitNews({ signal, ...requestOptions });
+
+  return { queryKey, queryFn, ...queryOptions } as UseQueryOptions<
+    Awaited<ReturnType<typeof listVisitNews>>,
+    TError,
+    TData
+  > & { queryKey: DataTag<QueryKey, TData, TError> };
+};
+
+export type ListVisitNewsQueryResult = NonNullable<
+  Awaited<ReturnType<typeof listVisitNews>>
+>;
+export type ListVisitNewsQueryError = Refusal;
+
+/**
+ * The items an admin marked for the Lectern, newest first (owner, Q402
+ * amended): an item is the public catalogue's alone unless so marked. In
+ * library mode whether or not the catalogue is published, as every route here.
+ * @summary The library's news for the Lectern
+ */
+export function useListVisitNews<
+  TData = Awaited<ReturnType<typeof listVisitNews>>,
+  TError = Refusal,
+>(
+  options: {
+    query: Partial<
+      UseQueryOptions<Awaited<ReturnType<typeof listVisitNews>>, TError, TData>
+    > &
+      Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof listVisitNews>>,
+          TError,
+          Awaited<ReturnType<typeof listVisitNews>>
+        >,
+        "initialData"
+      >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): DefinedUseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * The items an admin marked for the Lectern, newest first (owner, Q402
+ * amended): an item is the public catalogue's alone unless so marked. In
+ * library mode whether or not the catalogue is published, as every route here.
+ * @summary The library's news for the Lectern
+ */
+export function useListVisitNews<
+  TData = Awaited<ReturnType<typeof listVisitNews>>,
+  TError = Refusal,
+>(
+  options?: {
+    query?: Partial<
+      UseQueryOptions<Awaited<ReturnType<typeof listVisitNews>>, TError, TData>
+    > &
+      Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof listVisitNews>>,
+          TError,
+          Awaited<ReturnType<typeof listVisitNews>>
+        >,
+        "initialData"
+      >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * The items an admin marked for the Lectern, newest first (owner, Q402
+ * amended): an item is the public catalogue's alone unless so marked. In
+ * library mode whether or not the catalogue is published, as every route here.
+ * @summary The library's news for the Lectern
+ */
+export function useListVisitNews<
+  TData = Awaited<ReturnType<typeof listVisitNews>>,
+  TError = Refusal,
+>(
+  options?: {
+    query?: Partial<
+      UseQueryOptions<Awaited<ReturnType<typeof listVisitNews>>, TError, TData>
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * The items an admin marked for the Lectern, newest first (owner, Q402
+ * amended): an item is the public catalogue's alone unless so marked. In
+ * library mode whether or not the catalogue is published, as every route here.
+ * @summary The library's news for the Lectern
+ */
+export function useListVisitNews<
+  TData = Awaited<ReturnType<typeof listVisitNews>>,
+  TError = Refusal,
+>(
+  options?: {
+    query?: Partial<
+      UseQueryOptions<Awaited<ReturnType<typeof listVisitNews>>, TError, TData>
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+} {
+  const queryOptions = getListVisitNewsQueryOptions(options);
 
   const query = useQuery(queryOptions, queryClient) as UseQueryResult<
     TData,

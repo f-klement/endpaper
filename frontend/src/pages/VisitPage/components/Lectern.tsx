@@ -6,10 +6,20 @@ import { useTranslation } from "../../../i18n";
 import { numericDate } from "../../../lib/date";
 import type { LegalKind } from "../../../lib/legalText";
 import { LEGAL_ASKED_AGAIN_MS } from "../../../lib/visit";
-import { LEGAL_TITLE, LegalLinks, LegalPageBody } from "../../components";
+import {
+  LEGAL_TITLE,
+  LegalLinks,
+  LegalPageBody,
+  LibraryNews,
+} from "../../components";
 import { usePublicLegalPages } from "../../hooks";
 import { Catalogue } from "../../StationPage";
-import { useLecternPass, useWakeOnInput, useWelcomeRead } from "../hooks";
+import {
+  useLecternNews,
+  useLecternPass,
+  useWakeOnInput,
+  useWelcomeRead,
+} from "../hooks";
 import AskByCard from "./AskByCard";
 import MyCard from "./MyCard";
 import WelcomeScreen from "./WelcomeScreen";
@@ -56,6 +66,7 @@ export default function Lectern({ clear }: LecternProps) {
         <div className="flex justify-end px-4 pt-3">
           <MyCard clearLectern={clear} />
         </div>
+        <LecternNews />
         <Catalogue rowAction={askByCard} />
         <LecternLegalLinks />
         {pass && (
@@ -75,6 +86,19 @@ export default function Lectern({ clear }: LecternProps) {
 /** Under each title, its request by a typed card, keyed so no answer carries to another row. */
 function askByCard(book: VisitBookOut) {
   return <AskByCard key={book.id} bookId={book.id} />;
+}
+
+/**
+ * The news an admin marked for the Lectern (owner, Q402 amended), above the
+ * catalogue rather than on the welcome screen, whose words stay the three Q38
+ * chose: the news is read by a visitor who has woken the screen.
+ */
+function LecternNews() {
+  return (
+    <div className="px-4 pt-3">
+      <LibraryNews items={useLecternNews()} />
+    </div>
+  );
 }
 
 /** The welcome screen with its reads, which run afresh at each show. */

@@ -133,6 +133,9 @@ _STORED_BOOL: Final[dict[str, SettingKey]] = {
     # copies. Stored whatever library mode says: `settings_store.headings_from_vocabulary`
     # reads both.
     "headings_from_vocabulary": SettingKey.HEADINGS_FROM_VOCABULARY,
+    # Whether patrons may suggest a title to buy. Stored whatever library mode
+    # says: `settings_store.suggestions_are_taken` reads both.
+    "purchase_suggestions_enabled": SettingKey.PURCHASE_SUGGESTIONS_ENABLED,
     # Whether a library card prints the registration end date (`routers.patrons`).
     "card_shows_valid_until": SettingKey.CARD_SHOWS_VALID_UNTIL,
     # The automatic print jobs (owner, Q128).
@@ -414,6 +417,7 @@ def _read_settings(db: DbSession) -> SettingsOut:
         accounts_open_to_outsiders=settings_store.accounts_are_open_to_outsiders(db),
         vocabulary_offer_dismissed=settings_store.get_bool(db, SettingKey.VOCABULARY_OFFER_DISMISSED),
         headings_from_vocabulary=settings_store.get_bool(db, SettingKey.HEADINGS_FROM_VOCABULARY),
+        purchase_suggestions_enabled=settings_store.get_bool(db, SettingKey.PURCHASE_SUGGESTIONS_ENABLED),
         # **The stored list, not the one in force.** An admin has to see what
         # they set: a screen that hid Google Books because no key is configured
         # would be one they cannot use, since they would switch it on and watch
@@ -464,6 +468,7 @@ def get_feature_flags(request: Request, db: DbSession) -> FeatureFlagsOut:
         # The predicate every patron route gates on, so the desk offers an
         # invite exactly where one would be answered.
         patron_accounts_offered=patron_access.offered(db, secure=request_is_https(request)),
+        purchase_suggestions_taken=settings_store.suggestions_are_taken(db),
     )
 
 

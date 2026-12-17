@@ -36,6 +36,7 @@ from models import (
     Fee,
     Hold,
     Loan,
+    LoanDueEdit,
     LoanRequest,
     Patron,
     PatronAccount,
@@ -48,6 +49,7 @@ from models import (
     PatronSession,
     PrintJob,
     PrintJobItem,
+    PurchaseSuggestion,
     RecordReport,
     Refund,
     RefusedRequest,
@@ -139,6 +141,7 @@ class TestErasureLeavesNoRowOfThePatrons:
                     PatronMessage(patron_id=who, kind=PatronMessageKind.DUE_SOON, sent_at=AT),
                     PatronListEntry(patron_id=who, instance_id=book.instance_id, added_at=AT),
                     RecordReport(book_id=book.id, patron_id=who, body="Wrong year.", reported_at=AT),
+                    PurchaseSuggestion(patron_id=who, title="Momo", suggested_at=AT),
                     PatronFieldValue(patron_id=who, field_id=field.id, value="Lindenschule"),
                 ]
             )
@@ -161,6 +164,9 @@ class TestErasureLeavesNoRowOfThePatrons:
             )
             db.add(loan)
             db.flush()
+            due, edited = AT + timedelta(days=28), AT + timedelta(days=1)
+            later = due + timedelta(days=1)
+            db.add(LoanDueEdit(loan_id=loan.id, at=edited, due_from=due, due_to=later, by_user_id=lender.id))
             fee = Fee(
                 patron_id=patron.id,
                 loan_id=loan.id,

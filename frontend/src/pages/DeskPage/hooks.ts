@@ -54,6 +54,11 @@ export interface DeskRequest {
   acknowledgeFeesDue?: boolean;
   /** An admin's acknowledgement of the patron's loan limit; a member's is refused. */
   acknowledgeLimit?: boolean;
+  /**
+   * The due date picked for a check out, as an instant (ticket 857), or none
+   * for the patron's terms. The server holds it to their hard due date.
+   */
+  dueAt?: string | null;
 }
 
 export interface UseDeskResult {
@@ -110,7 +115,7 @@ export function useDesk(): UseDeskResult {
   };
 }
 
-/** A check out's body: the copy, the card, and each acknowledgement, off unless given. */
+/** A check out's body: the copy, the card, each acknowledgement, off unless given, and the date picked. */
 function checkoutBody(request: DeskRequest): DeskCheckoutIn {
   return {
     ...request.target,
@@ -118,6 +123,7 @@ function checkoutBody(request: DeskRequest): DeskCheckoutIn {
     acknowledge_not_lendable: request.acknowledgeNotLendable ?? false,
     acknowledge_fees_due: request.acknowledgeFeesDue ?? false,
     acknowledge_limit: request.acknowledgeLimit ?? false,
+    ...(request.dueAt ? { due_at: request.dueAt } : {}),
   };
 }
 

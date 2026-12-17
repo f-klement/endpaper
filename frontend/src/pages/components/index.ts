@@ -29,6 +29,7 @@ export {
   LegalFooter,
   LegalPageBody,
 } from "./LegalLinks";
+export { default as LibraryNews } from "./LibraryNews";
 export {
   default as LoanLossVerbs,
   ClaimedMark,

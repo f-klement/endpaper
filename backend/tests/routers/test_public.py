@@ -860,6 +860,7 @@ class TestEveryPublicRouteIsGated:
             (f"{PUBLIC_PREFIX}/books/{{book_id}}", ["GET"]),
             (f"{PUBLIC_PREFIX}/books/{{book_id}}/availability", ["GET"]),
             (f"{PUBLIC_PREFIX}/new", ["GET"]),
+            (f"{PUBLIC_PREFIX}/news", ["GET"]),
             (f"{PUBLIC_PREFIX}/numbers", ["GET"]),
             (f"{PUBLIC_PREFIX}/numbers/{{year}}", ["GET"]),
             (f"{PUBLIC_PREFIX}/visits", ["POST"]),

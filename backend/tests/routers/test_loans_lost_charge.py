@@ -20,6 +20,7 @@ from tests.routers.test_loans import (
     _labelled,
     _register_patron,
     _station_for,
+    lend_due_then,
     library_mode,
 )
 
@@ -65,10 +66,10 @@ def _lend(client, admin, make_book, *, patron: dict | None = None, **book) -> di
         edited = client.patch(f"/api/books/{copy['id']}", json=book, headers=admin["headers"])
         assert edited.status_code == 200, edited.text
     patron = patron or _register_patron(client, admin)
-    res = client.post(
-        "/api/loans",
-        json={"book_id": copy["id"], "loaned_to_patron_id": patron["id"], "due_at": FEE_DUE.isoformat()},
-        headers=admin["headers"],
+    res = lend_due_then(
+        client,
+        {"book_id": copy["id"], "loaned_to_patron_id": patron["id"], "due_at": FEE_DUE.isoformat()},
+        admin["headers"],
     )
     assert res.status_code == 201, res.text
     return res.json() | {"patron_id": patron["id"], "book_id": copy["id"]}

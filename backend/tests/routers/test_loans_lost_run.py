@@ -14,7 +14,7 @@ from enums import FeeKind, OwnershipStatus, ReplacementSource, SettingKey
 from models import Book, Fee, Loan, TallyMonth
 from routers import loans as loans_module
 from tests.helpers import rendered_records
-from tests.routers.test_loans import FEE_DUE, FEE_NOW, _register_patron, _station_for
+from tests.routers.test_loans import FEE_DUE, FEE_NOW, _register_patron, _station_for, lend_due_then
 
 RUN = "/api/loans/lost/run"
 
@@ -53,7 +53,7 @@ def _lend(client, admin, make_book, *, due=FEE_DUE, to: dict | None = None, **bo
     if to is None:
         to = {"loaned_to_patron_id": _register_patron(client, admin, card_number=f"C{copy['id']}")["id"]}
     body = {"book_id": copy["id"], "due_at": due.isoformat()} | to
-    res = client.post("/api/loans", json=body, headers=admin["headers"])
+    res = lend_due_then(client, body, admin["headers"])
     assert res.status_code == 201, res.text
     return res.json()
 

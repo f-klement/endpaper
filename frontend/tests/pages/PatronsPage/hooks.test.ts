@@ -13,6 +13,7 @@ import {
 } from "../../../src/api/generated/endpoints/patrons/patrons";
 import { getCountPickupsQueryKey } from "../../../src/api/generated/endpoints/pickups/pickups";
 import {
+  useDueDateEdit,
   usePatronNotes,
   usePatronWrites,
   usePlaceHold,
@@ -141,5 +142,39 @@ describe("a placed hold", () => {
         keys.map((key) => queryClient.getQueryState(key)?.isInvalidated),
       ).toEqual([true, true, true]),
     );
+  });
+});
+
+/**
+ * A due date edit names the loan in flight, so the record can disable that
+ * loan's Save while it is sent, and sends nothing for a day that is no day.
+ */
+describe("a due date edit from the record", () => {
+  it("names the loan whose edit is in flight until the answer comes", async () => {
+    let answer: ((stub: { body: unknown }) => void) | undefined;
+    const api = mockApi().on(
+      "/api/loans/3/due",
+      () => new Promise((resolve) => (answer = resolve)),
+      "PUT",
+    );
+    const { result } = renderHookWithProviders(() => useDueDateEdit(7));
+    expect(result.current.editingId).toBeNull();
+
+    act(() => result.current.edit(3, "2026-12-10", () => {}));
+
+    await waitFor(() => expect(result.current.editingId).toBe(3));
+    await waitFor(() => expect(api.lastCall("/api/loans/3/due")).toBeDefined());
+    act(() => answer?.({ body: { id: 3, book_id: 11 } }));
+    await waitFor(() => expect(result.current.editingId).toBeNull());
+  });
+
+  it("sends nothing for a day that is no date", () => {
+    const api = mockApi();
+    const { result } = renderHookWithProviders(() => useDueDateEdit(7));
+
+    act(() => result.current.edit(3, "", () => {}));
+
+    expect(api.calls).toEqual([]);
+    expect(result.current.editingId).toBeNull();
   });
 });

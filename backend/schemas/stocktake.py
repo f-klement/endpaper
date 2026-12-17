@@ -124,6 +124,17 @@ class StocktakeCopyOut(BaseModel):
     #: on a frozen report, and null on one frozen without it: a lost copy
     #: listed unexpected is one the walker found (ticket 844).
     ownership: OwnershipStatus | None = None
+    #: On a copy seen while out whose own label or a search tick named it, the
+    #: open loan the walk saw, and only while that loan is still open: the one
+    #: "Return it now" returns (ticket 866). Null on every other copy. An ISBN
+    #: names a title (owner, Q189), so a copy it named carries none.
+    loan_id: int | None = Field(
+        default=None,
+        description=(
+            "On a copy seen while out and named by its own label or a search tick, the loan "
+            "the walk saw it out on, while that loan is still open; null otherwise."
+        ),
+    )
 
 
 class StocktakeCandidateOut(BaseModel):
@@ -212,6 +223,9 @@ class StocktakeFrozenCopy(BaseModel):
     own: bool = False
     #: How a scan named it; None when unseen, and on a row frozen without it.
     matched_by: StocktakeMatch | None = None
+    #: The open loan the walk saw on a copy seen while out that a label or a
+    #: search tick named (`StocktakeCopyOut.loan_id`); None otherwise.
+    loan_id: int | None = None
 
 
 class StocktakeFrozen(BaseModel):

@@ -13,6 +13,7 @@ import { useRef, useState } from "react";
 
 import { useListBooks } from "../../api/generated/endpoints/books/books";
 import {
+  useEditDueDate,
   useMintHoldCode,
   useRecordScan,
 } from "../../api/generated/endpoints/loans/loans";
@@ -40,6 +41,7 @@ import {
   getGetPatronRecordQueryKey,
   useAddPatronNote,
   useBatchEditPatrons,
+  useClearGuarantor,
   useClosePatronAccount,
   useDeletePatron,
   useDeletePatronNote,
@@ -49,6 +51,7 @@ import {
   useReplaceCard,
   useRenewPatron,
   useSendPatronReset,
+  useSetGuarantor,
   useUpdatePatron,
 } from "../../api/generated/endpoints/patrons/patrons";
 import {
@@ -80,6 +83,7 @@ import {
 } from "../../api/generated/model";
 import { useInvalidate } from "../../api/invalidate";
 import { downloadFile } from "../../api/mutator";
+import { endOfDayInstant } from "../../lib/date";
 import {
   EVERY_CARD_PLAN,
   EVERY_PATRON_SEARCH,
@@ -354,6 +358,65 @@ export function usePatronAccount(): UsePatronAccountResult {
     mailed,
     slip,
     dropSlip: () => setSlip(null),
+  };
+}
+
+/** Who answers for a patron (ticket 885), as an admin sets it at the register. */
+export interface UseGuarantorResult {
+  /** Name the patron carrying `cardNumber` as this patron's guarantor. */
+  set: (patron: PatronOut, cardNumber: string, onDone: () => void) => void;
+  /** Take this patron's guarantor away. */
+  clear: (patron: PatronOut) => void;
+  isBusy: boolean;
+  /** The last write's failure, and which write it was. */
+  error: { write: "set" | "clear"; cause: unknown } | null;
+}
+
+/**
+ * Set or clear a patron's guarantor. Each drops the searches, since both rows
+ * of the pair change (`guaranteed_by` on the child, `guarantees` on the
+ * guarantor), and the single record of each.
+ */
+export function useGuarantor(): UseGuarantorResult {
+  const queryClient = useQueryClient();
+  const [error, setError] = useState<UseGuarantorResult["error"]>(null);
+  const refresh = (...patronIds: (number | undefined)[]) => {
+    void queryClient.invalidateQueries(EVERY_PATRON_SEARCH);
+    for (const patronId of patronIds) {
+      if (patronId === undefined) continue;
+      void queryClient.invalidateQueries({
+        queryKey: getGetPatronQueryKey(patronId),
+      });
+    }
+  };
+  const setting = useSetGuarantor();
+  const clearing = useClearGuarantor();
+  return {
+    set: (patron, cardNumber, onDone) => {
+      setError(null);
+      setting.mutate(
+        { patronId: patron.id, data: { card_number: cardNumber } },
+        {
+          onSuccess: (saved) => {
+            refresh(patron.id, saved.guaranteed_by?.id);
+            onDone();
+          },
+          onError: (cause) => setError({ write: "set", cause }),
+        },
+      );
+    },
+    clear: (patron) => {
+      setError(null);
+      clearing.mutate(
+        { patronId: patron.id },
+        {
+          onSuccess: () => refresh(patron.id, patron.guaranteed_by?.id),
+          onError: (cause) => setError({ write: "clear", cause }),
+        },
+      );
+    },
+    isBusy: setting.isPending || clearing.isPending,
+    error,
   };
 }
 
@@ -739,6 +802,48 @@ export function usePatronRecordLoss(patronId: number): UseLoanLossResult {
   });
 }
 
+/** A new due date typed on one of the record's open loans (ticket 857). */
+export interface UseDueDateEditResult {
+  /** Send the day picked for this loan, `onDone` once it is stored; the server holds it to the hard due date. */
+  edit: (loanId: number, day: string, onDone: () => void) => void;
+  /** The loan whose edit is in flight, else null. */
+  editingId: number | null;
+  /** The last refusal, until the next edit. */
+  error: unknown;
+}
+
+/**
+ * Edit an open loan's due date from a patron's record (ticket 857). The day
+ * goes as its last second where the desk is, as the book page's lend sends
+ * it (`endOfDayInstant`). A success drops the record, which shows the date,
+ * and every loan read (`invalidate.loans`).
+ */
+export function useDueDateEdit(patronId: number): UseDueDateEditResult {
+  const queryClient = useQueryClient();
+  const invalidate = useInvalidate();
+  const mutation = useEditDueDate({
+    mutation: {
+      onSuccess: () => {
+        void queryClient.invalidateQueries({
+          queryKey: getGetPatronRecordQueryKey(patronId),
+        });
+        invalidate.loans();
+      },
+    },
+  });
+  return {
+    edit: (loanId, day, onDone) => {
+      const dueAt = endOfDayInstant(day);
+      if (dueAt === null) return;
+      mutation.mutate(
+        { loanId, data: { due_at: dueAt } },
+        { onSuccess: onDone },
+      );
+    },
+    editingId: mutation.isPending ? (mutation.variables?.loanId ?? null) : null,
+    error: mutation.error,
+  };
+}
 /** A free registration's renewal from the record (ticket 877). */
 export interface UseRenewalResult {
   /** Renew from the end the record shows, which the server checks is still the end. */

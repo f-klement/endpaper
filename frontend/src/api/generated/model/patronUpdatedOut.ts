@@ -9,6 +9,7 @@ import type { ContactNotice } from "./contactNotice.ts";
 import type { PatronAccountOut } from "./patronAccountOut.ts";
 import type { PatronCodeStateOut } from "./patronCodeStateOut.ts";
 import type { PatronFieldValueOut } from "./patronFieldValueOut.ts";
+import type { PatronGuarantorOut } from "./patronGuarantorOut.ts";
 import type { PatronLoanOut } from "./patronLoanOut.ts";
 
 /**
@@ -29,6 +30,8 @@ export interface PatronUpdatedOut {
   fee_exempt?: boolean | null;
   forgets_returned_loans?: boolean;
   given_names?: string | null;
+  guaranteed_by?: PatronGuarantorOut | null;
+  guarantees?: PatronGuarantorOut[];
   house_number?: string | null;
   id: number;
   invite_by_mail?: boolean;

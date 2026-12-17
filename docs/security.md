@@ -1053,7 +1053,7 @@ the same five answers rather than with five of its own: see [SRU](#sru) below.
 | Question | Answered by |
 |---|---|
 | Is anything published at all? | `settings_store.public_catalogue_is_published` |
-| Which **rows** may be shown? | `Shelf.seen_by_the_public` |
+| Which **rows** may be shown? | `Shelf.seen_by_the_public`; at SRU and OAI, `Shelf.seen_over(door)`, the same shelf less the record sets closed at that door |
 | Which **columns** may be shown? | `backend/schemas/public.py` |
 | How fast may a stranger ask? | `ratelimit.public_catalogue_limiter` |
 | May a crawler index it? | `middleware.SecurityHeadersMiddleware` |
@@ -1168,7 +1168,8 @@ with the publish state (`settings_store.sru_is_served`), so it cannot publish a 
 its own. Off, it answers the gate's own 404 byte for byte rather than an SRU diagnostic: a
 diagnostic would tell a stranger that a catalogue is here and its protocol withheld, and both
 gates refuse before the query string is read, so the answer cannot depend on whether a
-matching Book exists. Rows are `Shelf.seen_by_the_public`. It is not in
+matching Book exists. Rows are `Shelf.seen_over(PublicDoor.SRU)`, the public shelf less the
+record sets whose `sru` switch is off. It is not in
 `middleware._INDEXABLE_PATHS`, so it stays `noindex` even on a deployment that has invited a
 crawler: an SRU base URL is a machine interface and a search engine holding it gains nobody
 anything.
@@ -1367,7 +1368,8 @@ does, by the same code: the gate is `routers.public.public_reader`, then its own
 `oai_provider_enabled`, read by `routers.oai.oai_switch` with the publish state
 (`settings_store.oai_is_served`). Off by default on a fresh install and an upgrade alike: its
 revision writes no settings row. Off is the gate's own 404, byte for byte. Rows are
-`Shelf.seen_by_the_public`, the only row filter in `backend/oai.py`; `oai_dc` is built from
+`Shelf.seen_over(PublicDoor.OAI)`, the public shelf less the record sets whose `oai` switch is
+off, and the only row filter in `backend/oai.py`; `oai_dc` is built from
 `PublicBookOut` through `serialisation.books_to_public_out`, so it cannot name a withheld
 column, and `marc21` is `marc.record_element`, held by the test named under [SRU](#sru).
 `tests/test_oai.py::TestTheRecordCarriesNoColumnThePublicPayloadWithholds` renders a stored
@@ -1379,11 +1381,12 @@ not public now. The argument, to check in order:
 1. **A tombstone holds a Book id and a datestamp, nothing else** (`models.OaiTombstone`). A
    deleted header carries exactly those two.
 2. **A tombstone is written only for a Book that was public immediately before the write.**
-   `harvest.py` asks `Shelf.seen_by_the_public` for the ids before and after each flush and
+   `harvest.py` asks `Shelf.seen_over(PublicDoor.OAI)` for the ids before and after each flush and
    each bulk statement, rather than reading `is_private` or `deleted_at` itself, so a Book that
    was always private never gets one, and its id answers `idDoesNotExist` exactly as a free id
    does. `tests/test_harvest.py::TestEveryRouteOutOfThePublicViewLeavesATombstone::test_a_book_never_public_leaves_none`.
-   **Public here means not private and not trashed, whatever the publish state**, so a Book
+   **Public here means not private, not trashed and in no record set closed to OAI, whatever
+   the publish state**, so a Book
    could leave while nothing was published. That is why the next rule exists.
 3. **No tombstone is written before the provider first answered a request** (the
    `oai_first_served` setting, written by `routers/oai.py` on the first request it serves, the
@@ -1677,6 +1680,7 @@ without a row here is a failing test rather than a stale table.
 | `POST /api/patron/list` | 120 / hour | patron | Every add counts, an idempotent one too. The list's bound of 500 titles caps what is stored, not how often, so this bounds keeping and removing in a loop, a commit each. Its own counter, not the request limit's: keeping a title takes nothing off the shelf, so a patron browsing may keep many more than twenty an hour without losing an ask. Keyed `patron:<id>`, never the address, for the join row's reason. Removing is not counted, since each removal needs an add first |
 | `POST /api/patron/reports` | 5 / hour | patron | A signed in patron reporting a problem with a record. **Every report counts, before any lookup.** Each stored one is a row staff read and clear by hand under the Maintain page, with no age prune, so this bounds how much one patron can put in that list; five an hour is a patron going through a shelf of mistakes. Keyed on the patron, so patrons sharing the proxy's one address never share a window |
 | `POST /api/patron/openathens/session` | 30 / hour | patron | A signed in patron starting an OpenAthens session. **Every ask counts, before the outbound call**, sent or refused. Each is one POST to OpenAthens under the library's own API key, and OpenAthens may throttle or suspend a key that is looped, which takes OpenAthens away from every patron. A session lasts hours and a patron reaches the page a few times a day, so thirty is generous. Keyed `patron:<id>`, never the address, for the join row's reason |
+| `POST /api/patron/suggestions` | 5 / hour | patron | A signed in patron suggesting a title to buy, from home alone. **Every suggestion counts, stored or refused.** Each stored one waits on staff under the Maintain page, with no age prune, so this bounds how much one patron can put in that list, as the row above does for reports. Keyed on the patron, for the same reason |
 | `POST /api/visit/requests` | 30 / 15 min | Lectern | A card number typed at a Lectern to ask for a title (Q131). **Every ask counts, before any lookup**, so the count says nothing about the card. Keyed on the device for the `/api/visit/*` row's reason: thirty in a quarter hour is a queue of visitors at one screen, not a script |
 | `POST /api/visit/requests`, per card | 5 / hour | the number typed, as a keyed digest | **Keyed on the number whether or not a patron carries it**, so a refusal here reads the same for a held card and an unheld one. It bounds what a stranger holding a known number can file in its holder's name. The holder is mailed every one where mail is set up and they have an address, and a refusal is kept on their record. A digest keyed with a secret made at start, never the number nor a bare hash of it, which eleven digits would let anybody invert; the table and the key live as long as the process |
 | `POST /api/visit/requests`, unknown numbers | 10 / hour | Lectern | **Every ask counts at the door, before any lookup, and is given back once a patron is found to carry the number**, so asks sent together count while in flight and the answer and its timing are one for every number. The tenth unknown number closes the typed door at that Lectern for one whole hour from that moment, clears the count and pages the admins once; while closed, every ask is answered one 429 with one `Retry-After`, whatever was typed and whenever. It bounds guessing: ten an hour at ten thousand cards among a billion minted numbers find one about once in ten thousand hours. It does not bound a dense legacy range, where guesses hit and count nothing here: the next row does |

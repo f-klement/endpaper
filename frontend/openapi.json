@@ -1423,6 +1423,18 @@
             ],
             "title": "Language"
           },
+          "last_seen_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Seen At"
+          },
           "lending": {
             "anyOf": [
               {
@@ -3041,6 +3053,18 @@
               }
             ],
             "title": "Language"
+          },
+          "last_seen_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Seen At"
           },
           "lending": {
             "anyOf": [
@@ -5403,6 +5427,18 @@
             "title": "Card Number",
             "type": "string"
           },
+          "due_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Due At"
+          },
           "scanned": {
             "anyOf": [
               {
@@ -6212,6 +6248,22 @@
           "book_count"
         ],
         "title": "DivisionFacetOut",
+        "type": "object"
+      },
+      "DueDateIn": {
+        "additionalProperties": false,
+        "description": "The due date staff type on an open loan (ticket 857, owner Q384).",
+        "properties": {
+          "due_at": {
+            "format": "date-time",
+            "title": "Due At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "due_at"
+        ],
+        "title": "DueDateIn",
         "type": "object"
       },
       "DuplicateGroup": {
@@ -7208,6 +7260,11 @@
           "public_numbers_shown": {
             "default": false,
             "title": "Public Numbers Shown",
+            "type": "boolean"
+          },
+          "purchase_suggestions_taken": {
+            "default": false,
+            "title": "Purchase Suggestions Taken",
             "type": "boolean"
           }
         },
@@ -8528,6 +8585,18 @@
               }
             ],
             "title": "Book Id"
+          },
+          "due_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Due At"
           },
           "hold": {
             "maxLength": 64,
@@ -12235,6 +12304,69 @@
         "title": "NarrowableCatalogue",
         "type": "object"
       },
+      "NewsItemIn": {
+        "description": "A news item, new or edited whole: its headline, its text, and whether\nthe Lectern shows it too (off by default, owner Q402).",
+        "properties": {
+          "body": {
+            "maxLength": 2000,
+            "minLength": 1,
+            "title": "Body",
+            "type": "string"
+          },
+          "on_lectern": {
+            "default": false,
+            "title": "On Lectern",
+            "type": "boolean"
+          },
+          "title": {
+            "maxLength": 120,
+            "minLength": 1,
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "title",
+          "body"
+        ],
+        "title": "NewsItemIn",
+        "type": "object"
+      },
+      "NewsItemOut": {
+        "description": "One news item as the admin's list shows it.",
+        "properties": {
+          "body": {
+            "title": "Body",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "integer"
+          },
+          "on_lectern": {
+            "title": "On Lectern",
+            "type": "boolean"
+          },
+          "published_at": {
+            "format": "date-time",
+            "title": "Published At",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "title",
+          "body",
+          "on_lectern",
+          "published_at"
+        ],
+        "title": "NewsItemOut",
+        "type": "object"
+      },
       "NoteCreate": {
         "properties": {
           "content": {
@@ -13098,6 +13230,89 @@
         ],
         "title": "OverdueSender",
         "type": "string"
+      },
+      "OwnSuggestionOut": {
+        "description": "One suggestion on the patron's own account, with where it stands.",
+        "properties": {
+          "author": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Author"
+          },
+          "decided_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Decided At"
+          },
+          "id": {
+            "title": "Id",
+            "type": "integer"
+          },
+          "note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Note"
+          },
+          "state": {
+            "$ref": "#/components/schemas/SuggestionState"
+          },
+          "suggested_at": {
+            "format": "date-time",
+            "title": "Suggested At",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "title",
+          "author",
+          "note",
+          "state",
+          "suggested_at",
+          "decided_at"
+        ],
+        "title": "OwnSuggestionOut",
+        "type": "object"
+      },
+      "OwnSuggestionsOut": {
+        "description": "The signed in patron's own suggestions, the latest first.",
+        "properties": {
+          "suggestions": {
+            "items": {
+              "$ref": "#/components/schemas/OwnSuggestionOut"
+            },
+            "title": "Suggestions",
+            "type": "array"
+          }
+        },
+        "required": [
+          "suggestions"
+        ],
+        "title": "OwnSuggestionsOut",
+        "type": "object"
       },
       "OwnershipStatus": {
         "description": "Whether a book is physically on the shelf.\n\nDeliberately separate from ReadStatus, which is about a person, not an\nobject. \"I have read this\" and \"we own a copy of this\" are independent\nclaims: a library borrowing is read but not owned, and an unread gift is\nowned but not read. Conflating them is what makes an imported reading\nhistory look like a catalogue of possessions.\n\nUNKNOWN exists because a Goodreads export cannot answer the question at\nall. Defaulting those rows to OWNED would assert something nobody checked;\ndefaulting them to NOT_OWNED would be an equally unfounded guess. So they\narrive unverified and wait to be confirmed.\n\nWITHDRAWN is a copy the library held and has taken out of stock. It is no\nlonger on the shelf, so it is not lent and not expected at a stocktake,\nbut unlike NOT_OWNED it was once here, and its record says so.\n\nLOST is a copy that left the shelf without the library choosing it: a loan\ndeclared lost, or a copy a stocktake could not find (ticket 844, owner\nQ182). Every reader of WITHDRAWN reads it the same way, except that a desk\nreturn resolves it, since a lost copy may come back. Only `lending.lose`\nand `lending.find` set or clear it, for the declare, mark and found verbs;\na plain ownership edit refuses it either way.\n\nLICENSED is a vendor's record the library licenses rather than holds: an\nebook of a record set (ticket 896, owner Q209 and Q325). It is no copy, so\nit is never lent, counted, labelled or expected at a stocktake. A Book is\nlicensed exactly when it belongs to a set (`ck_books_licensed_is_a_sets`),\nso only a set's load sets it, and every ownership edit refuses it both ways.\nNot `RightsBasis.LICENSED`, a file the library holds and may lend: the same\nword for the opposite answer (GLOSSARY.md, *Licensed ebook*).",
@@ -14435,7 +14650,7 @@
         "type": "object"
       },
       "PatronExportOut": {
-        "description": "What this application holds about one patron, for a right of access request (Q133).\n\nThe register's record with its contact, account and waiting code; every\nloan retention keeps; every fee with its settlements, every receipt and\nrefund, every loan request, pickup and hold, every title on their private\nlist the public catalogue shows, and every typed card request\nrefused; the account's sessions and codes, never a secret; the calendar\nyears the patron borrowed in, which the statistics keep after the loans\nare gone; every mail sent to them (ticket 891); every report of a problem\nwith a record not yet marked done (ticket 887); and **every staff note**, which\nthe patron never sees on a screen but may ask to read. A loan, a fee on\none, a loan request, a pickup and a hold are titled even where the copy is\nanother member's private book (Q234, Q238).\n`left_out` says in the file what is not here, and why.",
+        "description": "What this application holds about one patron, for a right of access request (Q133).\n\nThe register's record with its contact, account and waiting code; every\nloan retention keeps; every fee with its settlements, every receipt and\nrefund, every loan request, pickup and hold, every title on their private\nlist the public catalogue shows, and every typed card request\nrefused; the account's sessions and codes, never a secret; the calendar\nyears the patron borrowed in, which the statistics keep after the loans\nare gone; every mail sent to them (ticket 891); every report of a problem\nwith a record not yet marked done (ticket 887); every title they suggested\nthe library buy (ticket 879); and **every staff note**, which\nthe patron never sees on a screen but may ask to read. A loan, a fee on\none, a loan request, a pickup and a hold are titled even where the copy is\nanother member's private book (Q234, Q238).\n`left_out` says in the file what is not here, and why.",
         "properties": {
           "borrower_years": {
             "items": {
@@ -14523,6 +14738,13 @@
             "title": "Pickups",
             "type": "array"
           },
+          "purchase_suggestions": {
+            "items": {
+              "$ref": "#/components/schemas/OwnSuggestionOut"
+            },
+            "title": "Purchase Suggestions",
+            "type": "array"
+          },
           "receipts": {
             "items": {
               "$ref": "#/components/schemas/ExportReceiptOut"
@@ -14587,6 +14809,7 @@
           "notes",
           "messages",
           "record_reports",
+          "purchase_suggestions",
           "left_out"
         ],
         "title": "PatronExportOut",
@@ -15000,6 +15223,123 @@
           "card_last_four"
         ],
         "title": "PatronFoundOut",
+        "type": "object"
+      },
+      "PatronGuaranteedListOut": {
+        "description": "Everyone the signed in patron answers for, by surname; empty for a patron\nwho answers for nobody. `currency` and `currency_exponent` are the\nlibrary's, null where none is set.",
+        "properties": {
+          "currency": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Currency"
+          },
+          "currency_exponent": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Currency Exponent"
+          },
+          "guaranteed": {
+            "items": {
+              "$ref": "#/components/schemas/PatronGuaranteedOut"
+            },
+            "title": "Guaranteed",
+            "type": "array"
+          }
+        },
+        "required": [
+          "currency",
+          "currency_exponent",
+          "guaranteed"
+        ],
+        "title": "PatronGuaranteedListOut",
+        "type": "object"
+      },
+      "PatronGuaranteedOut": {
+        "description": "One patron the signed in patron answers for (ticket 885, owner Q403):\ntheir first name, their open loans and their open fees.\n\n**Nothing else of them**: no loan history, holds, list, contact, card or\nreceipts, and no switch. The guarantor answers for the debt and the books\nout, which is what the owner gave them, and a child's reading past that is\nthe child's own. `owed_minor` is what is left of every fee listed. No patron id: the\nprimary key is never shown (`models.Patron`), so the screen keys a row on\nits place in the list.",
+        "properties": {
+          "fees": {
+            "items": {
+              "$ref": "#/components/schemas/PatronFeeOut"
+            },
+            "title": "Fees",
+            "type": "array"
+          },
+          "loans": {
+            "items": {
+              "$ref": "#/components/schemas/PatronCardLoanOut"
+            },
+            "title": "Loans",
+            "type": "array"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "owed_minor": {
+            "title": "Owed Minor",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "name",
+          "loans",
+          "fees",
+          "owed_minor"
+        ],
+        "title": "PatronGuaranteedOut",
+        "type": "object"
+      },
+      "PatronGuarantorOut": {
+        "description": "A guarantor, or a child they answer for, on an admin's patron record\n(ticket 885): the names and the card, and no contact, which is on that\npatron's own record one click away. `card_number` is null in a right of\naccess export, which hands the file to one of the two, and a whole card\nlends at a self service station.",
+        "properties": {
+          "card_number": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Card Number"
+          },
+          "given_names": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Given Names"
+          },
+          "id": {
+            "title": "Id",
+            "type": "integer"
+          },
+          "surname": {
+            "title": "Surname",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "surname"
+        ],
+        "title": "PatronGuarantorOut",
         "type": "object"
       },
       "PatronHoldDates": {
@@ -15672,6 +16012,24 @@
               }
             ],
             "title": "Given Names"
+          },
+          "guaranteed_by": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PatronGuarantorOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "guarantees": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/PatronGuarantorOut"
+            },
+            "title": "Guarantees",
+            "type": "array"
           },
           "house_number": {
             "anyOf": [
@@ -16893,6 +17251,24 @@
               }
             ],
             "title": "Given Names"
+          },
+          "guaranteed_by": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PatronGuarantorOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "guarantees": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/PatronGuarantorOut"
+            },
+            "title": "Guarantees",
+            "type": "array"
           },
           "house_number": {
             "anyOf": [
@@ -18272,6 +18648,36 @@
         "title": "PublicClassificationOut",
         "type": "object"
       },
+      "PublicNewsItemOut": {
+        "description": "One news item as a reader sees it, on the public catalogue or a Lectern.\n\n**No `on_lectern`**: where an item shows is the admin's business, and the\nroute a reader asks already answers only what belongs there.",
+        "properties": {
+          "body": {
+            "title": "Body",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "integer"
+          },
+          "published_at": {
+            "format": "date-time",
+            "title": "Published At",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "title",
+          "body",
+          "published_at"
+        ],
+        "title": "PublicNewsItemOut",
+        "type": "object"
+      },
       "PublicNumberOut": {
         "description": "One published line of a closed year's return: an ISO 2789 core figure.\n\n`key` names the figure (`yearly_return.PUBLISHED`). `complete` is false\nwhere the counting did not cover the whole year, so the figure is a floor.\n`fewer_than` is set where the line counts patrons and too few to show\n(`analytics.suppress`): the page says \"fewer than\" it, and `value` is 0\nand means nothing.",
         "properties": {
@@ -19396,6 +19802,18 @@
             ],
             "title": "Book Id"
           },
+          "due_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Due At"
+          },
           "scanned": {
             "anyOf": [
               {
@@ -20304,6 +20722,221 @@
         "title": "ReturnWhy",
         "type": "string"
       },
+      "ReturnedLoanOut": {
+        "description": "The loan a return closed, and whether the copy came in for a hold.\n\nIts own type rather than a field of `LoanOut`, which every loan route\nanswers and none of the others could fill truthfully.",
+        "properties": {
+          "accruing_minor": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What this loan would owe if it came back now, in minor units of the library's currency: for an admin, on an open loan charged under an overdue rule while fees are in force, and 0 until it is late. Null for anybody else and for every other loan.",
+            "title": "Accruing Minor"
+          },
+          "book": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BookColumns"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "book_id": {
+            "title": "Book Id",
+            "type": "integer"
+          },
+          "claimed_returned_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Claimed Returned At"
+          },
+          "days_out": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Days Out",
+            "type": "integer"
+          },
+          "days_overdue": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Days Overdue",
+            "type": "integer"
+          },
+          "due_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Due At"
+          },
+          "held": {
+            "description": "Whether this return put the copy aside for the first patron in its title's queue, so whoever holds it takes it to the hold desk rather than the shelf.",
+            "title": "Held",
+            "type": "boolean"
+          },
+          "id": {
+            "title": "Id",
+            "type": "integer"
+          },
+          "in_building": {
+            "default": false,
+            "title": "In Building",
+            "type": "boolean"
+          },
+          "is_overdue": {
+            "default": false,
+            "title": "Is Overdue",
+            "type": "boolean"
+          },
+          "loaned_at": {
+            "format": "date-time",
+            "title": "Loaned At",
+            "type": "string"
+          },
+          "loaned_by": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UserOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "loaned_by_user_id": {
+            "title": "Loaned By User Id",
+            "type": "integer"
+          },
+          "loaned_to": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UserOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "loaned_to_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Loaned To Name"
+          },
+          "loaned_to_user_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Loaned To User Id"
+          },
+          "lost_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Lost At"
+          },
+          "past_limit_by": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UserOut"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The admin who lent this loan past the borrower's loan limit, for an admin alone. Null for anybody else and for a loan within the limit."
+          },
+          "patron": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/LoanPatronOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "returned_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Returned At"
+          },
+          "to_patron": {
+            "default": false,
+            "description": "Whether the borrower is a registered patron. A flag and not the id, so a member learns that a patron has the book and never which one. Without it a patron's loan and an erased borrower's would read alike, both naming nobody.",
+            "title": "To Patron",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "book_id",
+          "loaned_to_user_id",
+          "loaned_to_name",
+          "to_patron",
+          "patron",
+          "past_limit_by",
+          "loaned_by_user_id",
+          "loaned_at",
+          "returned_at",
+          "lost_at",
+          "claimed_returned_at",
+          "due_at",
+          "is_overdue",
+          "in_building",
+          "days_overdue",
+          "days_out",
+          "accruing_minor",
+          "book",
+          "loaned_to",
+          "loaned_by",
+          "held"
+        ],
+        "title": "ReturnedLoanOut",
+        "type": "object"
+      },
       "RightsBasis": {
         "description": "Why a library may lend one file it holds: the four answers the law leaves.\n\nIn the EU a file has no first sale, so buying one gives no right to lend it,\nand Germany has no statutory e lending right. What remains is a work nobody\nholds rights in, one whose licence is open, the library's own work, and a\nfile whose licence permits lending. Each is attested by the admin who sets\nit; `digital_copies` derives how many may borrow at once from it.\n\nLICENSED is not `OwnershipStatus.LICENSED`, a vendor's record that is never\nlent: the same word for the opposite answer (GLOSSARY.md, *Licensed ebook*).",
         "enum": [
@@ -20981,6 +21614,11 @@
             "title": "Public Numbers Enabled",
             "type": "boolean"
           },
+          "purchase_suggestions_enabled": {
+            "default": false,
+            "title": "Purchase Suggestions Enabled",
+            "type": "boolean"
+          },
           "reshelving_hours": {
             "default": 0,
             "maximum": 168.0,
@@ -21585,6 +22223,17 @@
               }
             ],
             "title": "Public Numbers Enabled"
+          },
+          "purchase_suggestions_enabled": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Purchase Suggestions Enabled"
           },
           "reshelving_hours": {
             "anyOf": [
@@ -24406,6 +25055,18 @@
             ],
             "title": "Isbn"
           },
+          "loan_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "On a copy seen while out and named by its own label or a search tick, the loan the walk saw it out on, while that loan is still open; null otherwise.",
+            "title": "Loan Id"
+          },
           "location": {
             "anyOf": [
               {
@@ -24790,6 +25451,165 @@
         "title": "SuggestingVocabularyOut",
         "type": "object"
       },
+      "SuggestionDecisionIn": {
+        "description": "What staff decide on one suggestion. Never back to `suggested`: that says nobody decided.",
+        "properties": {
+          "state": {
+            "enum": [
+              "accepted",
+              "ordered",
+              "declined"
+            ],
+            "title": "State",
+            "type": "string"
+          }
+        },
+        "required": [
+          "state"
+        ],
+        "title": "SuggestionDecisionIn",
+        "type": "object"
+      },
+      "SuggestionIn": {
+        "description": "What a signed in patron suggests the library buy: a title, and the author and a note if known.",
+        "properties": {
+          "author": {
+            "anyOf": [
+              {
+                "maxLength": 500,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Author"
+          },
+          "note": {
+            "anyOf": [
+              {
+                "maxLength": 1000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Note"
+          },
+          "title": {
+            "maxLength": 500,
+            "minLength": 1,
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "title"
+        ],
+        "title": "SuggestionIn",
+        "type": "object"
+      },
+      "SuggestionOut": {
+        "description": "One suggestion as staff read it: the patron named as the fetch inbox names them (Q107).\n\nThe surname, given names and the card's last four; `card_number` is an\nadmin's alone. No address and no contact.",
+        "properties": {
+          "author": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Author"
+          },
+          "card_last_four": {
+            "title": "Card Last Four",
+            "type": "string"
+          },
+          "card_number": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Card Number"
+          },
+          "decided_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Decided At"
+          },
+          "given_names": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Given Names"
+          },
+          "id": {
+            "title": "Id",
+            "type": "integer"
+          },
+          "note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Note"
+          },
+          "state": {
+            "$ref": "#/components/schemas/SuggestionState"
+          },
+          "suggested_at": {
+            "format": "date-time",
+            "title": "Suggested At",
+            "type": "string"
+          },
+          "surname": {
+            "title": "Surname",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "title",
+          "author",
+          "note",
+          "state",
+          "suggested_at",
+          "decided_at",
+          "surname",
+          "given_names",
+          "card_last_four",
+          "card_number"
+        ],
+        "title": "SuggestionOut",
+        "type": "object"
+      },
       "SuggestionReason": {
         "description": "Which rule offered a group, so a person can tell a certainty from a guess.\n\n**An enum rather than four string constants, and the reason is a defect it\nalready caused.** `AuthorSuggestionOut.reasons` crosses the API, and while\nit was typed `list[str]` the client held its own map of three of the four\nand fell back to rendering the raw value. `identity` shipped that way and a\nreader saw the word `identity` beside `same name, spaced differently`.\n\nAs an enum it reaches the client as a union, so\n`SuggestionCard.tsx`'s `REASONS` is exhaustive by type and **a fifth rule\nfails `bun run typecheck` instead of shipping untranslated.** That is the\nguard; nothing here can enforce it from the Python side.\n\nModule local rather than in `enums.py`, which is the house pattern for a set\nno column stores: `covers.CoverOutcome`, `metadata.Outcome`,\n`targets.Transport` and `schemas.public.PublicBookSort` are the same shape.\n`enums.py` is for the closed sets the ORM writes to a column, and no row\nanywhere holds one of these: a suggestion is computed per request and stored\nnowhere.",
         "enum": [
@@ -24799,6 +25619,17 @@
           "fragment"
         ],
         "title": "SuggestionReason",
+        "type": "string"
+      },
+      "SuggestionState": {
+        "description": "Where a patron's suggestion that the library buy a title stands (ticket 879, Q401).\n\nStaff set the last three from any of the four, so a mistaken decline is put\nright by setting another; the patron reads the state on their account.\nConstrained by `ck_purchase_suggestions_state`.",
+        "enum": [
+          "suggested",
+          "accepted",
+          "ordered",
+          "declined"
+        ],
+        "title": "SuggestionState",
         "type": "string"
       },
       "SweepIn": {
@@ -28774,7 +29605,7 @@
     },
     "/api/books/merge": {
       "post": {
-        "description": "Fold several catalogue entries into one.\n\nThe survivor absorbs anything the others have and it lacks, such as a\ncover or a page count. It never overwrites a value of its own copy, on the\nsame principle as enrichment, since the kept row is the one a person chose.\nThe description its instance shares, the ISBN included, is the widest\naudience's, as `folding` says: a gap fills only from the same or a wider\naudience, and a private loser's ISBN the survivor does not take is kept as\na private note for its adder.\n\nTags, notes, quotes, highlights, loans and reading statuses are repointed rather than\ndropped. A status collision (both rows read by the same person) keeps the\none on the survivor, because deleting somebody's reading history to\nsatisfy a unique index is not an acceptable way to resolve it.\n\nA merge deletes its losers, so each one must be a Book the caller added,\nunless the caller is an admin; one that is not refuses the whole merge\nwith 409, before anything moves. The survivor may be anybody's: it loses\nnothing, since it never overwrites a value it holds.\n\n**A copy out on loan is never merged away** (owner, Q229): a loser that is\nout refuses the merge with 409 `code: copy_on_loan`, before anything moves,\nand so does one lent while the merge was under way. The survivor may be\nout, so the lent copy is the one to keep. No merge therefore carries an\nopen loan, so none files a lent copy on a restricted shelf.\nAn unfiled survivor is never filed on a restricted shelf by a loser.\n\nA survivor that would be claimed twice, put aside for two live pickups or\nfor one while on loan, is refused with 409 carrying `code: held_twice`, and\nnothing is merged.",
+        "description": "Fold several catalogue entries into one.\n\nThe survivor absorbs anything the others have and it lacks, such as a\ncover or a page count. It never overwrites a value of its own copy, on the\nsame principle as enrichment, since the kept row is the one a person chose.\nThe description its instance shares, the ISBN included, is the widest\naudience's, as `folding` says: a gap fills only from the same or a wider\naudience, and a private loser's ISBN the survivor does not take is kept as\na private note for its adder.\n\nTags, notes, quotes, highlights, loans and reading statuses are repointed rather than\ndropped. A status collision (both rows read by the same person) keeps the\none on the survivor, because deleting somebody's reading history to\nsatisfy a unique index is not an acceptable way to resolve it.\n\nA merge deletes its losers, so each one must be a Book the caller added,\nunless the caller is an admin; one that is not refuses the whole merge\nwith 409, before anything moves. The survivor may be anybody's: it loses\nnothing, since it never overwrites a value it holds.\n\n**A copy out on loan is never merged away** (owner, Q229): a loser that is\nout refuses the merge with 409 `code: copy_on_loan`, before anything moves,\nand so does one lent while the merge was under way. The survivor may be\nout, so the lent copy is the one to keep. No merge therefore carries an\nopen loan, so none files a lent copy on a restricted shelf.\nAn unfiled survivor is never filed on a restricted shelf by a loser.\n\nA survivor that would be claimed twice, put aside for two live pickups or\nfor one while on loan, is refused with 409 carrying `code: held_twice`, and\nnothing is merged.\n\n**A vendor's licensed ebook, a record set's Book, is never merged**, as\nkeeper or loser: 409 carrying `code: record_set_book`, and nothing moves.",
         "operationId": "merge_books",
         "requestBody": {
           "content": {
@@ -30136,7 +30967,7 @@
         "x-station": true
       },
       "post": {
-        "description": "Record that the library holds another copy of this book, or `count` of them.\n\n**Several at once is a delivery**: every copy gets the same details from\nthe body, and each is its own row with its own accession number, as `count`\npresses would make. The answer is the first of them, the lowest id, which\nis where `GET /{id}/copies` starts them, and that route lists them all.\nAll or none: they are written in one transaction.\n\nThe deliberate half of the ISBN collision. Scanning a book already on the\nshelf answers 409 exactly as it always has, because the overwhelmingly\ncommon reason for it is a second pass through the same bookcase; this\nendpoint is the other reason, and it is reached by pressing something that\nsays so rather than by the app guessing.\n\n**`is_private` is inherited, never chosen here.** A copy of a private book\nthat came back public would disclose the book. The caller added the copy,\nso they are its owner and `PATCH /{id}/privacy` can change it afterwards.\n\n**Reading state is not copied.** Status, rating, progress, notes, quotes\nand loans all belong to a person and an object, and the new object is one\nnobody has read yet. Tags are copied: they describe the work, and\nre-picking six of them for a second paperback is exactly the friction this\nfeature exists to remove.",
+        "description": "Record that the library holds another copy of this book, or `count` of them.\n\n**Several at once is a delivery**: every copy gets the same details from\nthe body, and each is its own row with its own accession number, as `count`\npresses would make. The answer is the first of them, the lowest id, which\nis where `GET /{id}/copies` starts them, and that route lists them all.\nAll or none: they are written in one transaction.\n\nThe deliberate half of the ISBN collision. Scanning a book already on the\nshelf answers 409 exactly as it always has, because the overwhelmingly\ncommon reason for it is a second pass through the same bookcase; this\nendpoint is the other reason, and it is reached by pressing something that\nsays so rather than by the app guessing.\n\n**`is_private` is inherited, never chosen here.** A copy of a private book\nthat came back public would disclose the book. The caller added the copy,\nso they are its owner and `PATCH /{id}/privacy` can change it afterwards.\n\n**Reading state is not copied.** Status, rating, progress, notes, quotes\nand loans all belong to a person and an object, and the new object is one\nnobody has read yet. Tags are copied: they describe the work, and\nre-picking six of them for a second paperback is exactly the friction this\nfeature exists to remove.\n\n**A vendor's licensed ebook, a record set's Book, takes no copy**: 409\ncarrying `code: record_set_book`. The vendor's update rewrites its\ndescription, so the library's own copy is a book of its own.",
         "operationId": "add_copy",
         "parameters": [
           {
@@ -35529,7 +36360,7 @@
         ]
       },
       "put": {
-        "description": "Record this ebook's file in the lending store and the basis it is lent on.\n\nA changed basis is attested by this admin, now; `rights` null leaves the\nfile recorded and not lendable. **409**, writing nothing, with the code\n`no_lending_store`, `not_an_ebook`, `outside_the_store`, `not_epub_or_pdf`\nor `no_such_file_in_the_store`.",
+        "description": "Record this ebook's file in the lending store and the basis it is lent on.\n\nA changed basis is attested by this admin, now; `rights` null leaves the\nfile recorded and not lendable. **409**, writing nothing, with the code\n`no_lending_store`, `not_an_ebook`, `outside_the_store`, `not_epub_or_pdf`,\n`no_such_file_in_the_store`, or `record_set_book` for a vendor's licensed\nebook, whose file the vendor holds.",
         "operationId": "put_digital_copy",
         "parameters": [
           {
@@ -41795,7 +42626,7 @@
     },
     "/api/loans/desk/checkout": {
       "post": {
-        "description": "Lend the scanned copy to the patron whose card was scanned, due as the patron's terms say.\n\n**An admin's, and in library mode every member's** (`_desk_lender`). The\ncard resolves to an id and no name, so the screen the queue reads shows\nnobody. A member's checkout of a copy on an approval shelf answers 202\nwith `outcome: requested`, unless an approval put it aside for this patron,\nwhen it lends due as the request asked (`_due_on_collection`). The\nloan itself is `_lend`'s, so the loan limit, digital, withdrawn, not for\nloan and already out refusals hold here exactly as at `POST /api/loans`,\nand so does the admin's `acknowledge_limit`, refused 403 from a station\nwhoever it was enrolled for. A station\nreads a private copy as absent, as `_scanned` says, and refuses a copy on\na reserved or an approval shelf outright, as `_refuse_reserved_at_a_station`\nand `_refuse_approval_at_a_station` say. A\nbalance at the fee limit is a 409 `fees_due` until the same request comes\nagain with `acknowledge_fees_due`, as `_refuse_fees_due` says. A due date\npast the patron's hard due date is shortened to it (`circulation.capped`),\nand `at_hard_due_date` says so.",
+        "description": "Lend the scanned copy to the patron whose card was scanned, due as the patron's terms say.\n\n**An admin's, and in library mode every member's** (`_desk_lender`). The\ncard resolves to an id and no name, so the screen the queue reads shows\nnobody. A member's checkout of a copy on an approval shelf answers 202\nwith `outcome: requested`, unless an approval put it aside for this patron,\nwhen it lends due as the request asked (`_due_on_collection`). The\nloan itself is `_lend`'s, so the loan limit, digital, withdrawn, not for\nloan and already out refusals hold here exactly as at `POST /api/loans`,\nand so does the admin's `acknowledge_limit`, refused 403 from a station\nwhoever it was enrolled for. A station\nreads a private copy as absent, as `_scanned` says, and refuses a copy on\na reserved or an approval shelf outright, as `_refuse_reserved_at_a_station`\nand `_refuse_approval_at_a_station` say. A\nbalance at the fee limit is a 409 `fees_due` until the same request comes\nagain with `acknowledge_fees_due`, as `_refuse_fees_due` says. A due date\npast the patron's hard due date is shortened to it (`circulation.capped`),\nand `at_hard_due_date` says so. A date the lender picked (`due_at`, ticket\n857) takes the place of the terms' period, held to that date as `_desk_due` says.",
         "operationId": "desk_checkout",
         "requestBody": {
           "content": {
@@ -43223,6 +44054,96 @@
         ]
       }
     },
+    "/api/loans/{loan_id}/due": {
+      "put": {
+        "description": "Give an open loan the due date staff typed (ticket 857).\n\n**Whoever may lend at the desk** (`_desk_lender`; owner, Q384), for a loan\nof a copy they can see: 404 for any other. **A member edits only a loan\nmade to them**, as the desk's renewal rules (`_refuse_another_members_loan`;\nowner, Q388): 403. **A day before today is refused** 422\n`due_in_the_past`, and **a date past the hard due date of the borrower's\nterms as they stand** 422 `past_hard_due_date`, read as a renewal reads\nit, while a date on that day is shortened to it (`_typed_due`). A reading\nroom loan is refused 422 `reading_room_due`, as at the lend; a loan that\ncame back, 409 `not_out`; one claimed returned, 409 `claimed_returned`,\nand one a patron waits for, 409 `wanted`, as a renewal is (Q388). The\nrenewal count and the too soon window do not apply. The late days owed\nso far are frozen first, as before a renewal, so a later date forgives\nnone of them. Every edit is kept (`lending.redate`).",
+        "operationId": "edit_due_date",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "loan_id",
+            "required": true,
+            "schema": {
+              "maximum": 2147483647,
+              "minimum": 1,
+              "title": "Loan Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DueDateIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LoanOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "Edit Due Date",
+        "tags": [
+          "loans"
+        ]
+      }
+    },
     "/api/loans/{loan_id}/lost": {
       "post": {
         "description": "Declare an open loan lost: the loan closes as lost and its copy leaves the shelf.\n\n**One transaction, through `circulation.declare_lost`**, the declare the\nticker's automatic one shares, under `lending.hold_open`: a return racing\nthe declare runs second and finds the loan closed, and the declare racing a\nreturn answers 409 `not_out`. The overdue fee is frozen at the declare\nfirst and kept (owner, Q185); nothing accrues after it, since the loan is\nclosed. The copy becomes `lost` until a desk return or the book page finds it.\n\n**A patron's loan is charged its replacement** and the processing fee\nbeside it (`fees.charge_loss`, owner Q183 and Q184): the computed amount,\nor the one an admin typed or cleared in the body (`DeclareLostIn`). 409\n`fees_not_in_force` for a typed amount that nobody can owe.\nAn admin's, and any joined station's whoever enrolled it (owner, Q187 and\nQ233); in a household, also the member's who lent it (owner, Q191).\n`_refuse_a_declare_by` says so.\n\n**The copy moves by `lending.lose`**, conditional on the ownership read, so\nan ownership edit committing between the read and the write answers the\nsame 409 rather than being overwritten.",
@@ -43404,7 +44325,7 @@
     },
     "/api/loans/{loan_id}/return": {
       "put": {
-        "description": "Recording a return is a shelf action, not an ownership one, so any member\nmay do it, for any book they can see.\n\nA copy a patron waits for is put aside for the first in its title's queue\n(`lending.capture`, ticket 843). The answer is the loan's: the copy may\nnot be in this member's hand, so the pickup waits to be fetched.",
+        "description": "Recording a return is a shelf action, not an ownership one, so any member\nmay do it, for any book they can see.\n\n**A station may**, for the stocktake's \"Return it now\" (ticket 866), which\nreturns the very loan the walk saw rather than whatever is open on the copy\nwhen it is pressed. It grants a station nothing the desk return does not:\nthat takes any copy it sees by id, and this only a loan over a copy its\nnarrowed Shelf shows.\n\nA copy a patron waits for is put aside for the first in its title's queue\n(`lending.capture`, ticket 843). The answer is the loan's and says\n`held`, so a stocktake walker holding the copy takes it to the hold desk\nrather than back to its shelf. It names nobody: the pickup waits to be\nfetched there.",
         "operationId": "return_loan",
         "parameters": [
           {
@@ -43424,7 +44345,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/LoanOut"
+                  "$ref": "#/components/schemas/ReturnedLoanOut"
                 }
               }
             },
@@ -43469,7 +44390,8 @@
         "summary": "Return Loan",
         "tags": [
           "loans"
-        ]
+        ],
+        "x-station": true
       }
     },
     "/api/mail-texts": {
@@ -43845,6 +44767,302 @@
         "summary": "Save Mail Texts",
         "tags": [
           "mail-texts"
+        ]
+      }
+    },
+    "/api/news": {
+      "get": {
+        "description": "All of them, the ones past what readers are shown included, so an admin can delete them.",
+        "operationId": "list_news",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/NewsItemOut"
+                  },
+                  "title": "Response List News",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Not Found"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "Every news item, newest first",
+        "tags": [
+          "news"
+        ]
+      },
+      "post": {
+        "description": "Shown at once on the public catalogue, and on the Lectern where `on_lectern`.",
+        "operationId": "create_news",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewsItemIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NewsItemOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "Publish a news item",
+        "tags": [
+          "news"
+        ]
+      }
+    },
+    "/api/news/{news_id}": {
+      "delete": {
+        "operationId": "delete_news",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "news_id",
+            "required": true,
+            "schema": {
+              "maximum": 2147483647,
+              "minimum": 1,
+              "title": "News Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "Delete a news item",
+        "tags": [
+          "news"
+        ]
+      },
+      "put": {
+        "description": "The item whole; it keeps its place, since `published_at` is not touched.",
+        "operationId": "update_news",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "news_id",
+            "required": true,
+            "schema": {
+              "maximum": 2147483647,
+              "minimum": 1,
+              "title": "News Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewsItemIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NewsItemOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "Edit a news item",
+        "tags": [
+          "news"
         ]
       }
     },
@@ -44840,7 +46058,7 @@
     },
     "/api/patron-records/{patron_id}/export": {
       "get": {
-        "description": "What this application holds about one patron, as a JSON file, for a right of access request (Q133).\n\nAdmin only. The register's record with contact and account, every loan\nretention keeps, every fee with its settlements, every receipt, refund and\nloan request, every pickup and hold, every title on their private list,\nevery typed card request refused, the\naccount's sessions and codes, the years\nthe patron borrowed in, every notice mailed to them, every report of a\nproblem with a record not yet done, and every staff note; the file's `left_out` says\nwhat it does not carry and why. Each loan, each fee on one, each loan\nrequest, each pickup and each hold is titled even where the copy is\nanother member's private book (Q234, Q238).\nNamed by id and date, never by the patron, and never cached.",
+        "description": "What this application holds about one patron, as a JSON file, for a right of access request (Q133).\n\nAdmin only. The register's record with contact and account, every loan\nretention keeps, every fee with its settlements, every receipt, refund and\nloan request, every pickup and hold, every title on their private list,\nevery typed card request refused, the\naccount's sessions and codes, the years\nthe patron borrowed in, every notice mailed to them, every report of a\nproblem with a record not yet done, every title they suggested the library\nbuy, and every staff note; the file's `left_out` says\nwhat it does not carry and why. Each loan, each fee on one, each loan\nrequest, each pickup and each hold is titled even where the copy is\nanother member's private book (Q234, Q238).\nNamed by id and date, never by the patron, and never cached.",
         "operationId": "export_patron",
         "parameters": [
           {
@@ -46280,6 +47498,63 @@
         ]
       }
     },
+    "/api/patron/guaranteed": {
+      "get": {
+        "description": "Each patron the signed in patron answers for (ticket 885, owner Q403):\ntheir first name, their open loans and their open fees.\n\n**Only those whose `guarantor_id` names the session's patron**, read off\nthe session and never the request, and nothing of them past the loans and\nthe fees (`PatronGuaranteedOut`). Loans through `Loans.lent_to_patron` and\nfee titles through `Shelf.charged_to_patron`, each keyed by the child, as\nthe child's own card reads them. The guarantor pays at the desk; nothing\nhere writes. **At home only** (`_at_home`): a Lectern stands in a public\nroom, and the child's debt is not the room's to read.",
+        "operationId": "patron_guaranteed",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PatronGuaranteedListOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Not Found"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "Patron Guaranteed",
+        "tags": [
+          "patron"
+        ]
+      }
+    },
     "/api/patron/holds": {
       "get": {
         "description": "The titles the signed in patron waits for, first placed first, each with their place in its queue.\n\n**Their own and nobody else's** (`lending.awaited_by`, rooted at\n`Shelf.held_for_patron`): a title and an author, the dates the patron\nset, and their position as a number, never how many wait behind them or\nwho (843 design, sections 5 and 7). A hold a copy filled is its pickup,\nand is not listed.",
@@ -47529,6 +48804,138 @@
         ]
       }
     },
+    "/api/patron/suggestions": {
+      "get": {
+        "description": "The titles the signed in patron suggested the library buy, latest first, with their state (Q401).",
+        "operationId": "patron_suggestions",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OwnSuggestionsOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Not Found"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "Patron Suggestions",
+        "tags": [
+          "patron"
+        ]
+      },
+      "post": {
+        "description": "Suggest a title for the library to buy (ticket 879), from home alone.\n\n**403 at a Lectern**, both routes: the page offers the form at home only,\nand a session left open in a public room must not send in the patron's\nname. **Stored as tidied text and never as a `Book`**, so nothing reaches\nthe catalogue. Staff decide it under the Maintain page\n(`routers/purchase_suggestions.py`). 429 past `ratelimit.SUGGESTION_LIMIT`,\ncounted first.",
+        "operationId": "patron_suggest",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SuggestionIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OwnSuggestionOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "Patron Suggest",
+        "tags": [
+          "patron"
+        ]
+      }
+    },
     "/api/patrons": {
       "post": {
         "description": "Register a patron. A card number left out is issued; `_register` says\nhow a typed one is refused.",
@@ -48771,6 +50178,174 @@
           "fees"
         ],
         "x-station": true
+      }
+    },
+    "/api/patrons/{patron_id}/guarantor": {
+      "delete": {
+        "description": "Take this patron's guarantor away: their notices come back to them, and\nthe guarantor no longer reads their loans or fees. Answers the record.",
+        "operationId": "clear_guarantor",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "patron_id",
+            "required": true,
+            "schema": {
+              "maximum": 2147483647,
+              "minimum": 1,
+              "title": "Patron Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PatronOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "Clear Guarantor",
+        "tags": [
+          "patrons"
+        ]
+      },
+      "put": {
+        "description": "Name the patron carrying this card as the one who answers for this patron (ticket 885, Q403).\n\nThe guarantor then reads this patron's open loans and fees in their own\naccount and receives their notices; the loans and fees stay this\npatron's. The card is read as checkout reads it\n(`patrons.scanned_card_holder`): a card nobody carries is a 409\n`guarantor_unknown`, a replaced one a 409 `card_withdrawn`; a pair that\nwould make a chain or a cycle is a 409 naming the refusal\n(`patrons.guarantor_refusal`). Replaces a guarantor already named.",
+        "operationId": "set_guarantor",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "patron_id",
+            "required": true,
+            "schema": {
+              "maximum": 2147483647,
+              "minimum": 1,
+              "title": "Patron Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DeskCardIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PatronOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "Set Guarantor",
+        "tags": [
+          "patrons"
+        ]
       }
     },
     "/api/patrons/{patron_id}/invite": {
@@ -50875,6 +52450,43 @@
         ]
       }
     },
+    "/api/public/news": {
+      "get": {
+        "description": "Every item an admin wrote, whether or not it shows on the Lectern too;\nno switch of its own, since an empty list is a library with no news.",
+        "operationId": "list_public_news",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/PublicNewsItemOut"
+                  },
+                  "title": "Response List Public News",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Not Found"
+          }
+        },
+        "summary": "The library's news, newest first",
+        "tags": [
+          "public",
+          "public"
+        ]
+      }
+    },
     "/api/public/numbers": {
       "get": {
         "description": "Every ended year with a return, newest first; never the year in progress.",
@@ -50987,6 +52599,137 @@
         "tags": [
           "public",
           "public"
+        ]
+      }
+    },
+    "/api/purchase-suggestions": {
+      "get": {
+        "description": "The suggestions waiting on staff, oldest first, at most `SUGGESTIONS_SHOWN`, in one statement.\n\nEach names its patron as the fetch inbox does (Q107): a member reads the\ncard's last four, an admin the whole card too.",
+        "operationId": "list_purchase_suggestions",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/SuggestionOut"
+                  },
+                  "title": "Response List Purchase Suggestions",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Not Found"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "List Purchase Suggestions",
+        "tags": [
+          "purchase-suggestions"
+        ]
+      }
+    },
+    "/api/purchase-suggestions/{suggestion_id}": {
+      "put": {
+        "description": "Accept, order or decline one suggestion; the patron reads the state on their account.\n\nFrom any state, so a mistaken decline is put right by setting another.\n404 for no suggestion.",
+        "operationId": "decide_purchase_suggestion",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "suggestion_id",
+            "required": true,
+            "schema": {
+              "maximum": 2147483647,
+              "minimum": 1,
+              "title": "Suggestion Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SuggestionDecisionIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SuggestionOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "Decide Purchase Suggestion",
+        "tags": [
+          "purchase-suggestions"
         ]
       }
     },
@@ -58538,6 +60281,57 @@
           "visit"
         ],
         "x-station": true
+      }
+    },
+    "/api/visit/news": {
+      "get": {
+        "description": "The items an admin marked for the Lectern, newest first (owner, Q402\namended): an item is the public catalogue's alone unless so marked. In\nlibrary mode whether or not the catalogue is published, as every route here.",
+        "operationId": "list_visit_news",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/PublicNewsItemOut"
+                  },
+                  "title": "Response List Visit News",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Not Found"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "The library's news for the Lectern",
+        "tags": [
+          "visit"
+        ]
       }
     },
     "/api/visit/pass": {

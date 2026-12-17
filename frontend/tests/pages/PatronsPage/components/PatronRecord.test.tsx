@@ -530,6 +530,102 @@ describe("PatronRecord, a loan that went missing", () => {
     ).toBeInTheDocument();
   });
 
+  it("sends an admin's day picked for an open loan, and reads the record again", async () => {
+    api.on("/api/loans/1/due", { body: { id: 1, book_id: 11 } });
+    openRecord(record({ open_loans: [loan()] }), { isAdmin: true });
+    const user = userEvent.setup();
+
+    await user.click(
+      await screen.findByRole("button", { name: "Change due date" }),
+    );
+    fireEvent.change(screen.getByLabelText("New due date"), {
+      target: { value: "2026-12-10" },
+    });
+    const before = api.calls.filter((call) => RECORD.test(call.url)).length;
+    await user.click(
+      within(screen.getByLabelText("New due date").closest("form")!).getByRole(
+        "button",
+        { name: "Save" },
+      ),
+    );
+
+    await waitFor(() =>
+      expect(
+        api.calls.filter((call) => RECORD.test(call.url)).length,
+      ).toBeGreaterThan(before),
+    );
+    expect(api.lastCall("/api/loans/1/due", "PUT")?.body).toEqual({
+      due_at: new Date("2026-12-10T23:59:59").toISOString(),
+    });
+  });
+
+  it("offers a member in a library no due date edit on a patron's loan", async () => {
+    inALibrary();
+    openRecord(record({ open_loans: [loan()] }));
+
+    await screen.findByText("Card ending 1001");
+    expect(
+      screen.queryByRole("button", { name: "Change due date" }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("offers no due date edit on a loan claimed returned", async () => {
+    openRecord(
+      record({
+        open_loans: [loan({ claimed_returned_at: "2026-11-20T09:00:00Z" })],
+      }),
+      { isAdmin: true },
+    );
+
+    await screen.findByText("Card ending 1001");
+    expect(
+      screen.queryByRole("button", { name: "Change due date" }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("words a due date edit refused past the hard due date", async () => {
+    api.on("/api/loans/1/due", {
+      status: 422,
+      body: {
+        detail: [
+          { type: "past_hard_due_date", loc: ["body", "due_at"], msg: "x" },
+        ],
+      },
+    });
+    openRecord(record({ open_loans: [loan()] }), { isAdmin: true });
+    const user = userEvent.setup();
+
+    await user.click(
+      await screen.findByRole("button", { name: "Change due date" }),
+    );
+    fireEvent.change(screen.getByLabelText("New due date"), {
+      target: { value: "2027-06-01" },
+    });
+    await user.click(
+      within(screen.getByLabelText("New due date").closest("form")!).getByRole(
+        "button",
+        { name: "Save" },
+      ),
+    );
+
+    expect(
+      await screen.findByText(
+        "That date is before today or past the hard due date of the patron's category.",
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it("offers no due date edit on a reading room loan", async () => {
+    openRecord(record({ open_loans: [loan({ in_building: true })] }), {
+      isAdmin: true,
+    });
+
+    await screen.findByText("Card ending 1001");
+    expect(
+      screen.queryByRole("button", { name: "Change due date" }),
+    ).not.toBeInTheDocument();
+  });
+
   it("offers an admin in a library the claim", async () => {
     inALibrary();
     openRecord(record({ open_loans: [loan()] }), { isAdmin: true });

@@ -1166,6 +1166,13 @@ def _keep_the_printed_stamps(keeper: Book, losers: Sequence[Book]) -> None:
         keeper.spine_label_printed_at = max(printed)
 
 
+def _keep_the_latest_sighting(keeper: Book, losers: Sequence[Book]) -> None:
+    """The latest stocktake sighting of any merged row on the survivor (`book_columns.SIGHTED`)."""
+    seen = [book.last_seen_at for book in (keeper, *losers) if book.last_seen_at is not None]
+    if seen:
+        keeper.last_seen_at = max(seen)
+
+
 def _clear_a_mixed_batch(keeper: Book, losers: Sequence[Book]) -> None:
     """Take the survivor out of its import batch when a loser was not in it.
 
@@ -1180,6 +1187,25 @@ def _clear_a_mixed_batch(keeper: Book, losers: Sequence[Book]) -> None:
 
 
 # ── The door ──────────────────────────────────────────────────────────────────
+
+
+class ASetBook(Exception):
+    """A merge naming a record set's Book, refused before anything moves.
+
+    A set record never shares an instance with the library's own copy (owner,
+    Q330, ticket 896): a vendor update overwrites the description (Q327), so
+    a copy sharing it would have its title rewritten by the next load. A merge
+    either puts the set Book on another's instance or folds one into it, so
+    neither side may be one. It is also the only thing keeping
+    `_take_the_losers_label` from writing `OWNED` over `LICENSED`, which
+    `ck_books_licensed_is_a_sets` refuses as a 500 at the flush.
+    """
+
+
+def _refuse_a_set_book(books: Sequence[Book]) -> None:
+    """Raise `ASetBook` where any of `books` belongs to a record set."""
+    if any(book.record_set_id is not None for book in books):
+        raise ASetBook
 
 
 def _hold_every_book(db: Session, books: Sequence[Book]) -> None:
@@ -1237,13 +1263,19 @@ def fold(db: Session, keeper: Book, losers: Sequence[Book]) -> frozenset[int]:
     the one caller keeps. **A Book the lock finds gone raises
     `MetAnotherChange`**: another merge deleted it while this one waited, and
     nothing has been written yet.
+
+    **A record set's Book on either side raises `ASetBook`**, before the hold
+    and so before any write. Read off the rows as the caller loaded them: no
+    writer moves a Book into or out of a set.
     """
+    _refuse_a_set_book([keeper, *losers])
     _hold_every_book(db, [keeper, *losers])
 
     # Read before `_released` clears the loser's number, which the item stamp
     # and a dropped number follow.
     _keep_a_dropped_number(db, keeper, losers)
     _keep_the_printed_stamps(keeper, losers)
+    _keep_the_latest_sighting(keeper, losers)
     _clear_a_mixed_batch(keeper, losers)
     _take_the_losers_label(db, keeper, losers)
     collapse = _collapse(db, keeper, losers)

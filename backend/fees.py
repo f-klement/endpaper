@@ -380,10 +380,10 @@ def freeze(db: Session, loan: Loan, now: datetime, until: datetime | None = None
     given, and never past a claim (`_late_until`), as an overdue fee charged
     at `now`, or nothing.
 
-    **Called at a return, before a late loan is renewed and at a declare lost,
-    and nowhere else**: without the second, the renewal's new due date would
-    erase the late days already owed, and without the third a lost loan would
-    owe nothing for the days it was late (owner, Q185).
+    **Called at a return, before a late loan is renewed or its due date is
+    edited, and at a declare lost, and nowhere else**: without the second, the
+    new due date would erase the late days already owed, and without the third
+    a lost loan would owe nothing for the days it was late (owner, Q185).
     `tests/test_house_rules.py::TestEveryReturnAndRenewalFreezes` holds the
     callers. Nothing else ends a loan of a copy: a trash and a merge away
     refuse a copy that is out (owner, Q229). `until` is for a loan whose late

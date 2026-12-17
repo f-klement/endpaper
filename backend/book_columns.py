@@ -152,6 +152,16 @@ COPY_IDENTITY: Final[tuple[str, ...]] = ("accession", "existing_number")
 #: printed last.
 LABELS_PRINTED: Final[tuple[str, ...]] = ("spine_label_printed_at", "item_label_printed_at")
 
+#: When a stocktake last saw this object (`models.Book.last_seen_at`, ticket 866).
+#:
+#: Its own cell because a merge neither keeps the survivor's nor fills a gap:
+#: the merged rows describe one object, so the latest sighting of any of them
+#: is a sighting of it, and `folding.fold` carries the latest by hand
+#: (`folding._keep_the_latest_sighting`). Kept as the survivor's alone, a copy
+#: seen last week would read never seen because its duplicate won. A **copy**
+#: starts with none: another object nobody has seen yet.
+SIGHTED: Final[tuple[str, ...]] = ("last_seen_at",)
+
 #: Facts about the row rather than about the book, written by the database or by
 #: the act of filing, and never filled from a losing row by a merge: none is in
 #: `FILLABLE_FROM_ANOTHER_ROW`. A **copy** inherits `is_private` at the insert,
@@ -221,6 +231,7 @@ PARTITION: Final[tuple[tuple[str, ...], ...]] = (
     COPY_STANDING,
     COPY_IDENTITY,
     LABELS_PRINTED,
+    SIGHTED,
     ROW_KEEPING,
     RECORD_PROVENANCE,
 )

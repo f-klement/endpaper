@@ -2419,6 +2419,21 @@ def _posted(db, loan):
     return loan
 
 
+def _guaranteed_by(db, loan, *, email: str | None) -> Patron:
+    """A guarantor named on `loan`'s patron (ticket 885), surnamed Parent; the guarantor."""
+    return _answered_for(db, loan.loaned_to_patron_id, email=email)
+
+
+def _answered_for(db, patron_id: int, *, email: str | None) -> Patron:
+    """A guarantor named on the patron `patron_id` (ticket 885), surnamed Parent; the guarantor."""
+    parent = Patron(card_number=f"G-{patron_id}", surname="Parent", email=email)
+    db.add(parent)
+    db.flush()
+    db.get(Patron, patron_id).guarantor_id = parent.id
+    db.commit()
+    return parent
+
+
 def _queued_notices(db) -> list[int | None]:
     """The patrons every printed overdue notice job names, in the order they were queued."""
     return list(
@@ -2445,6 +2460,19 @@ class TestThePrintedNotice:
 
         assert letter.address == ("Ada Lee", "Main Street 4", "1010 Vienna")
         assert any("Dune" in line for line in letter.body)
+
+    def test_a_childs_letter_goes_to_their_guarantors_postal_address(self, db, admin, lend_to_patron):
+        loan = lend_to_patron(name="Lee", email=None, title="Dune")
+        _posted(db, loan)
+        parent = _guaranteed_by(db, loan, email=None)
+        parent.street, parent.postcode, parent.city = "Hill Road", "8010", "Graz"
+        db.commit()
+
+        (letter,) = notifications.notice_letters(
+            db, db.get(User, admin["user"]["id"]), [loan.loaned_to_patron_id], now()
+        )
+
+        assert letter.address == ("Parent", "Hill Road", "8010 Graz")
 
     def test_a_part_of_the_address_left_blank_leaves_no_gap(self, db, admin, lend_to_patron):
         loan = lend_to_patron(name="Lee", email=None, title="Dune")
@@ -2540,6 +2568,32 @@ class TestThePatronsOwnNotice:
 
         mailed = {config.recipients: body for config, _subject, body, _thread in sent_mail}
         assert "Dune" in mailed[("ada@example.org",)]
+
+    @pytest.mark.asyncio
+    async def test_a_childs_overdue_notice_goes_to_their_guarantor_and_not_to_them(
+        self, patron_mail_on, lend_to_patron, sent_mail
+    ):
+        """Notices go to the guarantor (owner, Q403)."""
+        loan = lend_to_patron(name="Ada", email="ada@example.org", title="Dune")
+        _guaranteed_by(patron_mail_on, loan, email="parent@example.org")
+
+        await notifications.run_digest(patron_mail_on)
+
+        mailed = {config.recipients: body for config, _subject, body, _thread in sent_mail}
+        assert list(mailed) == [("parent@example.org",)]
+        assert "Dune" in mailed[("parent@example.org",)]
+
+    @pytest.mark.asyncio
+    async def test_a_child_whose_guarantor_has_no_address_is_reported_and_not_mailed_themselves(
+        self, patron_mail_on, lend_to_patron, sent_mail
+    ):
+        loan = lend_to_patron(name="Ada", email="ada@example.org", title="Dune")
+        _guaranteed_by(patron_mail_on, loan, email=None)
+
+        result = await notifications.run_digest(patron_mail_on)
+
+        assert sent_mail == []
+        assert _patron_entry(result)["reason"] is OverdueNotifyReason.NO_ADDRESS
 
     @pytest.mark.asyncio
     async def test_a_patron_with_no_address_is_reported_and_left_unstamped(
@@ -3319,6 +3373,27 @@ class TestTheReadyNotice:
 
         assert "Diary" in _ready_mail(sent_mail)[("ada@example.org",)]
 
+    async def test_a_child_with_an_address_of_their_own_is_mailed_their_pickup_and_not_their_guarantor(
+        self, ready_mail_on, ready_for, sent_mail
+    ):
+        """A pickup names a book held for the child, which the guarantor's view leaves out (owner, Q405)."""
+        pickup = ready_for(name="Kim", email="kim@example.org", title="Dune")
+        _answered_for(ready_mail_on, pickup.loaned_to_patron_id or 0, email="parent@example.org")
+
+        await notifications.run_ready_notices(ready_mail_on)
+
+        assert list(_ready_mail(sent_mail)) == [("kim@example.org",)]
+
+    async def test_a_childs_pickup_goes_to_their_guarantor_where_the_child_has_no_address(
+        self, ready_mail_on, ready_for, sent_mail
+    ):
+        pickup = ready_for(name="Kim", email=None, title="Dune")
+        _answered_for(ready_mail_on, pickup.loaned_to_patron_id or 0, email="parent@example.org")
+
+        await notifications.run_ready_notices(ready_mail_on)
+
+        assert list(_ready_mail(sent_mail)) == [("parent@example.org",)]
+
     async def test_the_subject_carries_a_count_and_no_title(self, ready_mail_on, ready_for, sent_mail):
         ready_for(name="Ada", email="ada@example.org", title="Dune")
 
@@ -3503,6 +3578,17 @@ class TestTheLapsingNotice:
             True,
         )
 
+    async def test_a_child_with_an_address_of_their_own_is_reminded_and_not_their_guarantor(
+        self, ready_mail_on, told_ready, sent_mail
+    ):
+        """The reminder names a book held for the child, which the guarantor's view omits (owner, Q405)."""
+        pickup = told_ready(name="Kim", title="Dune")
+        _answered_for(ready_mail_on, pickup.loaned_to_patron_id or 0, email="parent@example.org")
+
+        await notifications.run_lapsing_notices(ready_mail_on)
+
+        assert list(_ready_mail(sent_mail)) == [("kim@example.org",)]
+
     async def test_a_reminded_copy_is_stamped_and_not_reminded_again(
         self, ready_mail_on, told_ready, sent_mail
     ):
@@ -3613,6 +3699,17 @@ class TestTheDueSoonNotice:
 
         ada = _ready_mail(sent_mail)[("ada@example.org",)]
         assert ("Dune: due" in ada, "Emma" in ada) == (True, False)
+
+    async def test_a_childs_loan_falling_due_goes_to_their_guarantor_though_the_child_has_an_address(
+        self, due_soon_on, lend_to_patron, sent_mail
+    ):
+        """Only a pickup goes to the child's own address (owner, Q405); the guarantor answers for loans."""
+        loan = lend_to_patron(name="Kim", email="kim@example.org", title="Dune", days_late=-2)
+        _guaranteed_by(due_soon_on, loan, email="parent@example.org")
+
+        await notifications.run_due_soon_notices(due_soon_on)
+
+        assert list(_ready_mail(sent_mail)) == [("parent@example.org",)]
 
     async def test_the_subject_carries_a_count_and_no_title(self, due_soon_on, lend_to_patron, sent_mail):
         lend_to_patron(name="Ada", email="ada@example.org", title="Dune", days_late=-2)

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, type FormEvent } from "react";
 import { Link } from "react-router-dom";
 
 import { useLibraryMode, usePreference } from "../../../app/hooks";
@@ -29,10 +29,12 @@ import {
 } from "../../components";
 import LostCharge from "../../components/LostCharge";
 import {
+  useDueDateEdit,
   usePatronExport,
   usePatronRecord,
   usePatronRecordLoss,
   useRenewal,
+  type UseDueDateEditResult,
 } from "../hooks";
 import NotesBox from "./NotesBox";
 import PayForAnother from "./PayForAnother";
@@ -226,6 +228,10 @@ function OpenLoans({
 }) {
   const { t } = useTranslation();
   const loss = usePatronRecordLoss(patronId);
+  const dueEdit = useDueDateEdit(patronId);
+  // An admin alone edits a due date here: a member edits only a loan made to
+  // them (owner, Q388 of ticket 857), and a patron's record holds none.
+  const mayEditDue = isAdmin;
   const actions = (loanId: number): LoanLossActions => ({
     mayDeclare: isAdmin,
     mayClaim: isAdmin && libraryMode,
@@ -247,6 +253,7 @@ function OpenLoans({
               key={loan.id}
               loan={loan}
               actions={actions(loan.id)}
+              dueEdit={mayEditDue ? dueEdit : undefined}
             />
           ))}
         </ul>
@@ -254,7 +261,77 @@ function OpenLoans({
       {loss.error != null && (
         <ErrorState error={loss.error} fallback={t("loans.lossFailed")} />
       )}
+      {dueEdit.error != null && (
+        <ErrorState
+          error={dueRefusal(dueEdit.error, t)}
+          fallback={t("patronRecord.couldNotChangeDue")}
+        />
+      )}
     </section>
+  );
+}
+
+/**
+ * A refused due date edit: a 422 is a day before today or past the hard due
+ * date, since the date input sends nothing else malformed and a reading room
+ * loan is not offered the edit.
+ */
+function dueRefusal(error: unknown, t: Translate): unknown {
+  return error instanceof ApiError && error.status === 422
+    ? t("patronRecord.dueRefused")
+    : error;
+}
+
+/**
+ * Change one open loan's due date: a button, then a date and Save. Not for a
+ * reading room loan, due at closing, nor one claimed returned, which the
+ * server refuses, nor a copy the viewer cannot see, whose loan the server
+ * would not find.
+ */
+function DueEditor({
+  loan,
+  dueEdit,
+}: {
+  loan: RecordLoanOut;
+  dueEdit: UseDueDateEditResult;
+}) {
+  const { t } = useTranslation();
+  const [day, setDay] = useState<string | null>(null);
+  if (loan.in_building || loan.book_id == null) return null;
+  if (loan.claimed_returned_at != null) return null;
+  if (day === null) {
+    return (
+      <Button size="sm" variant="ghost" onClick={() => setDay("")}>
+        {t("patronRecord.changeDue")}
+      </Button>
+    );
+  }
+  function save(event: FormEvent) {
+    event.preventDefault();
+    if (day) dueEdit.edit(loan.id, day, () => setDay(null));
+  }
+  return (
+    <form onSubmit={save} className="mt-1 flex items-end gap-2">
+      <label className="block">
+        <span className={QUIET}>{t("patronRecord.newDue")}</span>
+        <input
+          type="date"
+          value={day}
+          onChange={(event) => setDay(event.target.value)}
+          className="block rounded-lg border border-paper-300 p-1 dark:border-paper-700"
+        />
+      </label>
+      <Button
+        size="sm"
+        type="submit"
+        disabled={day === "" || dueEdit.editingId === loan.id}
+      >
+        {t("common.save")}
+      </Button>
+      <Button size="sm" variant="ghost" onClick={() => setDay(null)}>
+        {t("common.cancel")}
+      </Button>
+    </form>
   );
 }
 
@@ -262,9 +339,12 @@ function OpenLoans({
 function OpenLoanLine({
   loan,
   actions,
+  dueEdit,
 }: {
   loan: RecordLoanOut;
   actions: LoanLossActions;
+  /** The due date edit, for an admin. */
+  dueEdit?: UseDueDateEditResult;
 }) {
   const { t, locale } = useTranslation();
   const claimedAt = loan.claimed_returned_at ?? null;
@@ -292,6 +372,7 @@ function OpenLoanLine({
         claimed={claimedAt !== null}
         actions={actions}
       />
+      {dueEdit && <DueEditor loan={loan} dueEdit={dueEdit} />}
     </li>
   );
 }

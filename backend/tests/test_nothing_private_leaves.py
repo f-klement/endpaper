@@ -77,7 +77,7 @@ columns that carry neither, and why. What this cannot see:
 import re
 from collections.abc import Callable
 from datetime import date, datetime
-from typing import cast, get_args, get_type_hints
+from typing import Final, cast, get_args, get_type_hints
 
 import pytest
 from fastapi.routing import APIRoute
@@ -87,8 +87,11 @@ import ratelimit
 import settings_store
 from auth import get_current_user, get_current_user_for_cover, get_visit_caller, get_visit_importer
 from enums import (
+    BookFormat,
     ClassificationScheme,
     CustomFieldKind,
+    LinkRelationship,
+    OwnershipStatus,
     SettingKey,
     TagCategory,
 )
@@ -102,12 +105,19 @@ from models import (
     Instance,
     Loan,
     Note,
+    OnlineLink,
     Patron,
     Quote,
+    RecordSet,
     Tag,
 )
+from oai import Repository
 from routers import kosync, lcp, reader_apps
+from routers.oai import OAI_PREFIX
 from routers.patron import signed_in_patron
+from routers.public import PUBLIC_PREFIX
+from routers.sru import SRU_PREFIX
+from routers.visit import VISIT_PREFIX
 from tests.conftest import auth_header
 from tests.schemas.test_public import WITHHELD
 
@@ -149,6 +159,7 @@ WITHHELD_SENTINELS: dict[str, tuple[object, str]] = {
     "purchased_at": (date(1903, 7, 19), "1903-07-19"),
     "added_at": (datetime(1904, 8, 21, 10, 11, 12), "1904-08-21"),
     "withdrawn_at": (datetime(1905, 9, 23, 11, 12, 13), "1905-09-23"),
+    "last_seen_at": (datetime(1906, 10, 25, 12, 13, 14), "1906-10-25"),
 }
 
 #: The withheld columns on `books` that carry neither the marker nor a
@@ -269,6 +280,7 @@ UNAUTHENTICATED: dict[str, str] = {
     "GET /api/public/new": (
         "the latest published titles, newest id first and undated, gated by the publish switch and its own"
     ),
+    "GET /api/public/news": "the library news an admin wrote, no book, gated by the publish switch",
     "GET /api/public/numbers": (
         "the ended years the library publishes totals for, gated by the publish switch and its own"
     ),
@@ -823,6 +835,127 @@ class TestAPatronIsNeverPublic:
             _register_patron(db, card)
 
         assert _every_answer(client, marked) == before
+
+
+#: What a vendor's licensed record carries that a door could leak: a title, an
+#: `856` URL and the vendor's `001`, and the set's name and vendor, which design
+#: section 3 keeps off every door. Nine characters each, for `MARKER`'s reason.
+VENDOR_TITLE = "ZQVENDRTQ"
+VENDOR_URL = "https://ebooks.example/ZQVENDURQ"
+VENDOR_KEY = "ZQVENDKYQ"
+VENDOR_SET = "ZQVENDSTQ"
+VENDOR_NAME = "ZQVENDNMQ"
+
+
+def _vendored(db) -> dict[str, int]:
+    """A vendor's set, every switch off, holding one licensed ebook record."""
+    record_set = RecordSet(name=VENDOR_SET, vendor=VENDOR_NAME)
+    db.add(record_set)
+    db.flush()
+    book = Book(
+        title=f"{VENDOR_TITLE} {SHARED_TERM}",
+        format=BookFormat.EBOOK,
+        ownership=OwnershipStatus.LICENSED,
+        record_set_id=record_set.id,
+        record_set_key=VENDOR_KEY,
+    )
+    book.online_links = [OnlineLink(url=VENDOR_URL, relation=LinkRelationship.RESOURCE)]
+    db.add(book)
+    db.commit()
+    return {"set": record_set.id, "book": book.id}
+
+
+#: A Book's OAI identifier as the router names it for the test client's host.
+_OAI_ID: Final = Repository(host="testserver", base_url="").identifier
+
+#: Each door a set Book could leave by, as the request and the switch that
+#: opens it: the catalogue's `published`, or that and the door's own.
+SET_DOORS: Final = {
+    "Lectern search": (lambda book: f"{VISIT_PREFIX}/books?q={VENDOR_TITLE}", "published"),
+    "Lectern record": (lambda book: f"{VISIT_PREFIX}/books/{book}", "published"),
+    "catalogue search": (lambda book: f"{PUBLIC_PREFIX}/books?q={VENDOR_TITLE}", "published"),
+    "catalogue record": (lambda book: f"{PUBLIC_PREFIX}/books/{book}", "published"),
+    "SRU searchRetrieve": (lambda book: f"{SRU_PREFIX}?operation=searchRetrieve&query={VENDOR_TITLE}", "sru"),
+    "OAI ListRecords marc21": (lambda book: f"{OAI_PREFIX}?verb=ListRecords&metadataPrefix=marc21", "oai"),
+    "OAI ListRecords oai_dc": (lambda book: f"{OAI_PREFIX}?verb=ListRecords&metadataPrefix=oai_dc", "oai"),
+    "OAI GetRecord": (
+        lambda book: f"{OAI_PREFIX}?verb=GetRecord&metadataPrefix=marc21&identifier={_OAI_ID(book)}",
+        "oai",
+    ),
+}
+
+#: `(published, sru, oai)`, every combination `ck_record_sets_doors_nested` admits.
+SET_SWITCHES: Final = [
+    (False, False, False),
+    (True, False, False),
+    (True, True, False),
+    (True, False, True),
+    (True, True, True),
+]
+
+
+def _vendored_behind(db, switches: tuple[bool, bool, bool]) -> dict[str, int]:
+    """`_vendored` with every library switch on and the set's own at
+    `switches`, the rate limiters emptied: they outlive a test, and one left
+    full by the cases before turns a later one into a 429."""
+    for limiter in list(vars(ratelimit).values()):
+        if isinstance(limiter, ratelimit.SlidingWindowLimiter):
+            limiter.reset()
+    vendored = _vendored(db)
+    _publish(db)
+    record_set = db.get(RecordSet, vendored["set"])
+    record_set.published, record_set.sru, record_set.oai = switches
+    db.commit()
+    return vendored
+
+
+class TestARecordSetsBookLeavesExactlyWhereItsSwitchesAre:
+    """Ticket 896, owner Q381: a vendor's record reaches the public catalogue
+    and the Lectern only while its set is published, and SRU or OAI only while
+    that door is open too. Its `001` is the vendor's key and leaves by no door
+    at all (design section 3).
+
+    Every library switch is on (`_publish`), so an absent record is absent for
+    its set's sake and not because the door is closed."""
+
+    @pytest.mark.parametrize("switches", SET_SWITCHES)
+    @pytest.mark.parametrize("door", SET_DOORS)
+    def test_the_title_and_link_leave_where_the_switch_is_on_and_the_key_never(
+        self, client, db, member, switches, door
+    ):
+        vendored = _vendored_behind(db, switches)
+        path, switch = SET_DOORS[door]
+        open_ = dict(zip(("published", "sru", "oai"), switches, strict=True))[switch]
+
+        response = client.get(path(vendored["book"]), headers=member["headers"])
+
+        sent = response.text
+        assert (VENDOR_TITLE in sent, VENDOR_URL in sent) == (open_, open_), response.text
+        assert (VENDOR_KEY in sent, VENDOR_SET in sent, VENDOR_NAME in sent) == (False, False, False)
+
+    @pytest.mark.parametrize("switches", SET_SWITCHES)
+    def test_list_identifiers_names_the_book_only_where_oai_is_open(self, client, db, member, switches):
+        """Its only payload is the identifier, which the markers above cannot see."""
+        vendored = _vendored_behind(db, switches)
+
+        response = client.get(
+            f"{OAI_PREFIX}?verb=ListIdentifiers&metadataPrefix=marc21", headers=member["headers"]
+        )
+
+        assert (f"<identifier>{_OAI_ID(vendored['book'])}</identifier>" in response.text) == switches[2]
+
+    @pytest.mark.parametrize("switches", SET_SWITCHES)
+    def test_availability_answers_a_set_book_with_404_under_every_switch(self, client, db, member, switches):
+        """A licensed record has no copy the library holds, so availability's
+        own rule refuses it whatever its set's switches say; the public record
+        shows its links instead (design section 5, phase 6)."""
+        vendored = _vendored_behind(db, switches)
+
+        path = f"{PUBLIC_PREFIX}/books/{vendored['book']}/availability"
+        response = client.get(path, headers=member["headers"])
+
+        assert response.status_code == 404
+        assert VENDOR_KEY not in response.text
 
 
 class TestTheSweepWouldNotice:

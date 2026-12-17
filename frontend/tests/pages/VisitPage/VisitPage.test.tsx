@@ -35,6 +35,7 @@ beforeEach(() => {
   });
   api.on("/api/welcome", { body: { images: [] } });
   api.on("/api/library/public", { body: { name: "Town Library" } });
+  api.on("/api/visit/news", { body: [] });
   // The client reads the browser's own path, not the router's, to send the
   // Lectern's token and to read a 401 as its pass ending.
   window.history.pushState({}, "", "/visit");
@@ -318,6 +319,57 @@ describe("a Lectern's welcome screen", () => {
       await screen.findByText(/This computer is not a Lectern/),
     ).toBeInTheDocument();
     expect(welcomeShown()).toBe(false);
+  });
+});
+
+describe("a Lectern's news", () => {
+  it("shows above the catalogue what the Lectern's own route answers", async () => {
+    api.on("/api/visit/news", {
+      body: [
+        {
+          id: 2,
+          title: "Reading club",
+          body: "Thursdays at six.",
+          published_at: "2026-12-01T09:00:00Z",
+        },
+      ],
+    });
+    renderWithProviders(<VisitPage joined />, { route: "/visit" });
+    await screen.findByRole("region", WELCOME);
+    fireEvent.pointerDown(document.body);
+
+    const news = await screen.findByRole("region", {
+      name: "News from the library",
+    });
+    expect(within(news).getByText("Reading club")).toBeInTheDocument();
+    expect(api.calls.some((call) => call.url.includes("/api/public/"))).toBe(
+      false,
+    );
+  });
+
+  it("shows markup an admin typed as text, never as markup", async () => {
+    api.on("/api/visit/news", {
+      body: [
+        {
+          id: 3,
+          title: "<b>Reading club</b>",
+          body: "<img src=x onerror=alert(1)><script>alert(2)</script>",
+          published_at: "2026-12-01T09:00:00Z",
+        },
+      ],
+    });
+    renderWithProviders(<VisitPage joined />, { route: "/visit" });
+    await screen.findByRole("region", WELCOME);
+    fireEvent.pointerDown(document.body);
+
+    const news = await screen.findByRole("region", {
+      name: "News from the library",
+    });
+    expect(news).toHaveTextContent("<b>Reading club</b>");
+    expect(news).toHaveTextContent(
+      "<img src=x onerror=alert(1)><script>alert(2)</script>",
+    );
+    expect(news.querySelector("b, img, script")).toBeNull();
   });
 });
 

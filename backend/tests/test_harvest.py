@@ -6,18 +6,40 @@ granularity the protocol serves.
 """
 
 import ast
+import sqlite3
 import subprocess
 import sys
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
-from sqlalchemy import insert, inspect, literal, select, update
+from sqlalchemy import event, insert, inspect, literal, select, update
 
 import harvest
 import settings_store
-from enums import BookFormat, ClassificationScheme, LinkRelationship, RecordOrigin, SettingKey, TagCategory
-from models import BOOK_COLUMNS, Book, Classification, Instance, OaiTombstone, OnlineLink, Tag, book_tags
+from database import engine
+from enums import (
+    BookFormat,
+    ClassificationScheme,
+    LinkRelationship,
+    OwnershipStatus,
+    RecordOrigin,
+    SettingKey,
+    TagCategory,
+)
+from models import (
+    BOOK_COLUMNS,
+    Book,
+    Classification,
+    Instance,
+    OaiTombstone,
+    OnlineLink,
+    RecordSet,
+    Tag,
+    book_tags,
+)
 from schemas.public import PublicBookOut
 from tests.corpus import application_sources
 
@@ -68,6 +90,25 @@ def _instance(db, book_id: int) -> int:
 def _tombstones(db) -> set[int]:
     db.expire_all()
     return {row.book_id for row in db.query(OaiTombstone)}
+
+
+@contextmanager
+def _bind_limit(variables: int) -> Iterator[None]:
+    """SQLite's bound variable limit at `variables` on every connection checked
+    out meanwhile, and each restored on the way out, the one a session still
+    holds included: a pooled connection keeping it fails a later test's setup."""
+    lowered: dict[sqlite3.Connection, int] = {}
+
+    def lower(connection, _record, _proxy) -> None:
+        lowered.setdefault(connection, connection.setlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, variables))
+
+    event.listen(engine, "checkout", lower)
+    try:
+        yield
+    finally:
+        event.remove(engine, "checkout", lower)
+        for connection, before in lowered.items():
+            connection.setlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, before)
 
 
 @pytest.fixture
@@ -345,6 +386,104 @@ class TestEveryRouteOutOfThePublicViewLeavesATombstone:
         assert _stamp_of(db, book) > PAST
 
 
+class TestARecordSetsSwitchesSettleItsBooks:
+    """Ticket 896: a set Book is harvested while its set is published and open
+    to OAI, so flipping either switch off tombstones it and on again restamps it."""
+
+    @staticmethod
+    def _vendored(db, *, published: bool, oai: bool, sru: bool = False) -> tuple[int, int]:
+        """A set Book under these switches, aged, with the provider already serving."""
+        record_set = RecordSet(name="Ebook Central", published=published, sru=sru, oai=oai)
+        db.add(record_set)
+        db.flush()
+        book_id = TestARecordSetsSwitchesSettleItsBooks._licensed(db, record_set.id, key="ebc0001")
+        settings_store.record_oai_service(db)
+        return record_set.id, book_id
+
+    @staticmethod
+    def _licensed(db, set_id: int, *, key: str) -> int:
+        """One more aged Book of the set."""
+        book = Book(
+            title="Licensed",
+            format=BookFormat.EBOOK,
+            ownership=OwnershipStatus.LICENSED,
+            record_set_id=set_id,
+            record_set_key=key,
+        )
+        db.add(book)
+        db.commit()
+        _age(db, book.id)
+        return book.id
+
+    def test_unpublishing_the_set_tombstones_its_books(self, db):
+        set_id, book_id = self._vendored(db, published=True, oai=True)
+        record_set = db.get(RecordSet, set_id)
+        record_set.published, record_set.oai = False, False
+        db.commit()
+        assert _tombstones(db) == {book_id}
+
+    def test_closing_oai_alone_tombstones_them_too(self, db):
+        set_id, book_id = self._vendored(db, published=True, oai=True)
+        db.get(RecordSet, set_id).oai = False
+        db.commit()
+        assert _tombstones(db) == {book_id}
+
+    def test_publishing_again_clears_the_tombstone_and_restamps(self, db):
+        set_id, book_id = self._vendored(db, published=True, oai=True)
+        record_set = db.get(RecordSet, set_id)
+        record_set.published, record_set.oai = False, False
+        db.commit()
+        _age(db, book_id)
+        record_set = db.get(RecordSet, set_id)
+        record_set.published, record_set.oai = True, True
+        db.commit()
+        assert _tombstones(db) == set()
+        assert _stamp_of(db, book_id) > PAST
+
+    def test_a_set_never_open_to_oai_leaves_no_tombstone(self, db):
+        """Published to the catalogue alone and then withdrawn: no harvester
+        could have seen it, so a tombstone would publish its id."""
+        set_id, book_id = self._vendored(db, published=True, oai=False)
+        db.get(RecordSet, set_id).published = False
+        db.commit()
+        assert _tombstones(db) == set()
+        assert _stamp_of(db, book_id) == PAST
+
+    @pytest.mark.sqlite_only(reason="lowers the sqlite3 driver's bound variable limit")
+    def test_a_set_larger_than_the_bind_limit_unpublishes_and_publishes_again(self, db, monkeypatch):
+        """Q329 admits 250,000 Books a set, past either engine's bind limit.
+        Both are scaled down here, the limit below the set and the statement
+        size below the limit, so a flip binding one list per Book is refused."""
+        set_id, first = self._vendored(db, published=True, oai=True)
+        books = {first} | {self._licensed(db, set_id, key=f"ebc{n:04}") for n in range(2, 41)}
+        monkeypatch.setattr(harvest, "_IDS_PER_STATEMENT", 10)
+        db.commit()  # gives back the connection taken before the limit, which would keep none
+        with _bind_limit(20):
+            record_set = db.get(RecordSet, set_id)
+            record_set.published, record_set.oai = False, False
+            db.commit()
+            unpublished = _tombstones(db)
+            for book_id in books:
+                _age(db, book_id)
+            record_set = db.get(RecordSet, set_id)
+            record_set.published, record_set.oai = True, True
+            db.commit()
+            assert (unpublished, _tombstones(db)) == (books, set())
+            assert min(_stamp_of(db, book_id) for book_id in books) > PAST
+
+    def test_closing_sru_alone_moves_nothing_in_oai(self, db):
+        set_id, book_id = self._vendored(db, published=True, oai=True, sru=True)
+        db.get(RecordSet, set_id).sru = False
+        db.commit()
+        assert (_tombstones(db), _stamp_of(db, book_id)) == (set(), PAST)
+
+    def test_renaming_the_set_moves_nothing(self, db):
+        set_id, book_id = self._vendored(db, published=True, oai=True)
+        db.get(RecordSet, set_id).name = "Ebook Central, renamed"
+        db.commit()
+        assert (_tombstones(db), _stamp_of(db, book_id)) == (set(), PAST)
+
+
 class TestNoTombstoneBeforeTheFirstRequestServed:
     """Owner's decision on issue #176: a record that left before any harvester
     could have seen it publishes neither its id nor the day it left."""
@@ -403,6 +542,21 @@ class TestNothingWritesPastBothDoors:
                 ).upper()
                 if any(f"{verb}{table.upper()}" in literal for verb in verbs for table in self.WATCHED):
                     found.append(f"{name}:{node.lineno}")
+        assert found == []
+
+    def test_no_application_module_updates_record_sets_in_bulk(self):
+        """`_reswitched_sets` reads a set's switches off the unit of work, so a
+        bulk `update(RecordSet)` would flip one with no tombstone and no
+        restamp. Read as the call with `RecordSet` as its argument; a
+        `Query.update` or the table reached under another name passes."""
+        found = [
+            f"{name}:{node.lineno}"
+            for name, source in application_sources().items()
+            for node in ast.walk(ast.parse(source, name))
+            if isinstance(node, ast.Call)
+            and getattr(node.func, "attr", getattr(node.func, "id", "")) == "update"
+            and any(isinstance(arg, ast.Name) and arg.id == "RecordSet" for arg in node.args)
+        ]
         assert found == []
 
     def test_no_application_module_runs_driver_sql(self):

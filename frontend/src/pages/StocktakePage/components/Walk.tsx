@@ -21,9 +21,11 @@ import {
   SEARCH_MIN,
   useCloseWalk,
   useCopySearch,
+  useReturnNow,
   useSightings,
   useStocktake,
   type Refusal,
+  type UseReturnNowResult,
   type UseSightingsResult,
 } from "../hooks";
 import type { FileHereSlot, FilingTarget } from "../types";
@@ -96,6 +98,7 @@ function Shown({
   const { t } = useTranslation();
   const stocktake = useStocktake(id);
   const loss = useAdminCopyLoss(isAdmin, stocktake.reread);
+  const returnNow = useReturnNow(stocktake.reread);
   if (stocktake.isLoading) return <Spinner label={t("common.loading")} />;
   // A walk that is gone keeps the copy last read, which would offer scanning;
   // `Refused` has said why.
@@ -108,7 +111,7 @@ function Shown({
       />
     );
   return stocktake.walk.closed_at ? (
-    <Closed walk={stocktake.walk} loss={loss} />
+    <Closed walk={stocktake.walk} loss={loss} returnNow={returnNow} />
   ) : (
     <Open
       walk={stocktake.walk}
@@ -117,6 +120,7 @@ function Shown({
       target={filingTarget(stocktake.walk, isAdmin)}
       reread={stocktake.reread}
       loss={loss}
+      returnNow={returnNow}
     />
   );
 }
@@ -133,9 +137,11 @@ function Another() {
 function Closed({
   walk,
   loss,
+  returnNow,
 }: {
   walk: StocktakeOut;
   loss?: UseCopyLossResult;
+  returnNow: UseReturnNowResult;
 }) {
   const { t, locale } = useTranslation();
   return (
@@ -147,7 +153,7 @@ function Closed({
         })}
       </h2>
       <p>{t("stocktake.scanned", { count: walk.report.sightings })}</p>
-      <Report report={walk.report} loss={loss} />
+      <Report report={walk.report} loss={loss} returnNow={returnNow} />
       <Another />
     </section>
   );
@@ -178,6 +184,7 @@ function Open({
   target,
   reread,
   loss,
+  returnNow,
 }: {
   walk: StocktakeOut;
   sightings: UseSightingsResult;
@@ -188,6 +195,8 @@ function Open({
   reread: () => void;
   /** Mark lost and Found on the lists, for an admin; absent for anybody else. */
   loss?: UseCopyLossResult;
+  /** Return it now beside each copy seen while out (ticket 866). */
+  returnNow: UseReturnNowResult;
 }) {
   const { t } = useTranslation();
   const closing = useCloseWalk(walk.id);
@@ -241,7 +250,12 @@ function Open({
         </div>
       )}
       <CopySearch stocktakeId={walk.id} disabled={closing.isClosing} />
-      <Report report={walk.report} fileHere={fileHere} loss={loss} />
+      <Report
+        report={walk.report}
+        fileHere={fileHere}
+        loss={loss}
+        returnNow={returnNow}
+      />
       {closing.error != null && (
         <ErrorState
           error={closing.error}

@@ -212,6 +212,20 @@ class LoanOut(BaseModel):
         return self
 
 
+class ReturnedLoanOut(LoanOut):
+    """The loan a return closed, and whether the copy came in for a hold.
+
+    Its own type rather than a field of `LoanOut`, which every loan route
+    answers and none of the others could fill truthfully."""
+
+    held: bool = Field(
+        description=(
+            "Whether this return put the copy aside for the first patron in its title's "
+            "queue, so whoever holds it takes it to the hold desk rather than the shelf."
+        ),
+    )
+
+
 class MyOverdueOut(BaseModel):
     """What the in app reminder tells one member, which is a number.
 
@@ -470,6 +484,14 @@ class DeclareLostIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     amount_minor: int | None = Field(default=None, ge=1, le=FEE_CAP_MAX_MINOR)
+
+
+class DueDateIn(BaseModel):
+    """The due date staff type on an open loan (ticket 857, owner Q384)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    due_at: UtcDateTimeIn
 
 
 class LostRunOut(BaseModel):

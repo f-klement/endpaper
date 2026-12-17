@@ -16,6 +16,7 @@ import identity
 from enums import BookIdentifierScheme
 from models import Book, BookIdentifier, User
 from recognition import Index, InTrash, Resembles, Seen, Source, Tied, Unknown, _Ladder, recognise_one
+from tests.helpers import licensed
 
 DUNE = "9780441013593"
 #: The ISBN-10 of `DUNE`'s printing, as a row written before
@@ -117,6 +118,33 @@ class TestTheAnswers:
         index = Index.build(db, member.id, Source.READING_HISTORY)
 
         assert index.recognise(title="Dune", isbn=DUNE) == Seen(mine.id)
+
+    def test_a_vendors_licensed_ebook_answers_on_neither_key(self, db, member):
+        """Owner, Q330: an import never lands on the vendor's record, which a
+        load would overwrite."""
+        licensed(db, _book(db, member, "Dune", isbn=DUNE).id)
+
+        index = Index.build(db, member.id, Source.CATALOGUE)
+
+        assert index.recognise(title="Dune", isbn=DUNE) == Unknown()
+
+    def test_a_vendors_licensed_ebook_answers_on_no_identifier(self, db, member):
+        """The identifier ladders read their own query off the narrowed shelf;
+        built from the whole shelf, a Calibre add would land on the vendor's record."""
+        book = _book(db, member, "Dune")
+        db.add(
+            BookIdentifier(
+                instance_id=book.instance_id, scheme=BookIdentifierScheme.CALIBRE_UUID, value="b00j4yqkhy"
+            )
+        )
+        db.commit()
+        licensed(db, book.id)
+
+        answer = recognise_one(
+            db, member.id, Source.CALIBRE, identifiers=[(BookIdentifierScheme.CALIBRE_UUID, "b00j4yqkhy")]
+        )
+
+        assert answer == Unknown()
 
 
 class TestTheLookupLadder:

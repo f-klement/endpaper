@@ -168,7 +168,7 @@ const FEE_WHAT: Record<
   [FeeKind.manual]: { titled: null, untitled: "patron.fees.manual" },
 };
 
-function feeWhat(fee: PatronFeeOut, t: Translate): string {
+export function feeWhat(fee: PatronFeeOut, t: Translate): string {
   const words = FEE_WHAT[fee.kind];
   return words.titled !== null && fee.title !== null
     ? t(words.titled, { title: fee.title })

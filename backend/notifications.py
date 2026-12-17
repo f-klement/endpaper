@@ -19,9 +19,10 @@ fixed host, so neither costs a service.
 
 **The patron notice is the one pushing audience that carries a private book**,
 because being reminded of a book you hold is not a disclosure (owner, 2026-11-22).
-It goes to one patron's own address, about that patron's loans and nobody
-else's, from its own selection: `due_for_patrons`. A member's `User.email` is
-still read by nothing here; a member is chased in the app.
+It goes to one patron's own address, or their guarantor's (ticket 885), about
+that patron's loans and nobody else's, from its own selection:
+`due_for_patrons`. A member's `User.email` is still read by nothing here; a
+member is chased in the app.
 
 `notified_at` is stamped when **at least one pushing channel** delivered, because
 the column records that a reminder went out and one did. Stamping only when every
@@ -52,7 +53,7 @@ from urllib.parse import urlparse
 import httpx
 from sqlalchemy import case, or_, update
 from sqlalchemy.exc import DBAPIError, PendingRollbackError
-from sqlalchemy.orm import InstrumentedAttribute, Query, Session, joinedload
+from sqlalchemy.orm import InstrumentedAttribute, Query, Session, joinedload, selectinload
 from sqlalchemy.sql.elements import ColumnElement
 
 import circulation
@@ -2149,7 +2150,7 @@ def _letter(
     subject, body = patron_mail_text(voice, digest)
     return letters.Letter(
         sender=voice.library,
-        address=_postal(loans[0].loaned_to_patron),
+        address=_postal(_answering(loans[0].loaned_to_patron)),
         date=dated,
         subject=subject,
         body=tuple(body.split("\n")),
@@ -2277,7 +2278,7 @@ def _on_paper(db: Session, unaddressed: list[Loan], now: datetime) -> tuple[list
     that notice is marked printed. Queued after the last send, for the write
     lock's reason above.
     """
-    posted = [loan for loan in unaddressed if _postable(loan.loaned_to_patron)]
+    posted = [loan for loan in unaddressed if _postable(_answering(loan.loaned_to_patron))]
     fresh = printing.queue_notices(db, _patron_ids(posted), now)
     if fresh is None:
         return [], []
@@ -2642,13 +2643,15 @@ async def _mail_each_patron[Row: (Pickup, Loan)](
     """
     voice = mail_text.voice(db)
     zone = fees.zone(db) or UTC
-    holders = {patron.id: patron for patron in db.query(Patron).filter(Patron.id.in_(_patron_ids(rows)))}
+    found = db.query(Patron).options(selectinload(Patron.guarantor)).filter(Patron.id.in_(_patron_ids(rows)))
+    holders = {patron.id: patron for patron in found}
+    own_first = sender in _CHILDS_OWN_FIRST
     letters: list[_Letter] = []
     for group in _each_patrons(rows):
         # Every row these runs select names a patron, so `or 0` only types it:
         # no patron 0 exists, and `patrons.log_messages` selects from patrons.
         patron = holders.get(group[0].loaned_to_patron_id or 0)
-        address = _patron_address(patron)
+        address = _patron_address(patron, own_first=own_first)
         written = (
             None
             if patron is None or address is None
@@ -2727,15 +2730,36 @@ def _each_patrons[Row: (Pickup, Loan)](rows: list[Row]) -> list[list[Row]]:
     return list(groups.values())
 
 
-def _patron_address(patron: Patron | None) -> str | None:
-    """The patron's own address when this app will put it in an envelope.
+#: The notices a child with an address of their own receives themselves (owner,
+#: Q405): a pickup names a book held for them, which the guarantor's own view
+#: leaves out on purpose. Every other notice about a child goes to the guarantor.
+_CHILDS_OWN_FIRST: Final = frozenset({OverdueSender.PICKUP_READY, OverdueSender.PICKUP_LAPSING})
+
+
+def _patron_address(patron: Patron | None, *, own_first: bool = False) -> str | None:
+    """The address of whoever answers for the patron when this app will put it in an envelope.
 
     Checked here as well as when a patron is written, because a restore or a
     hand edit can put anything in the column, and a malformed address is a
-    notice nobody can send: never mailed to a guess.
+    notice nobody can send: never mailed to a guess. **Never the child's own
+    where a guarantor is named, even when the guarantor has none** (owner,
+    Q403): the notice is unaddressed and reported, not sent to the child.
+    `own_first`, for the notices of `_CHILDS_OWN_FIRST`, tries the patron's own
+    address before the guarantor's.
     """
+    own = _usable_address(patron) if own_first else None
+    return own or _usable_address(_answering(patron))
+
+
+def _usable_address(patron: Patron | None) -> str | None:
+    """`patron`'s own address where this app will mail it, else None."""
     address = (patron.email or "").strip() if patron else ""
     return address if mailer.looks_like_address(address) else None
+
+
+def _answering(patron: Patron | None) -> Patron | None:
+    """Who a notice about `patron` goes to: their guarantor where one is named (ticket 885), else them."""
+    return None if patron is None else (patron.guarantor or patron)
 
 
 #: One book a patron notice names: its title, None for an untitled one, and the

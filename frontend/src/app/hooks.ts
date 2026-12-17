@@ -149,6 +149,16 @@ export function usePublicNewArrivalsShown(): boolean {
 }
 
 /**
+ * Whether patrons may suggest a title to buy and staff read the suggestions
+ * (ticket 879): the server's conjunction of library mode and the switch, so
+ * the patron's form and the Maintain page's list show exactly where their
+ * routes answer.
+ */
+export function usePurchaseSuggestionsTaken(): boolean {
+  return useFeatureFlagsState().flags?.purchase_suggestions_taken ?? false;
+}
+
+/**
  * Whether this Library is run as a small archive rather than a household.
  *
  * The raw row, and unlike the reader above it there is nothing to conjoin: the

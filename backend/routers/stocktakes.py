@@ -2,7 +2,10 @@
 
 `stocktaking.py` holds every decision; this module reads what it decides over,
 through the Shelf, and words the result. **Nothing here writes to `books` but a
-missing accession number**: correcting what a stocktake found is maintenance,
+missing accession number and the date a copy was last seen** (`last_seen_at`,
+ticket 866, owner Q399): a label or a search tick stamps its copy when it is
+scanned, and a copy an ISBN scan accounted for is stamped at the close
+(`_freeze`). Correcting what a stocktake found is maintenance,
 and filing the unexpected copies here is the library's bulk action, which a
 walk of a collection reaches through `shelve_into_the_collection` once its own
 rule lets that walk file (owner, Q263 of ticket 824). A
@@ -283,6 +286,13 @@ def _held(db: Session, row: Stocktake) -> int:
 
 def _live(db: Session, row: Stocktake, told: Collection | None) -> StocktakeFrozen:
     """The report as the catalogue stands now: what `reconcile` decides, as copies."""
+    return _reconciled(db, row, told)[1]
+
+
+def _reconciled(
+    db: Session, row: Stocktake, told: Collection | None
+) -> tuple[Reconciliation, StocktakeFrozen]:
+    """What `reconcile` decides, and the report worded from it; the close reads both."""
     shelf = _shelf(db, row)
     expected = _expected(shelf, row, told)
     scanned = _sightings(db, row)
@@ -295,15 +305,29 @@ def _live(db: Session, row: Stocktake, told: Collection | None) -> StocktakeFroz
     # expects it and an unseen one reads missing, which is what a fetcher's
     # "not found" feeds. Read as out, a held copy seen on its shelf would be
     # "a return never recorded" and an unseen one would hide as on loan.
+    out = Loans.open_on(db, copies)
     found = reconcile(
         frozenset(book.id for book in expected),
-        frozenset(Loans.open_on(db, copies)),
+        frozenset(out),
         [_sighting(sighting, named) for sighting in scanned],
     )
-    worded = _worded(found, copies, len(scanned), row.started_by_user_id)
+    # The loan each copy seen while out was seen on, where the sighting named
+    # that very copy: "Return it now" returns this loan and never whichever is
+    # open when it is pressed (ticket 866). An ISBN names a title (Q189), so a
+    # copy it named carries none. Nor does a loan opened after the walk began:
+    # a sighting holds no server time, so the copy may have been scanned on
+    # its shelf and lent at the desk since, and the button would return that
+    # patron's loan while they hold the book. Both clocks are the server's;
+    # the device's `seen_at` is never trusted for this.
+    returnable = {
+        book_id: out[book_id].id
+        for book_id in found.seen_while_out
+        if proves_it_is_back(found.matched.get(book_id)) and out[book_id].loaned_at <= row.started_at
+    }
+    worded = _worded(found, copies, returnable, len(scanned), row.started_by_user_id)
     seen = sorted({book.id for book in expected} - found.missing - found.on_loan)
     searched = sorted(book_id for book_id, match in found.matched.items() if match is StocktakeMatch.SEARCH)
-    return worded.model_copy(update={"seen": seen, "searched": searched})
+    return found, worded.model_copy(update={"seen": seen, "searched": searched})
 
 
 def _sighting(stored: StocktakeSighting, named: dict[str, list[Book]]) -> Sighting:
@@ -319,12 +343,14 @@ def _sighting(stored: StocktakeSighting, named: dict[str, list[Book]]) -> Sighti
     )
 
 
-def _worded(found: Reconciliation, copies: dict[int, Book], sightings: int, starter: int) -> StocktakeFrozen:
+def _worded(
+    found: Reconciliation, copies: dict[int, Book], returnable: dict[int, int], sightings: int, starter: int
+) -> StocktakeFrozen:
     def listed(ids: frozenset[int]) -> list[StocktakeFrozenCopy]:
         books = sorted(
             (copies[book_id] for book_id in ids), key=lambda book: (book.title.casefold(), book.id)
         )
-        return [_copy(book, starter, found.matched.get(book.id)) for book in books]
+        return [_copy(book, starter, found.matched.get(book.id), returnable.get(book.id)) for book in books]
 
     return StocktakeFrozen(
         sightings=sightings,
@@ -336,8 +362,11 @@ def _worded(found: Reconciliation, copies: dict[int, Book], sightings: int, star
     )
 
 
-def _copy(book: Book, starter: int, matched: StocktakeMatch | None) -> StocktakeFrozenCopy:
+def _copy(
+    book: Book, starter: int, matched: StocktakeMatch | None, loan_id: int | None
+) -> StocktakeFrozenCopy:
     return StocktakeFrozenCopy(
+        loan_id=loan_id,
         book_id=book.id,
         title=book.title,
         author=book.author,
@@ -392,6 +421,23 @@ def _gone(db: Session, row: Stocktake, own: set[int]) -> set[int]:
     return {book_id for (book_id,) in trashed} | (own - still_stored(db, own))
 
 
+def _still_out(db: Session, frozen: StocktakeFrozen) -> StocktakeFrozen:
+    """A closed report whose seen while out copies name their loan only while it is open.
+
+    The list is frozen and the copy's state is not: returned since, by the
+    close's own claim return (Q189) or at the desk, and maybe lent again to
+    somebody else. The button goes with the loan, so a later patron's loan is
+    never offered; `PUT /api/loans/{id}/return` refuses a closed one anyway.
+    """
+    named = [copy.book_id for copy in frozen.seen_while_out if copy.loan_id is not None]
+    still = {loan.id for loan in Loans.open_on(db, named).values()}
+    kept = [
+        copy if copy.loan_id in still else copy.model_copy(update={"loan_id": None})
+        for copy in frozen.seen_while_out
+    ]
+    return frozen.model_copy(update={"seen_while_out": kept})
+
+
 def _report(frozen: StocktakeFrozen) -> StocktakeReportOut:
     def shown(copies: list[StocktakeFrozenCopy]) -> list[StocktakeCopyOut]:
         return [StocktakeCopyOut(**copy.model_dump(exclude={"own"})) for copy in copies]
@@ -409,7 +455,7 @@ def _report(frozen: StocktakeFrozen) -> StocktakeReportOut:
 def _out(db: Session, row: Stocktake) -> StocktakeOut:
     told = _collection(db, row)
     if row.frozen_result is not None:
-        frozen = _withholding(db, row, StocktakeFrozen.model_validate_json(row.frozen_result))
+        frozen = _still_out(db, _withholding(db, row, StocktakeFrozen.model_validate_json(row.frozen_result)))
     else:
         frozen = _live(db, row, told)
     return StocktakeOut(
@@ -450,6 +496,7 @@ def _append(db: Session, row: Stocktake, payload: StocktakeSightingsIn) -> Stock
         StocktakeSighting(stocktake_id=row.id, code=s.scanned, client_id=s.client_id, seen_at=s.seen_at)
         for s in fresh.values()
     )
+    _stamp_labelled(db, row, {s.scanned for s in fresh.values()})
     db.commit()
     return StocktakeSightingsOut(id=row.id, sightings=held + len(fresh), added=len(fresh))
 
@@ -457,8 +504,8 @@ def _append(db: Session, row: Stocktake, payload: StocktakeSightingsIn) -> Stock
 def _tick(db: Session, row: Stocktake, payload: StocktakeTickIn) -> StocktakeSightingsOut:
     """Store the copy the walker chose as a search sighting of its number, numbering it first.
 
-    Every refusal comes before the one write to `books`, so a refused tick
-    numbers nothing. A `client_id` the stocktake holds adds nothing, as a
+    Every refusal comes before the writes to `books`, so a refused tick
+    numbers nothing and stamps nothing seen. A `client_id` the stocktake holds adds nothing, as a
     pushed scan does. 404 for a copy this stocktake cannot see or a file.
     """
     _hold_open(db, row)
@@ -479,8 +526,11 @@ def _tick(db: Session, row: Stocktake, payload: StocktakeTickIn) -> StocktakeSig
         detail = {"message": "This copy's id is past what an accession number holds.", "code": UNNUMBERED}
         raise HTTPException(status_code=409, detail=detail)
     _refuse_a_taken_number(db)
+    now = _now()
     if numbered:
-        printing.queue_labels(db, [copy.id], _now())
+        printing.queue_labels(db, [copy.id], now)
+    # A tick names exactly this copy, so it is seen now (ticket 866).
+    copy.last_seen_at = now
     db.add(
         StocktakeSighting(
             stocktake_id=row.id,
@@ -537,18 +587,68 @@ def _freeze(db: Session, row: Stocktake) -> None:
     A copy seen while out whose loan is claimed returned comes back at the
     close (owner, Q189 of ticket 844), when the sighting named that very copy
     (`stocktaking.proves_it_is_back`): an ISBN scan proves nothing of which
-    copy. The report keeps it under seen while out, which is what was found.
+    copy. Only the loan the walk saw it out on comes back (ticket 866), never
+    one opened since. The report keeps it under seen while out, which is what
+    was found.
+
+    **A copy an ISBN scan accounted for is stamped last seen here** (ticket
+    866): which of a title's copies the scan saw is decided only by
+    reconciling the whole walk. A label or a tick stamped its copy when it was
+    scanned (`_stamp_labelled`, `_tick`). One an ISBN guessed onto a copy
+    recorded out is not stamped at all, for Q189's reason: the copy scanned may
+    be a second one misfiled here.
     """
     _hold_open(db, row)
-    live = _live(db, row, _collection(db, row))
+    found, live = _reconciled(db, row, _collection(db, row))
     now = _now()
     row.frozen_result = live.model_dump_json()
     row.closed_at = now
-    proven = [copy.book_id for copy in live.seen_while_out if proves_it_is_back(copy.matched_by)]
-    for loan in Loans.open_on(db, proven).values():
-        _return_a_claim(db, loan, now)
+    _stamp_seen(db, row, found, now)
+    # The loan the walk saw, by its id, as "Return it now" takes it: one opened
+    # since the walk began carries none (`_reconciled`), so a claim on it is not
+    # returned on a sighting that may predate the loan. Read by the copy, never
+    # by whichever loan is open now, which would return that later loan.
+    seen = {copy.book_id: copy.loan_id for copy in live.seen_while_out if copy.loan_id is not None}
+    for loan in Loans.open_on(db, list(seen)).values():
+        if loan.id == seen[loan.book_id]:
+            _return_a_claim(db, loan, now)
     db.query(StocktakeSighting).filter(StocktakeSighting.stocktake_id == row.id).delete()
     db.commit()
+
+
+def _stamp_seen(db: Session, row: Stocktake, found: Reconciliation, now: datetime) -> None:
+    """Stamp `now` as last seen on each copy an ISBN scan accounted for on the
+    shelf, where expected or elsewhere, and never on one recorded out.
+
+    Read through the walk's own Shelf, as every copy `found` names was, so a
+    copy hidden between the read and this write is stamped by nobody.
+    """
+    guessed = {book_id for book_id, match in found.matched.items() if match is StocktakeMatch.ISBN}
+    seen = guessed - found.seen_while_out
+    if not seen:
+        return
+    for book in _shelf(db, row).where(Book.id.in_(seen)).all():
+        book.last_seen_at = now
+
+
+def _stamp_labelled(db: Session, row: Stocktake, codes: set[str]) -> None:
+    """Stamp now as last seen on each copy a label among `codes` names alone (ticket 866).
+
+    The owner's "every stocktake scan" (Q399): a label or an existing number
+    names exactly its copy, so the scan is the sighting, whether the walk
+    closes or not. An ISBN names a title and is stamped at the close
+    (`_stamp_seen`). A label naming two copies, one's accession being the
+    other's existing number, stamps neither, now or at the close: which one
+    the walk saw is a guess. Through the walk's own Shelf, so a station's walk names,
+    and stamps, none of a member's private copies.
+    """
+    labels = {code for code in codes if accession.classify(code) != "isbn"}
+    if not labels:
+        return
+    now = _now()
+    for named in _resolved(_shelf(db, row), labels).values():
+        if len(named) == 1:
+            named[0].last_seen_at = now
 
 
 def _return_a_claim(db: Session, loan: Loan, now: datetime) -> None:

@@ -303,3 +303,31 @@ class PatronOwnFeesOut(BaseModel):
     late: list[PatronLateLoanOut]
     receipts: list[PatronReceiptOut]
     refunds: list[PatronRefundOut]
+
+
+class PatronGuaranteedOut(BaseModel):
+    """One patron the signed in patron answers for (ticket 885, owner Q403):
+    their first name, their open loans and their open fees.
+
+    **Nothing else of them**: no loan history, holds, list, contact, card or
+    receipts, and no switch. The guarantor answers for the debt and the books
+    out, which is what the owner gave them, and a child's reading past that is
+    the child's own. `owed_minor` is what is left of every fee listed. No patron id: the
+    primary key is never shown (`models.Patron`), so the screen keys a row on
+    its place in the list.
+    """
+
+    name: str
+    loans: list[PatronCardLoanOut]
+    fees: list[PatronFeeOut]
+    owed_minor: int
+
+
+class PatronGuaranteedListOut(BaseModel):
+    """Everyone the signed in patron answers for, by surname; empty for a patron
+    who answers for nobody. `currency` and `currency_exponent` are the
+    library's, null where none is set."""
+
+    currency: str | None
+    currency_exponent: int | None
+    guaranteed: list[PatronGuaranteedOut]

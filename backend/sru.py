@@ -9,7 +9,7 @@ not answer any of them a second, different way:
 | Question | Answered by |
 |---|---|
 | Is anything published at all? | `public_catalogue_is_published` in `public_reader`, then `sru_switch` |
-| Which **rows** may be shown? | `Shelf.seen_by_the_public` |
+| Which **rows** may be shown? | `Shelf.seen_over(PublicDoor.SRU)`: public, less the sets closed to SRU |
 | Which **columns** may be shown? | `marc.py`'s field mapping, pinned against `schemas/public.py` |
 | May these rows leave the deployment? | `shelf.Outbound`, from `Shelf.outbound_page` |
 | How fast may a stranger ask? | `ratelimit.public_catalogue_limiter`, the same counter |
@@ -69,7 +69,7 @@ import marc
 import tallies
 from enums import BookSort
 from models import Book, Tag, book_tags
-from shelf import Loading, Outbound, Shelf, order_for
+from shelf import Loading, Outbound, PublicDoor, Shelf, order_for
 
 # ── The diagnostic register ───────────────────────────────────────────────────
 
@@ -1448,7 +1448,7 @@ def criteria(node: Node, tags_per_book: Callable[[], float]) -> ColumnElement[bo
 
     **Nothing here decides visibility**, and there is nothing here that could:
     every predicate this builds narrows a shelf that was already narrowed by
-    `Shelf.seen_by_the_public`, which has no ownership arm to widen.
+    `Shelf.seen_over(PublicDoor.SRU)`, which has no ownership arm to widen.
 
     **This is where the cost bound lives**, because it is the only place that
     sees the whole query and knows which index each clause names. See
@@ -1458,16 +1458,17 @@ def criteria(node: Node, tags_per_book: Callable[[], float]) -> ColumnElement[bo
 
 
 def public_tags_per_book(db: Session) -> float:
-    """Tags per book on the public shelf: tag links over books, 0 on no books.
+    """Tags per book on the shelf SRU serves: tag links over books, 0 on no books.
 
     **The mean is the right figure and the maximum is not**: the `EXISTS`
     evaluates once per link across the whole shelf, so one book carrying a
-    thousand tags costs what it adds to the total. **The public shelf, not the
+    thousand tags costs what it adds to the total. **That shelf, not the
     library**, because the figure reaches a client in a refusal's details, and
-    a count over private books would publish something about them.
+    a count over private books, or an unpublished set's, would publish
+    something about them.
     """
     links, books = (
-        Shelf.seen_by_the_public(db)
+        Shelf.seen_over(db, PublicDoor.SRU)
         .select(func.count(book_tags.c.tag_id), func.count(distinct(Book.id)))
         .outerjoin(book_tags, book_tags.c.book_id == Book.id)
         .one()
@@ -1865,7 +1866,8 @@ def _records_element(root: ElementTree.Element, books: Outbound, start_record: i
 def _search_response(request: _Request, db: Session) -> str:
     """One `searchRetrieve`, from the parse to the records.
 
-    The shelf is `seen_by_the_public`, unconditionally and with no argument that
+    The shelf is `seen_over(PublicDoor.SRU)`, the public one less the record
+    sets closed to SRU, unconditionally and with no argument from the request that
     could change it. Everything the query says is a further narrowing on top of
     that, so an index added tomorrow narrows the public shelf rather than
     reaching past it: that is the property
@@ -1890,7 +1892,7 @@ def _search_response(request: _Request, db: Session) -> str:
     # `Loading` that fetches classifications alone, which is a change to
     # `shelf.py` rather than to this module.
     books, total = (
-        Shelf.seen_by_the_public(db)
+        Shelf.seen_over(db, PublicDoor.SRU)
         .where(predicate)
         .outbound_page(
             request.start_record - 1,

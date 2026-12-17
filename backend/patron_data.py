@@ -47,6 +47,7 @@ from models import (
     FeeSettlement,
     Hold,
     Loan,
+    LoanDueEdit,
     LoanRequest,
     PatronAccount,
     PatronCode,
@@ -57,6 +58,7 @@ from models import (
     PatronSession,
     Pickup,
     PrintJobItem,
+    PurchaseSuggestion,
     Receipt,
     RecordReport,
     Refund,
@@ -131,6 +133,10 @@ def _print_items_of(ids: Collection[int]) -> ColumnElement[bool]:
     return or_(PrintJobItem.patron_id.in_(ids), PrintJobItem.pickup_id.in_(of_their_pickups))
 
 
+def _due_edits_of(ids: Collection[int]) -> ColumnElement[bool]:
+    return LoanDueEdit.loan_id.in_(select(Loan.id).where(Loan.loaned_to_patron_id.in_(ids)))
+
+
 def _settlements_of(ids: Collection[int]) -> ColumnElement[bool]:
     return or_(
         FeeSettlement.fee_id.in_(select(Fee.id).where(Fee.patron_id.in_(ids))),
@@ -155,6 +161,9 @@ PATRON_TABLES: Final[tuple[PatronTable, ...]] = (
     # the archive needs them, and `ck_loans_one_borrower` admits a loan naming
     # nobody only beside `borrower_anonymised_at`.
     _declared(Kind.LEDGER, Loan, _on(Loan.loaned_to_patron_id), "loans"),
+    # A due date staff typed names no patron, and stays with its loan, by
+    # which it is theirs until the loan loses them (ticket 857).
+    _declared(Kind.LEDGER, LoanDueEdit, _due_edits_of, "loans"),
     # Fees, receipts and refunds keep their amounts so the accounts still add up,
     # and lose the patron. Never refused over money (owner, Q69).
     _declared(Kind.LEDGER, Fee, _on(Fee.patron_id), "fees"),
@@ -202,6 +211,8 @@ PATRON_TABLES: Final[tuple[PatronTable, ...]] = (
     # A report of a problem with a record names them (Q358). Deleted here though
     # the key cascades, for the print queue's reason.
     _declared(Kind.PERSONAL, RecordReport, _on(RecordReport.patron_id), "record_reports"),
+    # Their suggestions of a title to buy are their own words (ticket 879).
+    _declared(Kind.PERSONAL, PurchaseSuggestion, _on(PurchaseSuggestion.patron_id), "purchase_suggestions"),
     # The values of the fields an admin defined are part of the record.
     _declared(Kind.PERSONAL, PatronFieldValue, _on(PatronFieldValue.patron_id), "record"),
     # Their account and every code they were handed go in erasure's transaction,

@@ -241,6 +241,10 @@ no harvest and no import batch (`ck_books_record_set_is_nobodys`). An ownership 
 copy or a selection, answers 409 `licensed_by_load` to setting or clearing it, and a new Book
 cannot arrive licensed (422): only a set's load makes one. A licensed Book is never lent (409 `licensed` at every lending door), never
 resolved by a desk scan, labelled, counted in stock or expected by a stocktake.
+**A set Book never shares an instance** (owner, Q330): a vendor update rewrites its
+description, so adding a copy of it or merging it answers 409 `record_set_book`, it carries no
+lending store file (409 `record_set_book`), and no import, add or duplicate report matches it,
+so the library's own paperback under a print ISBN the vendor's `020` lists is a Book of its own.
 
 `lending` records whether the library will lend the copy: `happy`, `in_use` or `never`,
 and null while nobody has been asked. A third axis again, and not a fact about right now:
@@ -702,6 +706,26 @@ copy's purge (the key cascades) or the patron's erasure. A merge carries
 a report to the surviving copy. The patron's own words, so the export of the patron lists
 every report still held.
 
+**`news_items`.** Library news an admin writes (ticket 884): a one line `title` of up to 120
+characters, a `body` of up to 2000, `on_lectern`, false by default, and `published_at`, set
+once at creation so an edit keeps an item's place. The public catalogue shows the newest ten
+behind its publish gate; the Lectern shows the newest ten marked `on_lectern`, in library mode
+whether or not the catalogue is published (owner, Q402). No author and no key to any other
+table: an item speaks for the library. The archive holds them.
+
+**`purchase_suggestions`.** A signed in patron's suggestion that the library buy a title
+(ticket 879, owner Q401): `patron_id`, `title`, `author` and `note` as they typed them, less
+invisible characters, with the title and author each one line, `state`
+(`suggested`, `accepted`, `ordered` or `declined`), `suggested_at` and `decided_at`, when staff
+last set the state. **Never a `Book`**: a title the library does not hold would be a NOT_OWNED
+book, which the public catalogue publishes, so the row is a child of no catalogue table and a
+merge carries nothing. Taken only in library mode with its own switch on, off by default
+(`settings_store.suggestions_are_taken`), and from home alone, never at a Lectern. Staff read the suggested and accepted ones on the
+Maintain page, oldest first, each naming its patron as the fetch inbox does, and set any of the
+last three states; the patron reads their own with the state on their account. **No age
+prune**: a row lives until the patron's erasure, which deletes theirs, and the export of the
+patron lists every one.
+
 **`loans`.** One row per lending event. `returned_at IS NULL` identifies the single
 active loan; a returned loan is retained as history for as long as the retention period
 keeps it, which in a household is for ever (`circulation.retention`, below). Two separate foreign keys
@@ -782,6 +806,14 @@ patron's overdue mail and never moved off a closed day; staff see it overdue aft
 
 Lending **from** an external, a book the library has borrowed rather than lent, is
 deliberately not a loan. See [decisions.md](decisions.md).
+
+**`loan_due_edits`.** One row per due date staff typed on an open loan (ticket 857): `at`,
+the date it had (`due_from`, null for a loan due never), the date typed (`due_to`) and who
+typed it (`by_user_id`). Append only, so a second edit keeps the first. `lending.redate`
+alone writes it; a renewal or a closed day move writes none, so `due_to` is what staff typed
+rather than what the loan is due now. `loan_id` cascades on delete, so the retention prune
+and a purge take the rows with their loan through the database. It names no patron: a
+patron's erasure keeps the loan as the ledger and its edits with it.
 
 **`loan_rules`.** What the circulation desk applies to a loan it issues or renews: the
 loan period in days (null issues no due date), how many renewals one loan may have, how
@@ -984,8 +1016,7 @@ table like every other; an archive taken before an erasure brings the patron bac
 restored, which is the archive's nature rather than a path around the rule. On SQLite,
 `secure_delete` (set in `database.py`) zeroes the erased row in its page, so the database file
 loses the name at the next checkpoint; the WAL file keeps the old page until later writes
-overwrite it. On Postgres the row stays in a dead tuple until vacuum reclaims it. No guarantor:
-it would store a second person's data for a case nobody has asked for.
+overwrite it. On Postgres the row stays in a dead tuple until vacuum reclaims it.
 
 **`withdrawn_card_numbers`.** A card number given up when its card was replaced
 (`POST /api/patrons/{patron_id}/card`) or an edit changed it (`PATCH`), through
@@ -1027,6 +1058,22 @@ leaves it naming no loan.
 `preferred_name`, null for none, is the name the patron asks to be called by (ticket 880). The
 admin's record, the desk's search rows and the staff record read it beside the registered
 names; a card, a slip and a notice carry the registered name alone, and no search matches it.
+
+`guarantor_id`, null for none, names another patron who answers for this one, a child (ticket
+885, owner Q403), through `fk_patrons_guarantor_id` with no `ondelete`. The guarantor reads the
+child's open loans and open fees at `GET /api/patron/guaranteed`, titled as the child's own card
+titles them, and nothing else of the child; pays them at the desk on the child's ledger; and
+receives every notice about the child's loans and registration, by mail or on paper, at the
+guarantor's own address (`notifications._answering`). A pickup notice goes to the child's own
+address where the child has one, else to the guarantor (owner, Q405). The account mails stay the
+child's. One level only: a guarantor has no guarantor and a child guarantees nobody
+(`patrons.guarantor_refusal`), so no chain or cycle forms; `ck_patrons_not_own_guarantor`
+refuses the one a column can see. The rule is checked when an admin writes it, so a restored
+archive can carry a chain or a pair; notices still follow one level alone. An admin sets it by
+the guarantor's card at `PUT /api/patrons/{patron_id}/guarantor` and clears it by `DELETE`. A
+right of access export names the other party without their card number.
+`patrons.erase` clears it on the children of an erased guarantor, who keep their loans and fees
+and get their notices back; a child's erasure takes the column with the row.
 
 A registration that sends `warn_of_duplicates` is a 409 `possible_duplicate`, with the `count`
 found and nothing stored, where `patrons.possible_duplicates` finds a patron of the same folded
@@ -2051,6 +2098,14 @@ the copy to a shelf with another prefix (`models.py`). Nothing clears the item s
 carries the item stamp with the accession number, and fills a missing spine stamp from the
 latest loser (`folding.py`). Member only, like the number.
 
+**`books.last_seen_at` is when a stocktake last saw the copy**, null until one has (ticket 866,
+Koha's `datelastseen`, owner Q399). A label scan or a search tick stamps its copy when it is
+scanned. A copy an ISBN scan accounted for is stamped at the close, since an ISBN names a title
+and which copy it saw is decided only by reconciling the whole walk. A copy seen while recorded
+out is stamped only where its own label or a tick named it (Q189); the report flags it, beside a
+button that returns the loan the walk saw it out on. A copy starts without one, and a merge keeps
+the latest of the merged rows' (`folding.py`). Member only, like the number.
+
 ## Instances and items
 
 A Book row is an **item**: one physical or digital object, with its location, condition,
@@ -2519,7 +2574,7 @@ The rule has one home per question, the same way the query side does:
 
 | Question | Answered by |
 |---|---|
-| Which rows may a stranger see? | `Shelf.seen_by_the_public`, which has no ownership arm |
+| Which rows may a stranger see? | `Shelf.seen_by_the_public`, which has no ownership arm and leaves out an unpublished record set's Books; at SRU and OAI, `Shelf.seen_over(door)`, which also leaves out a set closed at that door |
 | How do those rows stay marked as such? | `shelf.Outbound`, minted by the shelf alone |
 | Which serialiser may build the payload? | one that takes an `Outbound`, and they are named |
 

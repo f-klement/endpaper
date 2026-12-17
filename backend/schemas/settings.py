@@ -429,6 +429,12 @@ class FeatureFlagsOut(BaseModel):
     #: above, the auth mode is on `/auth/config`, the caller knows its own
     #: scheme, and `POST /api/patron/join` answers 404 only when this is false.
     patron_accounts_offered: bool = False
+    #: Whether a signed in patron may suggest a title to buy and staff read the
+    #: suggestions: `settings_store.suggestions_are_taken`, the answer every
+    #: suggestion route gives. Read behind a session, by the patron's page and
+    #: the Maintain page. What it tells a caller with no token is that this
+    #: library takes suggestions, a service a library announces anyway.
+    purchase_suggestions_taken: bool = False
 
 
 class SettingsOut(BaseModel):
@@ -663,6 +669,10 @@ class SettingsOut(BaseModel):
     #: it is read with library mode (`settings_store.headings_from_vocabulary`),
     #: and an admin has to see what they set.
     headings_from_vocabulary: bool = True
+
+    #: Whether patrons may suggest a title to buy (ticket 879). **The stored
+    #: row, not the one in force**, as `headings_from_vocabulary` is.
+    purchase_suggestions_enabled: bool = False
 
 
 class SourceCredentialIn(BaseModel):
@@ -920,6 +930,9 @@ class SettingsUpdate(BaseModel):
 
     #: Turns the vocabulary suggestions on a book's heading field on or off.
     headings_from_vocabulary: bool | None = None
+
+    #: Turns patrons' purchase suggestions on or off.
+    purchase_suggestions_enabled: bool | None = None
 
     @field_validator("oai_admin_email")
     @classmethod

@@ -17,7 +17,8 @@ somebody's private books.
 account, and it is not an exception. It applies a **stricter** predicate than
 `seen_by`, with no "or mine" arm at all, so a request routed through it by
 mistake sees less rather than more. `TestThePublicShelfHasNoOwnershipArm` pins
-that.
+that. `seen_over(door)` is the same shelf less the record sets closed at an
+SRU or OAI door, a narrowing and never a second rule.
 
 **Some functions here read past a viewer** and they are named at the bottom of
 this file rather than left as comments, among them the re-read of rows a caller
@@ -30,8 +31,9 @@ different one; `disclosure.Disclosure` is its only caller and says why.
 longer records whose shelf produced it, so a member's own shelf and the public
 one are the same `list[Book]` to every serialiser downstream. `Outbound` carries
 that missing fact, and `outbound_page` and `outbound_first` are the two ways to
-one: both refuse every shelf but the public one (`Shelf._refuse_a_viewer`),
-a member's and the library's own alike. A private Book therefore never
+one: both refuse every shelf but the public one and its door narrowings
+(`Shelf._refuse_a_viewer`), a member's and the library's own alike. A private
+Book therefore never
 reaches a payload addressed to somebody this deployment cannot name, which is
 `docs/data-model.md`'s "a private book never leaves the deployment".
 
@@ -89,7 +91,16 @@ from sqlalchemy import (
     select,
     update,
 )
-from sqlalchemy.orm import Query, Session, aliased, contains_eager, defaultload, joinedload, selectinload
+from sqlalchemy.orm import (
+    InstrumentedAttribute,
+    Query,
+    Session,
+    aliased,
+    contains_eager,
+    defaultload,
+    joinedload,
+    selectinload,
+)
 from sqlalchemy.orm.util import AliasedClass
 from sqlalchemy.sql import visitors
 from sqlalchemy.sql.elements import ColumnClause, ColumnElement, UnaryExpression
@@ -119,6 +130,7 @@ from models import (
     LoanRequest,
     PatronListEntry,
     Pickup,
+    RecordSet,
     Tag,
     User,
     UserBook,
@@ -133,6 +145,32 @@ if TYPE_CHECKING:
     # time import either way would be a cycle, and this function only reads
     # the attribute the type names.
     from disclosure import Carrier
+
+
+class PublicDoor(Enum):
+    """A machine door the public catalogue's records leave by, each with a shelf of its own.
+
+    **Each door's shelf is the public one narrowed by a vendor's record set's
+    switch for that door** (ticket 896, owner Q381), so a set Book reaches SRU
+    or OAI only where its set is published and open at that door. The set's
+    CHECK (`ck_record_sets_doors_nested`) refuses a door open on an unpublished
+    set, so each shelf here is a subset of `seen_by_the_public` and a harvest
+    tombstone stays a subset test.
+    """
+
+    SRU = "sru"
+    OAI = "oai"
+
+
+def _door_switch(door: PublicDoor) -> InstrumentedAttribute[bool]:
+    """The column of `record_sets` opening `door`. A `match` rather than a
+    conditional, so mypy refuses a door added without its column instead of
+    reading it as the last one."""
+    match door:
+        case PublicDoor.SRU:
+            return RecordSet.sru
+        case PublicDoor.OAI:
+            return RecordSet.oai
 
 
 class Loading(Enum):
@@ -749,8 +787,38 @@ def _public_criteria(book: type[Book] | AliasedClass[Book] = Book) -> tuple[Colu
     a copy on a restricted shelf is never public (`models.outside_restricted`),
     so the Lectern, public availability, SRU, OAI and the channels never count
     or name one.
+
+    **And a vendor's record set only once the library published it** (ticket
+    896, owner Q381): a set Book is public and nobody's by its own CHECK, so
+    without this arm every licensed record would reach the catalogue the
+    moment it was loaded. Staff see it all the same: `visible_to` has no such
+    arm.
     """
-    return (book.deleted_at.is_(None), book.is_private.is_(False), outside_restricted(book))
+    return (
+        book.deleted_at.is_(None),
+        book.is_private.is_(False),
+        outside_restricted(book),
+        _outside_sets_closed_at(book, RecordSet.published),
+    )
+
+
+def _outside_sets_closed_at(
+    book: type[Book] | AliasedClass[Book], switch: InstrumentedAttribute[bool]
+) -> ColumnElement[bool]:
+    """Whether a Book belongs to no record set, or to one whose `switch` is on.
+
+    `outside_restricted`'s shape: `NOT IN` over a subquery of a NOT NULL key,
+    so no null in the list turns the test unknown, and the closed sets are
+    few, so the list is short.
+    """
+    closed = select(RecordSet.id).where(switch.is_(False))
+    return or_(book.record_set_id.is_(None), book.record_set_id.not_in(closed))
+
+
+def _door_criteria(door: PublicDoor) -> tuple[ColumnElement[bool], ...]:
+    """`Shelf.seen_over`'s predicate: the public one first, then the set arm
+    for `door`, one home for its builder and for `Shelf.public_columns`."""
+    return (*_public_criteria(), _outside_sets_closed_at(Book, _door_switch(door)))
 
 
 #: The key `join_station` leaves on a request's Session.
@@ -952,6 +1020,19 @@ class Shelf:
         return cls(db, _shelved(db).filter(*criteria), None, criteria, may_leave=True)
 
     @classmethod
+    def seen_over(cls, db: Session, door: PublicDoor) -> Self:
+        """`seen_by_the_public`, less the record sets closed at `door`.
+
+        **What SRU and OAI hand out**, and what a harvest tombstone is settled
+        against (`harvest._public_ids`). A narrowing of the public shelf and
+        never a second rule beside it: the public criteria come first, so a
+        door can only see less than the catalogue. A Book in no set is on
+        every door's shelf exactly when it is on the public one.
+        """
+        criteria = _door_criteria(door)
+        return cls(db, _shelved(db).filter(*criteria), None, criteria, may_leave=True)
+
+    @classmethod
     def of_the_library(cls, db: Session) -> Self:
         """Every library copy of any ownership, wanted and withdrawn included, on any shelf; none private.
 
@@ -1057,24 +1138,27 @@ class Shelf:
         return cls(db, _shelved(db).filter(*criteria), Borrower(patron_id), criteria)
 
     @staticmethod
-    def public_columns() -> tuple[ColumnClause[Any], ...]:
-        """The columns deciding whether a Book is in `seen_by_the_public`.
+    def public_columns(door: PublicDoor) -> tuple[ColumnClause[Any], ...]:
+        """The columns deciding whether a Book is on `door`'s shelf (`seen_over`).
 
         Read off the criteria that build it rather than listed, so a writer
-        asking whether a change could move a Book in or out of the public view
-        (`harvest.py`) never holds a second spelling of the rule. A tuple
+        asking whether a change could move a Book in or out of what a door
+        hands out (`harvest.py`, for OAI) never holds a second spelling of the
+        rule. A door's criteria hold the public shelf's whole, so a column
+        moving a Book in or out of the catalogue is among them. A tuple
         rather than a set: a column's `==` builds an expression. Static, as
         it builds no Shelf: the classmethods are the constructors, and
         `tests/test_shelf.py` classifies every one of them by its viewer. A
         criterion written as text names no column and goes unwatched.
 
-        **Columns of `collections` too**, read inside the restricted arm's
-        subquery: marking a shelf moves every Book filed on it, and
-        `harvest.watched` watches those on the Collection row.
+        **Columns of `collections` and `record_sets` too**, read inside the
+        restricted arm's and the set arms' subqueries: marking a shelf or
+        flipping a set's switch moves every Book on it, and `harvest.watched`
+        watches those on the Collection and RecordSet rows.
         """
         return tuple(
             element
-            for criterion in _public_criteria()
+            for criterion in _door_criteria(door)
             for element in visitors.iterate(criterion)
             if isinstance(element, ColumnClause)
         )

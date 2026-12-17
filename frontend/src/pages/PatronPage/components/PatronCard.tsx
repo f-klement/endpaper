@@ -7,12 +7,14 @@ import {
   LECTERN_PATRON_IDLE_MS,
 } from "../../../lib/visit";
 import { PATRON_HOME_IDLE_MS, type UsePatronResult } from "../hooks";
+import Guaranteed from "./Guaranteed";
 import MyContact from "./MyContact";
 import MyDueDates from "./MyDueDates";
 import MyFees from "./MyFees";
 import MyList from "./MyList";
 import MyLibraryCard from "./MyLibraryCard";
 import MyLoans from "./MyLoans";
+import MySuggestions from "./MySuggestions";
 
 /** How the password was last set, so a reset the patron did not ask for shows. */
 const SET_VIA_TEXT: Record<PasswordSetVia, MessageKey> = {
@@ -28,7 +30,8 @@ const SET_VIA_TEXT: Record<PasswordSetVia, MessageKey> = {
  * valid where the library says so, their own loans, private list and fees,
  * and Sign out.
  * The Lectern's panel draws the same, saying its own idle (`atLectern`),
- * **except the whole card, the due dates feed and the contact details**,
+ * **except the whole card, the due dates feed, the contact details and the
+ * purchase suggestions**,
  * which stand at home alone (`AtHome`):
  * a Lectern stands in a public room, and the server refuses them there too.
  */
@@ -115,13 +118,15 @@ function Answering({ patron }: { patron: UsePatronResult }) {
   return <Spinner label={t("common.loading")} />;
 }
 
-/** What a Lectern never draws: the whole card, the due dates feed and the contact details. */
+/** What a Lectern never draws: the whole card, the due dates feed, the contact details and the purchase suggestions. */
 function AtHome({ signedIn }: { signedIn: boolean }) {
   return (
     <>
       <MyLibraryCard signedIn={signedIn} />
       <MyDueDates signedIn={signedIn} />
       <MyContact signedIn={signedIn} />
+      <MySuggestions signedIn={signedIn} />
+      <Guaranteed signedIn={signedIn} />
     </>
   );
 }

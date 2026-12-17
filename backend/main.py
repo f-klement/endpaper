@@ -85,6 +85,7 @@ from routers import (
     library,
     loans,
     mail_texts,
+    news,
     oai,
     opds,
     openathens,
@@ -93,6 +94,7 @@ from routers import (
     patrons,
     printing,
     public,
+    purchase_suggestions,
     reader_apps,
     readwise,
     record_reports,
@@ -600,6 +602,7 @@ app.include_router(open_access_runs.router)
 app.include_router(patron.router)
 app.include_router(patron.session_router)
 app.include_router(patron_validation.door)
+app.include_router(news.router)
 app.include_router(patron_validation.router)
 app.include_router(patrons.router)
 app.include_router(patrons.desk)
@@ -611,6 +614,7 @@ app.include_router(patrons.registration)
 # answer without a session, which is why its own module opens by naming the
 # four rules that apply to it.
 app.include_router(public.router)
+app.include_router(purchase_suggestions.router)
 app.include_router(readwise.router)
 app.include_router(record_reports.router)
 # The second router whose routes answer without a session, and it borrows the

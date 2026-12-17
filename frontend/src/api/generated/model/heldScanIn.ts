@@ -15,6 +15,7 @@ export interface HeldScanIn {
   acknowledge_limit?: boolean;
   acknowledge_not_lendable?: boolean;
   book_id?: number | null;
+  due_at?: string | null;
   /** @maxLength 64 */
   hold: string;
   scanned?: string | null;

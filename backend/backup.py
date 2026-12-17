@@ -121,10 +121,12 @@ from models import (
     KosyncDocument,
     LcpSurplusLicence,
     Loan,
+    LoanDueEdit,
     LoanRequest,
     LoanRule,
     MailTextOverride,
     MemberLogin,
+    NewsItem,
     Note,
     OaiTombstone,
     OnlineLink,
@@ -147,6 +149,7 @@ from models import (
     PrintJob,
     PrintJobItem,
     PrintRoleLayout,
+    PurchaseSuggestion,
     Quote,
     ReadingProgress,
     ReadwiseBook,
@@ -338,6 +341,10 @@ _TABLES: tuple[tuple[str, Any, Table], ...] = tuple(
         # table added after `FORMAT_VERSION` 1.
         ("patron_notes", PatronNote),
         ("loans", Loan),
+        # Every due date staff typed on a loan (ticket 857), after `loans` and
+        # `users`, which it names. Absent from `_REQUIRED_TABLES`: an archive
+        # taken before it restores every loan with no edit kept.
+        ("loan_due_edits", LoanDueEdit),
         # One charge to one patron, after `loans`, `patrons`, both rule tables
         # and `users`, all of which it names. Absent from `_REQUIRED_TABLES`: an
         # archive taken before fees restores with none owed.
@@ -702,6 +709,13 @@ _TABLES: tuple[tuple[str, Any, Table], ...] = tuple(
         # `patrons`, which a row names. Absent from `_REQUIRED_TABLES`, like
         # every table added after `FORMAT_VERSION` 1.
         ("record_reports", RecordReport),
+        # Library news (ticket 884). No foreign key. Absent from
+        # `_REQUIRED_TABLES`, like every table added after `FORMAT_VERSION` 1.
+        ("news_items", NewsItem),
+        # Purchase suggestions (ticket 879), after `patrons`, whom a row names.
+        # Absent from `_REQUIRED_TABLES`, like every table added after
+        # `FORMAT_VERSION` 1.
+        ("purchase_suggestions", PurchaseSuggestion),
         ("settings", Setting),
     )
 )
@@ -2225,7 +2239,13 @@ def _insert_table(db: Session, table: Table, parsed: list[dict[str, Any]]) -> No
     the shelf it moves to holds a lower id, and its rule would fail the foreign
     key on the way in. The pair goes in together, for
     `ck_collections_moves_together`.
+
+    **`patrons` names itself too** (`guarantor_id`, ticket 885), for the same
+    reason: a child registered before their guarantor holds the lower id.
     """
+    if table.name == "patrons":
+        _insert_patrons(db, table, parsed)
+        return
     if table.name != "collections":
         db.execute(table.insert(), parsed)
         return
@@ -2238,6 +2258,15 @@ def _insert_table(db: Session, table: Table, parsed: list[dict[str, Any]]) -> No
                 .where(table.c.id == row_id)
                 .values(moves_after_days=days, moves_to_collection_id=destination)
             )
+
+
+def _insert_patrons(db: Session, table: Table, parsed: list[dict[str, Any]]) -> None:
+    """Every patron without a guarantor, then each guarantor named once all are in."""
+    named = [(row["id"], row.pop("guarantor_id", None)) for row in parsed]
+    db.execute(table.insert(), parsed)
+    for row_id, guarantor_id in named:
+        if guarantor_id is not None:
+            db.execute(update(table).where(table.c.id == row_id).values(guarantor_id=guarantor_id))
 
 
 def _held_rule(row: dict[str, Any]) -> tuple[int, int | None, int | None]:

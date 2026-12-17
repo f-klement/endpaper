@@ -458,6 +458,7 @@ function LargeAccessionNumber({
     <AccessionNumber
       accession={book.accession}
       existingNumber={book.existing_number}
+      lastSeenAt={book.last_seen_at}
     />
   );
 }

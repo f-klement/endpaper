@@ -99,6 +99,8 @@ STATION_ROUTES = {
     # What the declare above would charge, read under the same
     # `_refuse_a_declare_by` (Q187, ticket 844); typing the amount stays 403 (Q254).
     ("GET", "/api/loans/{loan_id}/replacement"),
+    # The stocktake's "Return it now" returns the loan the walk saw (ticket 866).
+    ("PUT", "/api/loans/{loan_id}/return"),
     ("POST", "/api/stations/leave"),
     ("POST", "/api/stations/report"),
     ("GET", "/api/stocktakes"),

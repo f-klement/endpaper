@@ -14,7 +14,7 @@ import unicodedata
 from datetime import datetime
 from enum import StrEnum
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 import pytest
 from sqlalchemy import (
@@ -84,12 +84,13 @@ from models import (
 
 # One walk of the tree, shared, so a rule added here scans the corpus every
 # other rule scans. See its docstring for why the exclusion lives there.
-from tests.corpus import application_sources
+from tests.corpus import application_sources, shipped_modules
 from tests.helpers import REFUSED_BY_THE_DATABASE, a_pickup, duplicated_key
 
 TREE_GUARDS = {
     "TestAHighlightReadIsNarrowedToItsReader": ("application_sources",),
     "TestANoteReadIsNarrowedToItsReader": ("application_sources",),
+    "TestEveryMentionOfAnItemsInstanceIsClassified": ("shipped_modules",),
 }
 
 BACKEND = Path(__file__).resolve().parent.parent
@@ -3276,3 +3277,151 @@ class TestChangingACopysOwnership:
         self._move(book, OwnershipStatus.WITHDRAWN, None, self.AT)
 
         assert book.withdrawal_reason == WithdrawalReason.DUPLICATE
+
+
+#: The column, in any identifier or string: `Book.instance_id`, `"instance_id"`,
+#: `instance_id=`, `"books.instance_id"` in SQL text. A longer name such as
+#: `to_instance_id` is a variable, not the column.
+_THE_COLUMN = re.compile(r"\binstance_id\b")
+
+
+def _mentions_in(node: ast.AST) -> int:
+    """How many of `node`'s own fields name the column, or its relationship
+    `instance` other than as a local name: an attribute, a keyword or a string."""
+    return sum(
+        1
+        for _field, value in ast.iter_fields(node)
+        if isinstance(value, str)
+        and (_THE_COLUMN.search(value) or (value == "instance" and not isinstance(node, ast.Name | ast.arg)))
+    )
+
+
+def _instance_mentions(sources: dict[str, str]) -> dict[str, int]:
+    """Each module of `sources` mentioning the instance column, with how many
+    times. A docstring is prose and counts nothing."""
+    found: dict[str, int] = {}
+    for name, source in sources.items():
+        tree = ast.parse(source)
+        prose = {
+            node.value
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant)
+        }
+        count = sum(_mentions_in(node) for node in ast.walk(tree) if node not in prose)
+        if count:
+            found[name] = count
+    return found
+
+
+class _Reads(NamedTuple):
+    """A module whose mentions read a Book's instance and write none."""
+
+    mentions: int
+    note: str = ""
+
+
+class _Writes(NamedTuple):
+    """A module that puts a Book on an instance, and what keeps a set Book alone there."""
+
+    mentions: int
+    refusal: str
+
+
+class TestEveryMentionOfAnItemsInstanceIsClassified:
+    """Every backend module outside the tests that mentions `instance_id` or
+    the `instance` relationship, by how many times, each a reader or a writer
+    with what keeps a record set's Book off another's instance (owner, Q330,
+    ticket 896): a set Book's description is the vendor's, rewritten by a load.
+
+    A mention is counted, not a write recognised, so a new one reds in any
+    spelling until its module's row is reread. What it lets through: a name
+    built at run time, and a write added to a module in the same change as a
+    read of the column leaves it, which keeps the count. A write naming
+    neither the column nor the relationship also goes unseen: columns
+    enumerated off the table, or a call to another module's writer.
+    """
+
+    #: Each module, its mentions, and whether it writes a Book's instance.
+    EXPECTED: dict[str, _Reads | _Writes] = {
+        "analytics.py": _Reads(15),
+        "backup.py": _Writes(
+            6,
+            "`restore` writes an archive's rows, taken from a database these writers kept; an old "
+            "archive's book row takes its own item's instance",
+        ),
+        "book_columns.py": _Reads(1),
+        "circulation.py": _Reads(26),
+        "classifications.py": _Reads(5, "writes a heading's instance_id, the Book's own"),
+        "cover_store.py": _Reads(20),
+        "covers.py": _Reads(21),
+        "database.py": _Reads(3),
+        "folding.py": _Reads(
+            44, "writes child rows onto the keeper's instance, behind `fold`'s `ASetBook` refusal"
+        ),
+        "harvest.py": _Reads(4),
+        "identifiers.py": _Reads(2, "writes an identifier's instance_id, the Book's own"),
+        "importing.py": _Reads(3),
+        "lending.py": _Reads(69, "writes a hold's instance_id"),
+        "migrations/versions/ad3a0a53bd15_the_live_shelf_is_indexed_in_instance_order.py": _Reads(1),
+        "migrations/versions/b02c2708987e_a_book_is_an_item_of_an_instance.py": _Writes(
+            12, "puts each Book on its own instance, run before record sets existed"
+        ),
+        "migrations/versions/d2f18f1aa623_the_cover_moves_to_the_instance.py": _Reads(10),
+        "migrations/versions/d843b6e1a7c4_a_patron_waits_for_a_title.py": _Reads(4),
+        "migrations/versions/e5d608a3183d_the_isbn_moves_to_the_instance.py": _Reads(10),
+        "migrations/versions/f886c4a2e7b1_a_patrons_private_list.py": _Reads(4),
+        "migrations/versions/fa51feae1ebc_headings_identifiers_and_links_move_to_the_instance.py": _Reads(
+            22, "writes the child tables' instance_id"
+        ),
+        "models.py": _Writes(
+            50, "`_instance_of` gives a Book being built a fresh instance, which shares nothing"
+        ),
+        "patron_access.py": _Reads(1),
+        "patrons.py": _Reads(3, "writes a list entry's instance_id"),
+        "recognition.py": _Reads(5),
+        "routers/books.py": _Writes(48, "`add_copy`: `_refuse_a_copy_of_a_set_book`, 409 `record_set_book`"),
+        "routers/covers.py": _Reads(1),
+        "routers/loans.py": _Reads(4),
+        "routers/open_access.py": _Reads(5),
+        "routers/patron.py": _Reads(13, "writes a list entry's instance_id"),
+        "routers/patrons.py": _Reads(4),
+        "routers/public.py": _Reads(2),
+        "routers/statistics.py": _Reads(2),
+        "schemas/statistics.py": _Reads(1),
+        "serialisation.py": _Reads(23),
+        "shelf.py": _Writes(
+            50,
+            "`items_follow`, the merge's repoint, reached only from `folding.fold`, which raises "
+            "`ASetBook` for a set Book on either side",
+        ),
+        "snapshots.py": _Reads(1),
+    }
+
+    def test_each_mention_is_classified(self):
+        sources = {path.relative_to(BACKEND).as_posix(): path.read_text() for path in shipped_modules()}
+        found = _instance_mentions(sources)
+        assert found == {name: row.mentions for name, row in self.EXPECTED.items()}, (
+            "a module's mentions of a Book's instance changed. Reread them: a new "
+            "writer refuses a record set's Book, then its row is a _Writes naming "
+            f"the refusal; a reader's row takes the new count. Found: {sorted(found.items())}"
+        )
+
+    @pytest.mark.parametrize(
+        "source",
+        [
+            "def f(db, to):\n"
+            "    books = cast(Table, Book.__table__)\n"
+            "    db.execute(update(books).values(instance_id=to))\n",
+            "def f(db, to):\n    db.execute(update(Book), [{'id': to, 'instance_id': to}])\n",
+            "def f(b, other):\n    b.instance = other.instance\n",
+            "def f(db):\n    db.execute(text('UPDATE books SET instance_id = 1'))\n",
+        ],
+        ids=["table_update", "bulk_mapping", "relationship", "sql_text"],
+    )
+    def test_a_write_in_any_spelling_is_a_mention(self, source):
+        assert _instance_mentions({"planted.py": source})["planted.py"] >= 1
+
+    def test_a_docstring_and_a_local_named_instance_are_no_mention(self):
+        source = 'def f(instance):\n    """Moves `instance_id`."""\n    instance = 1\n    return instance\n'
+
+        assert _instance_mentions({"planted.py": source}) == {}

@@ -98,6 +98,7 @@ from schemas import (
     PruneOut,
     RetentionIn,
     RetentionOut,
+    ReturnedLoanOut,
     ShelfTermsIn,
     ShelfTermsOut,
     TermsKeyOut,
@@ -105,7 +106,7 @@ from schemas import (
 )
 from schemas.common import MAX_ROW_ID
 from schemas.desk import DeskLendIn
-from schemas.loan import DeclareLostIn, LostRunOut, ReplacementOut
+from schemas.loan import DeclareLostIn, DueDateIn, LostRunOut, ReplacementOut
 from schemas.patron_record import (
     AccruedFeeOut,
     DeskHoldCodeOut,
@@ -403,6 +404,15 @@ ALREADY_OUT: Final = "already_out"
 #: later date would send it home under the shelf's mark (ticket 848).
 READING_ROOM_DUE: Final = "reading_room_due"
 
+#: The `type` of the 422 a due date typed past the borrower's hard due date
+#: answers with, at every lend that takes a typed date and at an edit of an
+#: open loan's date (`_typed_due`; owner, Q384 and Q386 of ticket 857).
+PAST_HARD_DUE_DATE: Final = "past_hard_due_date"
+
+#: The `type` of the 422 a due date typed on a day before today answers with,
+#: at the same doors (`circulation.typed_before_today`; owner, Q387).
+DUE_IN_THE_PAST: Final = "due_in_the_past"
+
 
 @router.post(
     "",
@@ -475,7 +485,8 @@ def _lend(
     """
     terms, held, passed = _refuse_to_lend(book, payload, db, current_user, now)
     if _asks_an_admin(book, held, current_user):
-        return _file_request(book, payload, db, current_user, now)
+        asked = payload.model_copy(update={"due_at": _requested_due(payload, terms, db, now)})
+        return _file_request(book, asked, db, current_user, now)
 
     loan = Loan(
         book_id=book.id,
@@ -632,16 +643,33 @@ def _reading_room_due(payload: LoanCreate, db: Session, now: datetime) -> dateti
     declares a 422's `detail` as an array (`tests/test_errors.py`).
     """
     if payload.due_at is not None:
-        raise RequestValidationError(
-            [
-                {
-                    "type": READING_ROOM_DUE,
-                    "loc": ("body", "due_at"),
-                    "msg": "A reading room copy is lent for the day and takes no due date.",
-                }
-            ]
-        )
+        raise _due_refused(READING_ROOM_DUE, "A reading room copy is lent for the day and takes no due date.")
     return circulation.reading_room_due(db, now)
+
+
+def _due_refused(kind: str, message: str) -> RequestValidationError:
+    """A typed due date's 422, shaped as the validation error it is, since the
+    schema declares a 422's `detail` as an array (`tests/test_errors.py`)."""
+    return RequestValidationError([{"type": kind, "loc": ("body", "due_at"), "msg": message}])
+
+
+def _typed_due(
+    typed: datetime, held: datetime | None, current: circulation.Rule | None, db: Session, now: datetime
+) -> datetime:
+    """A due date staff typed (ticket 857), at every door that takes one:
+    refused 422 `DUE_IN_THE_PAST` on a day before today (owner, Q387), else
+    held to the borrower's hard due date (`circulation.typed_within_hard_due`;
+    owner, Q386) or refused 422 `PAST_HARD_DUE_DATE`. Unheld where the
+    borrower follows no terms. `held` is an open loan's due date for an edit,
+    None for a lend."""
+    if circulation.typed_before_today(db, typed, now):
+        raise _due_refused(DUE_IN_THE_PAST, "The date is before today.")
+    if current is None:
+        return typed
+    kept = circulation.typed_within_hard_due(db, typed, held, current, now)
+    if kept is None:
+        raise _due_refused(PAST_HARD_DUE_DATE, "The date is past the hard due date of the borrower's terms.")
+    return kept
 
 
 def _due_on_collection(
@@ -703,15 +731,19 @@ def _door(db: Session, door: LoanDoor) -> LoanDoor:
 
 
 def _due(payload: LoanCreate, terms: circulation.Rule | None, now: datetime, db: Session) -> datetime | None:
-    """The typed due date, which stays the lender's; else, for a member or an
-    admin in library mode, the period of the terms they borrow under.
+    """The typed due date, which stays the lender's within `_typed_due`'s
+    bounds, at the book page and the desk alike (owner, Q386 and Q387 of
+    ticket 857); else, for a member or an admin in library mode, the period of
+    the terms they borrow under.
 
     A patron's untyped date stays empty: the desk fills its own, and on the
     book page leaving it empty is the lender's choice, as it was before members
     borrowed under terms (design section 3 names members only).
     """
-    if payload.due_at is not None or terms is None or payload.loaned_to_user_id is None:
-        return payload.due_at
+    if payload.due_at is not None:
+        return _typed_due(payload.due_at, None, terms, db, now)
+    if terms is None or payload.loaned_to_user_id is None:
+        return None
     return circulation.due_at(db, now, terms)
 
 
@@ -812,10 +844,23 @@ def _refuse_approval_at_a_station(book: Book, db: Session) -> None:
         )
 
 
+def _requested_due(
+    payload: LoanCreate, terms: circulation.Rule | None, db: Session, now: datetime
+) -> datetime | None:
+    """The date a request asks for: a typed one held as at every lend (`_typed_due`;
+    owner, Q386 and Q387 of ticket 857), so a date the lend would refuse files
+    no request; else none, and the approval's period counts from the collection."""
+    if payload.due_at is None:
+        return None
+    return _typed_due(payload.due_at, None, terms, db, now)
+
+
 def _file_request(
     book: Book, payload: LoanCreate, db: Session, current_user: User, now: datetime
 ) -> LoanRequest:
-    """File a member's lend of an approval copy as a request an admin answers. Commits.
+    """File a member's lend of an approval copy as a request an admin answers,
+    asking for `payload.due_at`, already held by `_requested_due` so no unheld
+    date is in reach here. Commits.
 
     One pending request per member per copy (`LOAN_ALREADY_REQUESTED`); several
     members may each ask, and approving one leaves the copy out for the rest.
@@ -1051,7 +1096,7 @@ def run_lost(db: DbSession, current_user: Annotated[User, Depends(require_admin)
 NOT_OUT: Final = "not_out"
 LOAN_LIMIT: Final = "loan_limit"
 FEES_DUE: Final = "fees_due"
-CARD_WITHDRAWN: Final = "card_withdrawn"
+CARD_WITHDRAWN: Final = patrons.CARD_WITHDRAWN
 RETENTION_UNCONFIRMED: Final = "retention_unconfirmed"
 
 # How soon after a copy came back a return scan of it is the same return, a
@@ -1476,27 +1521,39 @@ def _count_the_refusal(db: Session, loan: Loan, refused: lending.RenewalRefused,
     db.commit()
 
 
-def _refuse_another_members_loan(loan: Loan, member: User) -> None:
+def _refuse_another_members_loan(
+    loan: Loan, member: User, detail: str = "A member renews only a loan made to them."
+) -> None:
     """A 403 unless this member is an admin or the borrower the loan was made to.
 
-    403 rather than 404: the copy is one the member may see, and the desk has
-    already said it is out, so the refusal discloses nothing more. Its `detail`
-    is a string, as `schemas.common.Refusal` declares a 403's, so it carries no
-    `code`: this is the route's only 403, and the desk words it by status.
+    At the desk's renewal, and at an edit of a due date (owner, Q388 of ticket
+    857), whose `detail` says so: another member may not change what the
+    patron owes. 403 rather than 404: the copy is one the member may see, and
+    the desk has already said it is out, so the refusal discloses nothing
+    more. Its `detail` is a string, as `schemas.common.Refusal` declares a
+    403's, so it carries no `code`: this is each route's only 403, and the
+    desk words it by status.
     """
     if not member.is_admin and loan.loaned_to_user_id != member.id:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN, detail="A member renews only a loan made to them."
-        )
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=detail)
 
 
 def _desk_due(
-    book: Book, requested: bool, current: circulation.Rule | None, db: Session, now: datetime
+    book: Book,
+    requested: bool,
+    current: circulation.Rule | None,
+    typed: datetime | None,
+    db: Session,
+    now: datetime,
 ) -> datetime | None:
-    """The due date the desk's checkout hands `_lend`: the patron's period from
-    now, or none for a request (due from its collection), for no terms, and
-    for a reading room copy, which `_lend` makes due at the day's closing and
-    which a typed date would have refused."""
+    """The due date the desk's checkout hands `_lend`: the date the lender
+    picked, which `_lend` refuses or holds to the hard due date as at every
+    lend (`_due`, ticket 857) and refuses for a reading room copy; else the
+    patron's period from now, or none for a request (due from its
+    collection), for no terms, and for a reading room copy, which `_lend`
+    makes due at the day's closing."""
+    if typed is not None:
+        return typed
     if requested or current is None or lending.is_reading_room(book):
         return None
     return circulation.due_at(db, now, current)
@@ -1552,7 +1609,8 @@ def desk_checkout(
     balance at the fee limit is a 409 `fees_due` until the same request comes
     again with `acknowledge_fees_due`, as `_refuse_fees_due` says. A due date
     past the patron's hard due date is shortened to it (`circulation.capped`),
-    and `at_hard_due_date` says so.
+    and `at_hard_due_date` says so. A date the lender picked (`due_at`, ticket
+    857) takes the place of the terms' period, held to that date as `_desk_due` says.
     """
     now = _now()
     scanned = _scanned(payload, db, current_user)
@@ -1589,7 +1647,7 @@ def _lend_at_the_desk(
     loan = LoanCreate(
         book_id=book.id,
         loaned_to_patron_id=patron_id,
-        due_at=_desk_due(book, requested, current, db, now),
+        due_at=_desk_due(book, requested, current, payload.due_at, db, now),
         acknowledge_not_lendable=payload.acknowledge_not_lendable,
         acknowledge_limit=payload.acknowledge_limit,
     )
@@ -1994,16 +2052,10 @@ def _on_the_shelf(scanned: list[Book], db: Session) -> list[Book]:
 
 
 def _card_holder(card_number: str, db: Session) -> int:
-    """The patron a scanned card names, or a 404, or a 409 for a replaced card.
-
-    The wedge's noise is not part of the number, and the number is upper cased
-    as it was stored (`schemas.patron.CardNumber`), so a card typed `a12` at the
-    desk finds `A12`. A withdrawn number is told apart from an unknown one
-    because the counter should keep a lost card rather than hand it back.
-    """
-    number = accession.without_wedge_noise(card_number).upper()
-    patron_id = patrons.card_holder(db, number)
-    if patron_id is None and patrons.card_number_withdrawn(db, number):
+    """The patron a scanned card names, read by `patrons.scanned_card_holder`,
+    or a 404, or a 409 for a replaced card."""
+    patron_id = patrons.scanned_card_holder(db, card_number)
+    if patron_id == "withdrawn":
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail={
@@ -2011,7 +2063,7 @@ def _card_holder(card_number: str, db: Session) -> int:
                 "code": CARD_WITHDRAWN,
             },
         )
-    if patron_id is None:
+    if isinstance(patron_id, str):
         raise HTTPException(status_code=404, detail="Patron not found")
     return patron_id
 
@@ -2816,15 +2868,24 @@ def move_off_closed_days(payload: ClosedDaysIn, db: DbSession, current_user: Adm
     return ClosedDaysOut(moved=moved)
 
 
-@router.put("/{loan_id}/return", response_model=LoanOut)
+@router.put("/{loan_id}/return", response_model=ReturnedLoanOut)
 @refuses(404)
-def return_loan(loan_id: RowId, db: DbSession, current_user: CurrentUser) -> LoanOut:
+@station_route
+def return_loan(loan_id: RowId, db: DbSession, current_user: CurrentUser) -> ReturnedLoanOut:
     """Recording a return is a shelf action, not an ownership one, so any member
     may do it, for any book they can see.
 
+    **A station may**, for the stocktake's "Return it now" (ticket 866), which
+    returns the very loan the walk saw rather than whatever is open on the copy
+    when it is pressed. It grants a station nothing the desk return does not:
+    that takes any copy it sees by id, and this only a loan over a copy its
+    narrowed Shelf shows.
+
     A copy a patron waits for is put aside for the first in its title's queue
-    (`lending.capture`, ticket 843). The answer is the loan's: the copy may
-    not be in this member's hand, so the pickup waits to be fetched."""
+    (`lending.capture`, ticket 843). The answer is the loan's and says
+    `held`, so a stocktake walker holding the copy takes it to the hold desk
+    rather than back to its shelf. It names nobody: the pickup waits to be
+    fetched there."""
     loan = Loans.seen_by(db, current_user.id).with_id(loan_id)
     if loan is None:
         raise HTTPException(status_code=404, detail="Loan not found")
@@ -2840,11 +2901,74 @@ def return_loan(loan_id: RowId, db: DbSession, current_user: CurrentUser) -> Loa
         lending.give_back(db, loan, now, _door(db, LoanDoor.BOOK_PAGE))
     except lending.AlreadyClosed as closed:
         raise HTTPException(status_code=400, detail="Loan already returned") from closed
-    lending.capture(db, loan.book, now, library_today=circulation.library_today(db, now))
+    pickup = lending.capture(db, loan.book, now, library_today=circulation.library_today(db, now))
     db.commit()
     # The same instant the return was stamped with, so `days_out` on the row
     # this answers with counts to the return rather than to a clock read a
     # moment later. One call per request, which `TestOneClockPerRequest` pins.
+    out = _loan_with_relations(loan.id, db, current_user, now)
+    # `dict`, not `model_dump`: a dump drops `loaned_to_patron_id`, which is
+    # excluded from the answer, and `to_patron` would be recomputed as False.
+    return ReturnedLoanOut.model_validate({**dict(out), "held": pickup is not None})
+
+
+@router.put("/{loan_id}/due", response_model=LoanOut)
+@refuses(403, 404)
+def edit_due_date(
+    loan_id: RowId,
+    payload: DueDateIn,
+    db: DbSession,
+    current_user: Annotated[User, Depends(_desk_lender)],
+) -> LoanOut:
+    """Give an open loan the due date staff typed (ticket 857).
+
+    **Whoever may lend at the desk** (`_desk_lender`; owner, Q384), for a loan
+    of a copy they can see: 404 for any other. **A member edits only a loan
+    made to them**, as the desk's renewal rules (`_refuse_another_members_loan`;
+    owner, Q388): 403. **A day before today is refused** 422
+    `due_in_the_past`, and **a date past the hard due date of the borrower's
+    terms as they stand** 422 `past_hard_due_date`, read as a renewal reads
+    it, while a date on that day is shortened to it (`_typed_due`). A reading
+    room loan is refused 422 `reading_room_due`, as at the lend; a loan that
+    came back, 409 `not_out`; one claimed returned, 409 `claimed_returned`,
+    and one a patron waits for, 409 `wanted`, as a renewal is (Q388). The
+    renewal count and the too soon window do not apply. The late days owed
+    so far are frozen first, as before a renewal, so a later date forgives
+    none of them. Every edit is kept (`lending.redate`).
+    """
+    loan = Loans.seen_by(db, current_user.id).with_id(loan_id)
+    if loan is None:
+        raise HTTPException(status_code=404, detail="Loan not found")
+    _refuse_another_members_loan(
+        loan, current_user, "A member changes the due date only of a loan made to them."
+    )
+    if loan.in_building:
+        raise _due_refused(READING_ROOM_DUE, "A reading room loan is due at closing and takes no other date.")
+    now = _now()
+    shelf = loan.book.collection_id
+    terms = circulation.borrower_terms(
+        db, loan.loaned_to_patron_id, loan.loaned_to_user_id, collection_id=shelf
+    )
+    current = terms or circulation.fallback_terms(db, shelf)
+    try:
+        # Held and read afresh before the cap is read off its due date, as
+        # every write that may freeze is: a renewal landing meanwhile would
+        # otherwise leave the cap computed from the date it replaced.
+        lending.hold_open(db, loan)
+        due = _typed_due(payload.due_at, loan.due_at, current, db, now)
+        fees.freeze(db, loan, now)
+        wanted = lending.wanted(db, loan.book, now, library_today=circulation.library_today(db, now))
+        lending.redate(db, loan, due, now, current_user.id, wanted=wanted)
+    except lending.AlreadyClosed as closed:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={"message": "This loan is closed already.", "code": NOT_OUT},
+        ) from closed
+    except lending.RenewalRefused as refused:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT, detail={"message": str(refused), "code": refused.code}
+        ) from refused
+    db.commit()
     return _loan_with_relations(loan.id, db, current_user, now)
 
 

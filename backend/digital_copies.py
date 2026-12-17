@@ -48,6 +48,7 @@ class Refusal(StrEnum):
     NO_SUCH_FILE = "no_such_file_in_the_store"
     NO_RIGHTS_BASIS = "no_rights_basis"
     CONTENT_LINKED_ELSEWHERE = "lcp_content_linked_to_another_file"
+    RECORD_SET_BOOK = "record_set_book"
 
 
 class Refused(Exception):
@@ -162,7 +163,17 @@ def record(db: Session, book: Book, payload: DigitalCopyIn, admin: User, now: da
     `Refused` for a Book that is not an ebook and for a path `resolve` refuses.
     The path is stored as resolved, relative to the store, so the row names the
     file that was checked. The caller resolved `book` through the Shelf.
+
+    **`Refused` for a record set's Book**, though it is an ebook: the vendor
+    holds that file and the reader opens the vendor's link (owner, Q209), so
+    the library has no file of it to lend. Not to be confused with the rights
+    basis `licensed`, which is a file the library holds and lends
+    (`GLOSSARY.md`, *Licensed ebook*). Without it a set Book carrying a file
+    reaches the file loan door, whose `LICENSED` refusal is then all that
+    stops the loan.
     """
+    if book.record_set_id is not None:
+        raise Refused(Refusal.RECORD_SET_BOOK)
     if book.format != BookFormat.EBOOK:
         raise Refused(Refusal.NOT_AN_EBOOK)
     root, found = _located(payload.store_path)

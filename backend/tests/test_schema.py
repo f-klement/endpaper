@@ -9693,6 +9693,25 @@ class TestALoanLentPastTheLimitKeepsATrace:
         assert "lent_past_limit_by_user_id" not in self._loan_columns()
 
 
+class TestALoanKeepsEveryDueDateEdit:
+    """`f857b2d4c6e1`: `loan_due_edits`, empty, so a loan out before it
+    carries no edit. Run on whichever engine the suite points at."""
+
+    PREVIOUS: Final = "c866e1a4f5b2"
+    REVISION: Final = "f857b2d4c6e1"
+
+    def test_the_upgrade_adds_the_edits_and_the_downgrade_drops_them(self):
+        from alembic import command
+
+        at_revision(self.PREVIOUS)
+        schema.upgrade_to(self.REVISION)
+        assert "loan_due_edits" in table_names()
+
+        command.downgrade(schema._alembic_config(), self.PREVIOUS)
+
+        assert "loan_due_edits" not in table_names()
+
+
 class TestAPaidCardFeeExtendsTheRegistration:
     """Revision f831c6e4b2a9, which adds `card_fee_rules` and the card fee
     kind. Its CHECKs are the models' and `TestTheMigrationsAndTheModelsAgree`
@@ -11055,6 +11074,30 @@ class TestALicensedEbookBelongsToARecordSet:
         with engine.connect() as connection, pytest.raises(REFUSED_BY_THE_DATABASE):
             self._a_book(connection, "licensed")
 
+    @pytest.mark.parametrize("door", ["sru", "oai"])
+    def test_a_door_open_on_an_unpublished_set_is_refused(self, door):
+        """Owner Q381: no machine door hands out a record the library's own catalogue hides."""
+        at_revision(self.REVISION)
+        with engine.connect() as connection, pytest.raises(REFUSED_BY_THE_DATABASE):
+            connection.execute(
+                text(
+                    f"INSERT INTO record_sets (name, name_folded, published, {door})"
+                    " VALUES ('E', 'e', FALSE, TRUE)"
+                )
+            )
+
+    def test_a_door_open_on_a_published_set_is_admitted(self):
+        at_revision(self.REVISION)
+        with engine.begin() as connection:
+            connection.execute(
+                text(
+                    "INSERT INTO record_sets (name, name_folded, published, sru, oai)"
+                    " VALUES ('E', 'e', TRUE, TRUE, TRUE)"
+                )
+            )
+        with engine.connect() as connection:
+            assert connection.execute(text("SELECT count(*) FROM record_sets")).scalar_one() == 1
+
     def test_a_second_book_under_a_key_its_set_already_holds_is_refused(self):
         """The vendor's key names one record of its set, so a reload updates rather than duplicates."""
         at_revision(self.REVISION)
@@ -11176,6 +11219,19 @@ class TestAnErasedPatronsIdIsNeverReused:
         with fresh.connect() as built, engine.connect() as migrated:
             assert "AUTOINCREMENT" in built.execute(text(statement)).scalar_one().upper()
             assert "AUTOINCREMENT" in migrated.execute(text(statement)).scalar_one().upper()
+
+    @pytest.mark.sqlite_only(reason="reads the DDL SQLite keeps in sqlite_master")
+    def test_every_later_batch_on_patrons_keeps_the_keyword(self):
+        """A later revision's batch rebuilds `patrons` on SQLite, and
+        reflection cannot see the keyword: one that forgets `table_kwargs`
+        drops it at head while this revision's own tests stay green."""
+        at_head()
+
+        with engine.connect() as connection:
+            statement = connection.execute(
+                text("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'patrons'")
+            ).scalar_one()
+        assert "AUTOINCREMENT" in statement.upper()
 
     def test_the_newest_patron_erased_after_the_upgrade_leaves_their_id_to_nobody(self):
         at_revision(self.PREVIOUS)

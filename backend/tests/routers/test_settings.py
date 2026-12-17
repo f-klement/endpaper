@@ -182,6 +182,7 @@ class TestFeatureFlags:
             "public_numbers_shown",
             "public_new_arrivals_shown",
             "patron_accounts_offered",
+            "purchase_suggestions_taken",
         }
 
     def test_shows_availability_only_on_a_published_catalogue_with_its_switch_on(self, client, db):
@@ -211,6 +212,15 @@ class TestFeatureFlags:
         assert client.get("/api/settings/features").json()["public_new_arrivals_shown"] is True
         settings_store.set_value(db, SettingKey.PUBLIC_NEW_ARRIVALS_ENABLED, "false")
         assert client.get("/api/settings/features").json()["public_new_arrivals_shown"] is False
+
+    def test_takes_purchase_suggestions_only_in_library_mode_with_its_switch_on(self, client, db):
+        """Off by default; the switch alone, then with library mode: the
+        conjunction every suggestion route answers by."""
+        assert client.get("/api/settings/features").json()["purchase_suggestions_taken"] is False
+        settings_store.set_value(db, SettingKey.PURCHASE_SUGGESTIONS_ENABLED, "true")
+        assert client.get("/api/settings/features").json()["purchase_suggestions_taken"] is False
+        settings_store.set_value(db, SettingKey.LIBRARY_MODE, "true")
+        assert client.get("/api/settings/features").json()["purchase_suggestions_taken"] is True
 
     def test_carries_no_secrets(self, client, admin):
         client.put(
@@ -471,6 +481,13 @@ class TestUpdateSettings:
             "/api/settings", json={"headings_from_vocabulary": False}, headers=admin["headers"]
         ).json()
         assert body["headings_from_vocabulary"] is False
+
+    def test_an_admin_turns_purchase_suggestions_on(self, client, admin):
+        body = client.put(
+            "/api/settings", json={"purchase_suggestions_enabled": True}, headers=admin["headers"]
+        ).json()
+
+        assert body["purchase_suggestions_enabled"] is True
 
     def test_the_sru_switch_reads_back_as_stored_while_nothing_is_published(self, client, admin):
         """The admin's intent, not what is served: the route also needs the

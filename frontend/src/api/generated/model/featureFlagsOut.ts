@@ -39,4 +39,5 @@ export interface FeatureFlagsOut {
   public_catalogue_published?: boolean;
   public_new_arrivals_shown?: boolean;
   public_numbers_shown?: boolean;
+  purchase_suggestions_taken?: boolean;
 }

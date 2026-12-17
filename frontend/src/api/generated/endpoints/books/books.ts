@@ -6766,6 +6766,9 @@ export const getMergeBooksUrl = () => {
  * A survivor that would be claimed twice, put aside for two live pickups or
  * for one while on loan, is refused with 409 carrying `code: held_twice`, and
  * nothing is merged.
+ *
+ * **A vendor's licensed ebook, a record set's Book, is never merged**, as
+ * keeper or loser: 409 carrying `code: record_set_book`, and nothing moves.
  * @summary Merge Books
  */
 export const mergeBooks = async (
@@ -6861,6 +6864,9 @@ export type MergeBooksMutationVariables = { data: MergeRequest };
  * A survivor that would be claimed twice, put aside for two live pickups or
  * for one while on loan, is refused with 409 carrying `code: held_twice`, and
  * nothing is merged.
+ *
+ * **A vendor's licensed ebook, a record set's Book, is never merged**, as
+ * keeper or loser: 409 carrying `code: record_set_book`, and nothing moves.
  * @summary Merge Books
  */
 export const useMergeBooks = <
@@ -9961,6 +9967,10 @@ export const getAddCopyUrl = (bookId: number, params?: AddCopyParams) => {
  * nobody has read yet. Tags are copied: they describe the work, and
  * re-picking six of them for a second paperback is exactly the friction this
  * feature exists to remove.
+ *
+ * **A vendor's licensed ebook, a record set's Book, takes no copy**: 409
+ * carrying `code: record_set_book`. The vendor's update rewrites its
+ * description, so the library's own copy is a book of its own.
  * @summary Add Copy
  */
 export const addCopy = async (
@@ -10055,6 +10065,10 @@ export type AddCopyMutationVariables = {
  * nobody has read yet. Tags are copied: they describe the work, and
  * re-picking six of them for a second paperback is exactly the friction this
  * feature exists to remove.
+ *
+ * **A vendor's licensed ebook, a record set's Book, takes no copy**: 409
+ * carrying `code: record_set_book`. The vendor's update rewrites its
+ * description, so the library's own copy is a book of its own.
  * @summary Add Copy
  */
 export const useAddCopy = <

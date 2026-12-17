@@ -86,6 +86,7 @@ export interface SettingsOut {
   public_catalogue_published?: boolean;
   public_new_arrivals_enabled?: boolean;
   public_numbers_enabled?: boolean;
+  purchase_suggestions_enabled?: boolean;
   /**
    * @minimum 0
    * @maximum 168

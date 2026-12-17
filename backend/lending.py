@@ -135,6 +135,7 @@ from models import (
     Hold,
     Instance,
     Loan,
+    LoanDueEdit,
     LoanRequest,
     Patron,
     Pickup,
@@ -1118,6 +1119,32 @@ def _refuse_while_wanted(wanted: bool) -> None:
 def reschedule(loan: Loan, due: datetime) -> None:
     """Move an open loan's due date to `due`: the library closed on the day it
     fell due (`circulation.move_off_closed_days`). Does not commit."""
+    loan.due_at = due
+
+
+def redate(db: Session, loan: Loan, due: datetime, now: datetime, by_user_id: int, *, wanted: bool) -> None:
+    """Give this open loan the due date staff typed (ticket 857), and keep the
+    edit as a `LoanDueEdit`: when, the date it had, the date typed and who
+    typed it (owner, Q384 and Q389), for the staff action log of ticket 890
+    to fold in. Spends no renewal, moves no renewal stamp and skips the
+    renewal limits and the too soon window (owner, Q388).
+
+    Raises `AlreadyClosed` for a loan that came back, and `RenewalRefused`
+    with a renewal's own codes where a renewal would be refused whatever its
+    limits (owner, Q388): `CLAIMED_RETURNED` under a claim, whose cap on the
+    late days a later date would contradict, and `wanted` while a patron
+    waits for the copy (`wanted`, required and keyword only as at `renew`).
+    The caller holds `due` to the hard due date (`circulation.typed_within_hard_due`)
+    and freezes the late days owed first, as before a renewal. Does not commit."""
+    if not is_open(loan):
+        raise AlreadyClosed(f"loan {loan.id} has come back, so it has no due date to move")
+    if loan.claimed_returned_at is not None:
+        raise RenewalRefused(
+            CLAIMED_RETURNED, "This loan is claimed returned; withdraw the claim before moving its due date."
+        )
+    if wanted:
+        raise RenewalRefused("wanted", "Somebody is waiting for this title, so its due date cannot be moved.")
+    db.add(LoanDueEdit(loan_id=loan.id, at=now, due_from=loan.due_at, due_to=due, by_user_id=by_user_id))
     loan.due_at = due
 
 

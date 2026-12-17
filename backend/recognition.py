@@ -35,6 +35,9 @@ here may see answers `Unknown`, so the add door and the importers create the
 Member's own Book beside it, and no answer, count or timing says it exists.
 ADR 0003: a Book's existence is private to whoever may see it.
 
+**A record set's Book answers nothing either**, on the shelf or in the trash:
+it is the vendor's record, never the library's copy (owner, Q330).
+
 ## The ladder
 
 Each source asks an identifier first and a title key second. **A tie on the
@@ -99,6 +102,14 @@ import isbn as isbn_utils
 from enums import BookIdentifierScheme
 from models import Book, BookIdentifier
 from shelf import Shelf
+
+#: Every read here narrows to this: **a record set's Book answers nothing**
+#: (owner, Q330, ticket 896). Its record is the vendor's and a load rewrites
+#: it, so an import landing a status or an enrichment on it would be
+#: overwritten, and the add door refusing a print ISBN the vendor's `020` lists
+#: would stop the library cataloguing its own paperback. In the trash view too,
+#: or an add would purge a withdrawn set Book a reload restores by key.
+_OUTSIDE_EVERY_SET: Final = Book.record_set_id.is_(None)
 
 
 class Source(Enum):
@@ -299,7 +310,8 @@ class Index:
 
     **Every candidate comes from `Shelf.seen_by`**, so no rung can name a Book
     the Member cannot see. The one off shelf set, from `Shelf.trashed_by`,
-    answers only `InTrash`, and only for an ISBN.
+    answers only `InTrash`, and only for an ISBN. Both leave out a record
+    set's Book (`_OUTSIDE_EVERY_SET`).
     """
 
     __slots__ = (
@@ -394,7 +406,7 @@ class Index:
         cannot see decides nothing, and a narrowed read makes the same two
         statements whoever else holds the ISBN, so neither an answer nor its
         timing says that one does."""
-        in_the_trash = Shelf.trashed_by(db, member_id).select(Book.id, Book.isbn)
+        in_the_trash = Shelf.trashed_by(db, member_id).where(_OUTSIDE_EVERY_SET).select(Book.id, Book.isbn)
         if narrow is None:
             # The full build reads every shelf row, which the title rung needs.
             rows = shelf.select(*columns).all()
@@ -417,7 +429,7 @@ class Index:
 
     @classmethod
     def _read(cls, db: Session, member_id: int, ladder: _Ladder, narrow: _Narrow | None) -> Self:
-        shelf = Shelf.seen_by(db, member_id)
+        shelf = Shelf.seen_by(db, member_id).where(_OUTSIDE_EVERY_SET)
         columns = (Book.id, Book.isbn, Book.title, Book.author, Book.instance_id)
         by_identifier: dict[_Key, set[int]]
         in_trash: dict[_Key, set[int]] = {}

@@ -489,6 +489,24 @@ class RefusedRequestReason(StrEnum):
     NO_COPY_IN = "no_copy_in"
 
 
+class SuggestionState(StrEnum):
+    """Where a patron's suggestion that the library buy a title stands (ticket 879, Q401).
+
+    Staff set the last three from any of the four, so a mistaken decline is put
+    right by setting another; the patron reads the state on their account.
+    Constrained by `ck_purchase_suggestions_state`.
+    """
+
+    #: Sent by the patron, and nobody has decided yet.
+    SUGGESTED = "suggested"
+    #: Staff mean to buy it and have not ordered it yet; still on their list.
+    ACCEPTED = "accepted"
+    #: Ordered from a supplier, not yet arrived; off staff's list.
+    ORDERED = "ordered"
+    #: Staff will not buy it; off staff's list.
+    DECLINED = "declined"
+
+
 class RightsBasis(StrEnum):
     """Why a library may lend one file it holds: the four answers the law leaves.
 
@@ -1563,6 +1581,12 @@ class SettingKey(StrEnum):
     # copies as a cataloguer types (#135). On by default and read with library
     # mode, so a household never meets it: `settings_store.headings_from_vocabulary`.
     HEADINGS_FROM_VOCABULARY = "headings_from_vocabulary"
+
+    # Whether a signed in patron may suggest a title for the library to buy, and
+    # staff read the suggestions (ticket 879, owner Q401). Off by default and read
+    # with library mode by `settings_store.suggestions_are_taken`. No migration:
+    # nothing took suggestions before.
+    PURCHASE_SUGGESTIONS_ENABLED = "purchase_suggestions_enabled"
 
     # How many days a returned loan is kept, as whole days; `forever` keeps it,
     # and empty means nobody chose, so the mode's default reads

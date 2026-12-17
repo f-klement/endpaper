@@ -286,7 +286,9 @@ describe("the station's screen", () => {
     // action as a return is, by ticket 914.
     // Fifty six: spending a hold code off a record and a scan under the hold
     // it gives, by ticket 825 phase 9 (Q137). Making the code is not one.
-    expect(marked().size).toBe(56);
+    // Fifty seven: returning a loan by its id, for the stocktake's Return it
+    // now, which returns the loan the walk saw, by ticket 866.
+    expect(marked().size).toBe(57);
   });
 
   it("exempts only operations the screen reaches and the schema still has", () => {

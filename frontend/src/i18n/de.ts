@@ -219,6 +219,11 @@ export const de: Messages = {
   "headingField.setting": "Schlagwörter aus den lokalen Vokabularen anbieten",
   "headingField.settingHint":
     "Bei einem Buch bietet ein Feld beim Tippen Schlagwörter aus einer geladenen Kopie eines Vokabulars an. Es liest nur die Kopie auf diesem Server.",
+  "purchaseSuggestions.settingTitle": "Anschaffungsvorschläge",
+  "purchaseSuggestions.setting":
+    "Anschaffungsvorschläge von Benutzer:innen annehmen",
+  "purchaseSuggestions.settingHint":
+    "Angemeldete Benutzer:innen können zu Hause im eigenen Konto einen Titel zur Anschaffung vorschlagen. Das Personal nimmt jeden auf der Seite Pflege an, bestellt ihn oder lehnt ihn ab, und die Benutzer:in sieht, wie es um ihn steht.",
   "onlineLinks.section": "Verweise im Netz",
   "onlineLinks.relation.resource": "Die Ressource selbst",
   "onlineLinks.relation.version": "Eine Fassung davon",
@@ -1483,6 +1488,16 @@ export const de: Messages = {
   "settings.public.confirmIndexing":
     "Suchmaschinen wird gesagt, dass sie fernbleiben sollen, bis sie eigens zugelassen werden.",
   "settings.public.confirmAction": "Veröffentlichen",
+  "news.heading": "Neues aus der Bibliothek",
+  "news.title": "Neuigkeiten",
+  "news.explain":
+    "Neuigkeiten erscheinen im öffentlichen Katalog, die neuesten zuerst, zehn auf einmal. Mit dem Häkchen erscheint eine Meldung auch am Lesepult.",
+  "news.titleLabel": "Überschrift",
+  "news.bodyLabel": "Text",
+  "news.onLectern": "Auch am Lesepult",
+  "news.alsoOnLectern": "auch am Lesepult",
+  "news.publish": "Neuigkeit veröffentlichen",
+  "news.none": "Noch keine Neuigkeiten.",
   "settings.protocols.title": "Protokolle für andere Bibliotheken",
   "settings.protocols.sruLabel": "Diesen Katalog über SRU anbieten",
   "settings.protocols.sruHint":
@@ -2530,6 +2545,27 @@ export const de: Messages = {
   "patronAccount.couldNotReset": "Das Zurücksetzen ist fehlgeschlagen.",
   "patronAccount.notOffered":
     "Zugänge für Benutzer:innen brauchen den Bibliotheksmodus, eine sichere (https) Adresse und die eigene Anmeldung dieser App.",
+  "patronGuarantor.title": "Bürgschaft",
+  "patronGuarantor.by": "Bürgschaft übernimmt {name}",
+  "patronGuarantor.answersFor": "Bürgt für {names}",
+  "patronGuarantor.none": "Keine Bürgschaft",
+  "patronGuarantor.name": "Bürgschaft eintragen",
+  "patronGuarantor.card": "Ausweisnummer der bürgenden Person",
+  "patronGuarantor.clear": "Bürgschaft aufheben",
+  "patronGuarantor.clearConfirm":
+    "Die Bürgschaft von {name} für {patron} aufheben? Benachrichtigungen gehen dann wieder an {patron}.",
+  "patronGuarantor.couldNotSet":
+    "Die Bürgschaft konnte nicht eingetragen werden.",
+  "patronGuarantor.couldNotClear":
+    "Die Bürgschaft konnte nicht aufgehoben werden.",
+  "patronGuarantor.refused.unknown": "Diese Ausweisnummer gehört niemandem.",
+  "patronGuarantor.refused.own": "Niemand kann für sich selbst bürgen.",
+  "patronGuarantor.refused.hasGuarantor":
+    "Für die Person mit diesem Ausweis bürgt selbst jemand; sie kann darum nicht bürgen.",
+  "patronGuarantor.refused.guaranteesOthers":
+    "Diese Person bürgt für andere und kann darum keine Bürgschaft erhalten.",
+  "patronGuarantor.refused.withdrawn":
+    "Dieser Ausweis wurde ersetzt; es gilt nur der aktuelle.",
   "patronFees.title": "Gebühren",
   "patronFees.show": "Gebühren zeigen",
   "patronFees.hide": "Gebühren ausblenden",
@@ -2537,6 +2573,9 @@ export const de: Messages = {
   "patronFees.notInUse": "Gebühren sind nicht in Gebrauch.",
   "patronFees.owed": "Offen: {amount}",
   "patronFees.nothingOwed": "Nichts offen",
+  "patronGuaranteed.title": "Eigene Bürgschaften",
+  "patronGuaranteed.nothing": "Nichts entliehen und nichts offen.",
+  "patronGuaranteed.fee": "{what}: {amount} offen",
   "patronFees.overdue": "Verspätete Rückgabe von {title}",
   "patronFees.overdueUntitled": "Verspätete Rückgabe",
   "patronFees.withheldTitle": "einem nicht angezeigten Exemplar",
@@ -2894,6 +2933,27 @@ export const de: Messages = {
   "patron.list.removing": "Wird entfernt...",
   "patron.list.couldNotRemove":
     "Der Titel konnte nicht entfernt werden. Bitte erneut versuchen.",
+  "patron.suggestions.title": "Einen Titel vorschlagen",
+  "patron.suggestions.titleField": "Titel",
+  "patron.suggestions.authorField": "Autor",
+  "patron.suggestions.noteField": "Hinweis für die Bibliothek",
+  "patron.suggestions.send": "Vorschlagen",
+  "patron.suggestions.sent":
+    "Vielen Dank. Die Bibliothek sieht sich den Vorschlag an.",
+  "patron.suggestions.tooMany":
+    "In dieser Stunde wurden schon mehrere Vorschläge geschickt. Bitte später erneut versuchen.",
+  "patron.suggestions.couldNotSend":
+    "Der Vorschlag konnte nicht gesendet werden. Bitte erneut versuchen.",
+  "patron.suggestions.couldNotLoad":
+    "Die eigenen Vorschläge konnten nicht geladen werden.",
+  "patron.suggestions.sentOn": "Vorgeschlagen am {date}.",
+  "patron.suggestions.decidedOn": "Entschieden am {date}.",
+  "patron.suggestions.stateSuggested":
+    "Die Bibliothek hat noch nicht entschieden.",
+  "patron.suggestions.stateAccepted":
+    "Angenommen; die Bibliothek bestellt ihn.",
+  "patron.suggestions.stateOrdered": "Bestellt.",
+  "patron.suggestions.stateDeclined": "Abgelehnt.",
 
   "patronReset.title": "Neues Passwort setzen",
   "patronReset.requestExplain":
@@ -2948,6 +3008,12 @@ export const de: Messages = {
   "patronRecord.nothingOut": "Keine Bücher ausgeliehen",
   "patronRecord.unseenCopy": "Ein nicht sichtbares Exemplar",
   "patronRecord.due": "Fällig am {date}",
+  "patronRecord.changeDue": "Rückgabedatum ändern",
+  "patronRecord.newDue": "Neues Rückgabedatum",
+  "patronRecord.dueRefused":
+    "Dieses Datum liegt vor heute oder nach dem festen Rückgabedatum der Kategorie.",
+  "patronRecord.couldNotChangeDue":
+    "Das Rückgabedatum konnte nicht geändert werden.",
   "patronRecord.overdue": "Überfällig",
   "patronRecord.refusedRequests": "Am Lesepult bestellt, nicht angenommen",
   "patronRecord.messages": "An die Person versandte E-Mails",
@@ -3359,6 +3425,7 @@ export const de: Messages = {
   "accession.label": "Zugangsnummer",
   "accession.pencil":
     "Bis ein Etikett gedruckt ist, die Nummer mit Bleistift in den Einband schreiben.",
+  "accession.lastSeen": "Zuletzt bei einer Inventur gesehen am {date}",
   "accession.assign": "Zugangsnummern vergeben",
 
   // ── Etiketten drucken ───────────────────────────────────────────────────
@@ -4619,6 +4686,7 @@ export const de: Messages = {
   "desk.code": "Zugangsnummer oder ISBN",
   "desk.card": "Ausweisnummer",
   "desk.cardHeld": "Ausweis mit Endung {last}",
+  "desk.dueDate": "Rückgabedatum, falls nicht das übliche",
   "desk.cameraOn": "Kamera verwenden",
   "desk.cameraOff": "Kamera schließen",
   "desk.done": "Erledigt.",
@@ -4648,6 +4716,8 @@ export const de: Messages = {
   "desk.askAnAdmin":
     "Nur ein Admin kann über das Ausleihlimit hinaus ausleihen.",
   "desk.refused.notOut": "Dieses Exemplar ist nicht ausgeliehen.",
+  "desk.refused.dueDate":
+    "Dieses Rückgabedatum ist nicht möglich: Es liegt vor heute oder nach dem festen Rückgabedatum der Kategorie, oder das Exemplar wird für den Tag im Lesesaal verliehen.",
   "desk.refused.loanLimit":
     "Auf diesen Ausweis sind bereits so viele Medien ausgeliehen, wie die Ausleihregel erlaubt.",
   "desk.refused.cardWithdrawn":
@@ -4935,6 +5005,13 @@ export const de: Messages = {
   "stocktake.foundBySearch": "Über die Suche gefunden",
   "stocktake.markedLost": "Als verloren markiert",
   "stocktake.foundAgain": "Wieder im Regal",
+  "stocktake.returnNow.action": "Jetzt zurücknehmen",
+  "stocktake.returnNow.done": "Zurückgenommen",
+  "stocktake.returnNow.held":
+    "Zurückgenommen und für eine Vormerkung zurückgelegt: bitte zu den Abholungen bringen",
+  "stocktake.returnNow.byIsbn":
+    "Über die ISBN zugeordnet, bitte das Etikett prüfen",
+  "stocktake.returnNow.failed": "Die Rückgabe wurde nicht erfasst.",
   "stocktake.search.title": "Ein Exemplar ohne Code finden",
   "stocktake.search.label":
     "Ein Exemplar ohne Code: Titel, Autor, ISBN oder Inhalt",
@@ -4968,6 +5045,14 @@ export const de: Messages = {
   "maintain.reports.failed": "Die Meldungen konnten nicht geladen werden.",
   "maintain.reports.doneFailed":
     "Die Meldung konnte nicht als erledigt markiert werden. Bitte erneut versuchen.",
+  "maintain.suggestions.title": "Anschaffungsvorschläge",
+  "maintain.suggestions.failed": "Die Vorschläge konnten nicht geladen werden.",
+  "maintain.suggestions.decideFailed":
+    "Über den Vorschlag konnte nicht entschieden werden. Bitte erneut versuchen.",
+  "maintain.suggestions.accept": "Annehmen",
+  "maintain.suggestions.order": "Bestellt",
+  "maintain.suggestions.decline": "Ablehnen",
+  "maintain.suggestions.accepted": "Angenommen",
   "maintain.backToScanning": "Zurück zum Scannen",
   "maintain.thisCopy": "Dieses Exemplar",
   "maintain.markDamaged": "Als beschädigt markieren",

@@ -31,6 +31,7 @@ import type {
   ListPublicBooksParams,
   PageLibraryBookOut,
   PublicAvailabilityOut,
+  PublicNewsItemOut,
   PublicNumberYearsOut,
   PublicNumbersOut,
   Refusal,
@@ -1370,6 +1371,159 @@ export function useListPublicNewArrivals<
   queryKey: DataTag<QueryKey, TData, TError>;
 } {
   const queryOptions = getListPublicNewArrivalsQueryOptions(options);
+
+  const query = useQuery(queryOptions, queryClient) as UseQueryResult<
+    TData,
+    TError
+  > & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+export const getListPublicNewsUrl = () => {
+  return `/api/public/news`;
+};
+
+/**
+ * Every item an admin wrote, whether or not it shows on the Lectern too;
+ * no switch of its own, since an empty list is a library with no news.
+ * @summary The library's news, newest first
+ */
+export const listPublicNews = async (
+  options?: Parameters<typeof customFetch>[1],
+): Promise<PublicNewsItemOut[]> => {
+  return customFetch<PublicNewsItemOut[]>(getListPublicNewsUrl(), {
+    ...options,
+    method: "GET",
+  });
+};
+
+export const getListPublicNewsQueryKey = () => {
+  return [`/api/public/news`] as const;
+};
+
+export const getListPublicNewsQueryOptions = <
+  TData = Awaited<ReturnType<typeof listPublicNews>>,
+  TError = Refusal,
+>(options?: {
+  query?: Partial<
+    UseQueryOptions<Awaited<ReturnType<typeof listPublicNews>>, TError, TData>
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}) => {
+  const { query: queryOptions, request: requestOptions } = options ?? {};
+
+  const queryKey = queryOptions?.queryKey ?? getListPublicNewsQueryKey();
+
+  const queryFn: QueryFunction<Awaited<ReturnType<typeof listPublicNews>>> = ({
+    signal,
+  }) => listPublicNews({ signal, ...requestOptions });
+
+  return { queryKey, queryFn, ...queryOptions } as UseQueryOptions<
+    Awaited<ReturnType<typeof listPublicNews>>,
+    TError,
+    TData
+  > & { queryKey: DataTag<QueryKey, TData, TError> };
+};
+
+export type ListPublicNewsQueryResult = NonNullable<
+  Awaited<ReturnType<typeof listPublicNews>>
+>;
+export type ListPublicNewsQueryError = Refusal;
+
+/**
+ * Every item an admin wrote, whether or not it shows on the Lectern too;
+ * no switch of its own, since an empty list is a library with no news.
+ * @summary The library's news, newest first
+ */
+export function useListPublicNews<
+  TData = Awaited<ReturnType<typeof listPublicNews>>,
+  TError = Refusal,
+>(
+  options: {
+    query: Partial<
+      UseQueryOptions<Awaited<ReturnType<typeof listPublicNews>>, TError, TData>
+    > &
+      Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof listPublicNews>>,
+          TError,
+          Awaited<ReturnType<typeof listPublicNews>>
+        >,
+        "initialData"
+      >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): DefinedUseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * Every item an admin wrote, whether or not it shows on the Lectern too;
+ * no switch of its own, since an empty list is a library with no news.
+ * @summary The library's news, newest first
+ */
+export function useListPublicNews<
+  TData = Awaited<ReturnType<typeof listPublicNews>>,
+  TError = Refusal,
+>(
+  options?: {
+    query?: Partial<
+      UseQueryOptions<Awaited<ReturnType<typeof listPublicNews>>, TError, TData>
+    > &
+      Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof listPublicNews>>,
+          TError,
+          Awaited<ReturnType<typeof listPublicNews>>
+        >,
+        "initialData"
+      >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * Every item an admin wrote, whether or not it shows on the Lectern too;
+ * no switch of its own, since an empty list is a library with no news.
+ * @summary The library's news, newest first
+ */
+export function useListPublicNews<
+  TData = Awaited<ReturnType<typeof listPublicNews>>,
+  TError = Refusal,
+>(
+  options?: {
+    query?: Partial<
+      UseQueryOptions<Awaited<ReturnType<typeof listPublicNews>>, TError, TData>
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * Every item an admin wrote, whether or not it shows on the Lectern too;
+ * no switch of its own, since an empty list is a library with no news.
+ * @summary The library's news, newest first
+ */
+export function useListPublicNews<
+  TData = Awaited<ReturnType<typeof listPublicNews>>,
+  TError = Refusal,
+>(
+  options?: {
+    query?: Partial<
+      UseQueryOptions<Awaited<ReturnType<typeof listPublicNews>>, TError, TData>
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+} {
+  const queryOptions = getListPublicNewsQueryOptions(options);
 
   const query = useQuery(queryOptions, queryClient) as UseQueryResult<
     TData,

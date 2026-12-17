@@ -93,6 +93,7 @@ from models import (
     Note,
     OnlineLink,
     OpdsServer,
+    Patron,
     Quote,
     Tag,
     User,
@@ -804,6 +805,31 @@ class TestRoundTrip:
 
         db.expire_all()
         assert [row.number for row in db.query(WithdrawnCardNumber)] == ["C1"]
+
+    def test_a_child_registered_before_their_guarantor_comes_back_answered_for(
+        self, client, admin, library, db
+    ):
+        """The child holds the lower id, so a plain insert would name a guarantor not yet in (ticket 885)."""
+        child = Patron(card_number="C1", surname="Kern", given_names="Lena")
+        db.add(child)
+        db.flush()
+        parent = Patron(card_number="C2", surname="Kern", given_names="Anna")
+        db.add(parent)
+        db.flush()
+        child.guarantor_id = parent.id
+        db.commit()
+        data = client.get("/api/backup", headers=admin["headers"]).content
+
+        restored = client.post(
+            "/api/backup/restore",
+            params={"confirm": True},
+            files={"file": ("backup.zip", data, "application/zip")},
+            headers=admin["headers"],
+        )
+
+        db.expire_all()
+        kept = {row.card_number: row for row in db.query(Patron)}
+        assert (restored.status_code, kept["C1"].guarantor_id) == (200, kept["C2"].id)
 
     def test_the_tags_on_a_book_come_back(self, client, admin, library, db):
         data = client.get("/api/backup", headers=admin["headers"]).content

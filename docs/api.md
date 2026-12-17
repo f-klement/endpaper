@@ -106,7 +106,7 @@ is discarded, and only a token naming a test account does. See [security.md](sec
 | GET | `/api/books/duplicates` | user | Books that look like the same work |
 | GET | `/api/books/trash` | user | What the caller has deleted and could put back |
 | DELETE | `/api/books/trash` | user | Deletes for good every book in the trash the caller added, and an admin also every one with no recorded adder; leaves the rest. Returns `{purged}`, counting only those destroyed |
-| POST | `/api/books/merge` | user | Fold several entries into one. **409** when an entry other than `keep_id` was added by another member or by nobody and the caller is not an admin: nothing is merged. **409** also when Postgres aborted the merge to break a deadlock with another change to the same Books: nothing is merged, and the same request can be sent again. **409** `code: held_twice` when two of the entries are each put aside for a live pickup, or one is put aside and another on loan: nothing is merged. **409** `code: copy_on_loan` when an entry other than `keep_id` is out on loan, or went out while the merge ran: keep that one, or return it first |
+| POST | `/api/books/merge` | user | Fold several entries into one. **409** when an entry other than `keep_id` was added by another member or by nobody and the caller is not an admin: nothing is merged. **409** also when Postgres aborted the merge to break a deadlock with another change to the same Books: nothing is merged, and the same request can be sent again. **409** `code: held_twice` when two of the entries are each put aside for a live pickup, or one is put aside and another on loan: nothing is merged. **409** `code: copy_on_loan` when an entry other than `keep_id` is out on loan, or went out while the merge ran: keep that one, or return it first. **409** `code: record_set_book` when any entry is a vendor's licensed ebook: nothing is merged |
 | POST | `/api/books/bulk` | user | One verb applied to a selection of books |
 | POST | `/api/books/covers/backfill?after_id=` | user | Fetch and store the covers of books that have none. Bounded per run: send the reply's `next_after_id` back to carry on, and it returns 0 at the end. `after_id` is 0 to 2^63-1; outside that is a **422** |
 | GET | `/api/books/{id}` | read | **404** if absent *or* invisible |
@@ -128,7 +128,7 @@ is discarded, and only a token naming a test account does. See [security.md](sec
 | POST | `/api/books/{id}/enrich` | write | Fill gaps from Google Books |
 | GET | `/api/books/{id}/enrich/candidates` | read | Other editions, for picking the right one |
 | GET | `/api/books/{id}/copies` | read | Every copy of this title the caller may see, this one included |
-| POST | `/api/books/{id}/copies` | write | Record another copy of it. **201** |
+| POST | `/api/books/{id}/copies` | write | Record another copy of it. **201**. **409** `code: record_set_book` for a vendor's licensed ebook: the library's own copy is a book of its own |
 
 "read" and "write" are the access rules in [security.md](security.md): read means the book
 is public or yours; write additionally means public books are a shared shelf any member may
@@ -1321,7 +1321,7 @@ likes, including one outside the covers directory.
 | POST | `/api/loans/requests/{id}/approve` | **admin** | Puts the copy aside for the borrower asked for and lends nothing; optional body `acknowledge_not_lendable`. **409** `code: request_closed` once closed, also when another answer closed it meanwhile, `code: copy_taken_meanwhile` if the copy is out or put aside, or any refusal of `POST /api/loans` |
 | POST | `/api/loans/requests/{id}/decline` | **admin** | Closes it; nothing is lent |
 | POST | `/api/loans/requests/{id}/cancel` | user | Its requester alone: **404** for another member, **403** for an admin |
-| PUT | `/api/loans/{id}/return` | user | **400** if already returned |
+| PUT | `/api/loans/{id}/return` | user | Answers the loan with `held`, true where the return put the copy aside for the first patron in its title's queue, so it goes to the hold desk rather than its shelf. **400** if already returned |
 | GET | `/api/loans/{id}/replacement` | as the declare below | What declaring it lost would charge with no amount typed: `amount_minor`, its `source` (`price` or `default`) and `processing_minor`, each null where nothing would be charged. Writes nothing |
 | POST | `/api/loans/{id}/lost` | admin, or any joined station whoever enrolled it; in a household also the lender | Declare an open loan lost: it closes with `returned_at` and `lost_at` at one instant, the overdue fee is frozen, the patron is charged the replacement and the processing fee (`fees` in `data-model.md`), and the copy becomes `lost`. Optional body `amount_minor`: a number charges that replacement as typed, null charges none; only an admin in their own session sends it, **403** at a station or for a household lender, **422** past the fee cap, **409** `fees_not_in_force` where fees are off or the borrower is no patron. **409** `code: not_out` once closed |
 | POST | `/api/loans/desk/lost` | as the declare above, so any joined station | Declare lost the open loan on the copy a desk scan names, `{scanned}` or `{book_id}` as at the desk's return: a station lists no loans, so this is its door to a declare (Q233). No amount is taken; the computed replacement is charged. Answers the desk's `done` with the copy, or `choose` where the scan names several copies out. **409** `code: not_out` for a copy on the shelf, **404** for a lost copy and, at a station, a private one; **400** for a code that reads as nothing. **403** for a member in their own session in library mode, before the code is read |
@@ -1766,7 +1766,7 @@ private Book is **404**.
 | GET | `/api/digital-copies/store` | `configured`: whether the operator mounted a lending store. Never the path |
 | GET | `/api/digital-copies` | One page of the files on Books the admin may see, by Book id |
 | GET | `/api/digital-copies/{book_id}` | The Book's file, its `rights`, `lendable` and `concurrent_loans` (null for no limit, 0 with no basis). **404** where it has none |
-| PUT | `/api/digital-copies/{book_id}` | Record the ebook's `store_path` and its `rights`: a `basis` of `public_domain`, `open_licence` with its `licence_id`, `own_work`, or `licensed` with its `copies_held`. A changed basis is attested by the caller. Null `rights` records the file and leaves it not lendable. **409**, writing nothing, with `code`: `no_lending_store`, `not_an_ebook`, `outside_the_store`, `not_epub_or_pdf` or `no_such_file_in_the_store` |
+| PUT | `/api/digital-copies/{book_id}` | Record the ebook's `store_path` and its `rights`: a `basis` of `public_domain`, `open_licence` with its `licence_id`, `own_work`, or `licensed` with its `copies_held`. A changed basis is attested by the caller. Null `rights` records the file and leaves it not lendable. **409**, writing nothing, with `code`: `no_lending_store`, `not_an_ebook`, `outside_the_store`, `not_epub_or_pdf`, `no_such_file_in_the_store`, or `record_set_book` for a vendor's licensed ebook, whose file the vendor holds |
 | DELETE | `/api/digital-copies/{book_id}` | Stop lending the file; the store keeps it. **404** where there is none |
 
 ### Readium LCP
@@ -2468,6 +2468,7 @@ evaluated on the server, so a publish row left on while library mode is off serv
 | GET | `/api/public/books/{book_id}/availability` | **public** | `on_shelf`, `on_loan` or `not_for_loan` for the title (`not_for_loan` when every such copy is on a reserved shelf), any copy the library owns and has in counting as on the shelf, an ebook or an audiobook file as much as a printed copy: the copies the catalogue in the building counts. **404** while its own switch is off, and for every reason the record route gives one |
 | POST | `/api/public/visits` | **public** | Counts one virtual visit (HRS7) and answers 204 with no body. Counts nothing when `Sec-Fetch-Site` is present and not `same-origin`, so another site's page cannot post it. Behind the same switches and rate limit. **A script can still raise the figure** within that limit: it is a count of page loads, not of people |
 | GET | `/api/public/new` | **public** | "New on the shelf": the latest 24 titles the catalogue shows, newest id first, one row per title as the listing has. No date: ordered by the published id, which is the insert order, never by `added_at`. **404** while its own switch is off (on by default), as for the catalogue unpublished |
+| GET | `/api/public/news` | **public** | Library news, newest first, at most ten: `PublicNewsItemOut` with `id`, `title`, `body` and `published_at`. Every item an admin wrote, whether or not it shows on the Lectern too. Behind the publish gate and no switch of its own |
 | GET | `/api/public/numbers` | **public** | "The library in numbers": the ended years with a yearly return, newest first, from the first year the tallies counted or an admin typed a figure. **404** while its own switch is off, as for the catalogue unpublished |
 | GET | `/api/public/numbers/{year}` | **public** | One ended year's ISO 2789 core lines as its return files them: key, value, whether the value covers the whole year, and `fewer_than`, set where active users are fewer than five and sent then in place of the count. No title, patron or money line. **404** for the year in progress, a year before anything counted, and while the switch is off |
 | GET | `/sru` | **public** | The SRU base URL. Same switches plus its own, same rate limit. Not in the OpenAPI schema |
@@ -2532,6 +2533,19 @@ not trusted. See [security.md](security.md).
 Unless indexing is separately allowed, every response carries `X-Robots-Tag: noindex,
 nofollow` and `/robots.txt` disallows everything.
 
+### Library news
+
+An admin writes the news the public catalogue shows (ticket 884). Each item shows on the
+Lectern too only where `on_lectern` is true, which is off by default. Admin only, and **404**
+outside library mode.
+
+| Method | Path | Access | Notes |
+|---|---|---|---|
+| GET | `/api/news` | admin | `NewsItemOut[]`, every item newest first, those past what readers are shown included |
+| POST | `/api/news` | admin | `NewsItemIn`: `title` (one line, up to 120 characters), `body` (up to 2000) and `on_lectern`. **201** |
+| PUT | `/api/news/{news_id}` | admin | The item whole. It keeps its place, since `published_at` is not changed. **404** for no item |
+| DELETE | `/api/news/{news_id}` | admin | **204**; gone from both screens. **404** for no item |
+
 ### The catalogue in the building
 
 The public catalogue as a reader standing in the library sees it, with where to find each
@@ -2544,6 +2558,7 @@ and on the Lectern, the catalogue terminal for visitors.
 | GET | `/api/visit/books` | member, joined station or joined Lectern | A row per title, as the public listing has. The public listing's filters, sorts and paging, and `copy_in=true` for the titles with an owned copy in now. **404** outside library mode |
 | GET | `/api/visit/books/{book_id}` | member, joined station or joined Lectern | One record. **404** for a book that is private, trashed or absent, whoever asks |
 | GET | `/api/visit/pass` | joined Lectern | `LecternPassOut`: the Lectern's `label` and `ends_at`, when its pass ends. **401** to a station or a member's session, which hold no pass |
+| GET | `/api/visit/news` | member or joined Lectern | `PublicNewsItemOut[]`: the library news an admin marked for the Lectern, newest first, at most ten (ticket 884) |
 
 The rows are the public catalogue's for every caller, a member's own session included, so a
 member's private Book is absent here even to that member. The payload is `VisitBookOut`:

@@ -145,6 +145,10 @@ WITHHELD: dict[str, str] = {
         "the number stamped or written in this library's copy before the app, "
         "which names the object as its label does, for the same reason (ticket 830)"
     ),
+    "last_seen_at": (
+        "when this library's stocktake last saw its copy on a shelf, which is how "
+        "it keeps its own stock rather than a fact about the work (ticket 866)"
+    ),
     # ── Facts about the transaction ───────────────────────────────────────
     "purchase_price_minor": "what the household paid",
     "purchase_currency": "which currency the household paid in",

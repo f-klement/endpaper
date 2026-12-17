@@ -28,6 +28,7 @@ from tests.routers.test_loans import (
     _labelled,
     _register_patron,
     _station_for,
+    lend_due_then,
     library_mode,
 )
 
@@ -60,10 +61,10 @@ def book(admin, make_book) -> dict:
 
 
 def _lend(client, headers, book: dict, patron: dict, due: datetime = FEE_DUE) -> dict:
-    res = client.post(
-        "/api/loans",
-        json={"book_id": book["id"], "loaned_to_patron_id": patron["id"], "due_at": due.isoformat()},
-        headers=headers,
+    res = lend_due_then(
+        client,
+        {"book_id": book["id"], "loaned_to_patron_id": patron["id"], "due_at": due.isoformat()},
+        headers,
     )
     assert res.status_code == 201, res.text
     return res.json()

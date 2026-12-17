@@ -566,7 +566,7 @@ class TestEveryVisitRouteIsGated:
         ]
 
     def test_there_are_routes_to_check(self):
-        assert len(self._module_routes()) == 4
+        assert len(self._module_routes()) == 5
 
     def test_every_route_carries_the_gate(self):
         ungated = [
@@ -576,9 +576,12 @@ class TestEveryVisitRouteIsGated:
         ]
         assert ungated == []
 
-    def test_every_route_but_the_lecterns_own_two_is_one_a_station_may_call(self):
+    def test_every_route_but_the_lecterns_own_three_is_one_a_station_may_call(self):
+        """The news is the Lectern's own screen (owner, Q402 amended): it serves
+        the items marked for the Lectern, and a station's catalogue never shows it,
+        so a station's token is answered 401 there as at the pass."""
         unmarked = [route.path for route in self._module_routes() if not is_station_route(route.endpoint)]
-        assert unmarked == [f"{VISIT_PREFIX}/pass", f"{VISIT_PREFIX}/requests"]
+        assert unmarked == [f"{VISIT_PREFIX}/pass", f"{VISIT_PREFIX}/news", f"{VISIT_PREFIX}/requests"]
 
     def test_the_one_write_is_the_typed_card_request(self):
         writing = [

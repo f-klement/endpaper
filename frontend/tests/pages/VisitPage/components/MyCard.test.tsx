@@ -217,6 +217,29 @@ describe("My card at a Lectern", () => {
     ).toEqual([]);
   });
 
+  it("draws no purchase suggestions where the library takes them", async () => {
+    // The flags held before the first render, so the suggestions would draw
+    // in the same render as the card.
+    const queryClient = keepingClient();
+    queryClient.setQueryData(["/api/settings/features"], {
+      default_locale: "en",
+      goodreads_lookup_enabled: false,
+      library_mode: true,
+      purchase_suggestions_taken: true,
+    });
+    renderCard({ queryClient });
+
+    signIn();
+
+    expect(await screen.findByText("Card ending 4711")).toBeInTheDocument();
+    expect(
+      screen.queryByRole("heading", { name: "Suggest a title" }),
+    ).toBeNull();
+    expect(
+      api.calls.filter((call) => call.url.includes("/suggestions")),
+    ).toEqual([]);
+  });
+
   it("offers no switch of the patron's mails", async () => {
     renderCard();
 

@@ -68,6 +68,7 @@ from models import (
     PatronListEntry,
     PatronSession,
     Pickup,
+    PurchaseSuggestion,
     RecordReport,
     Refund,
 )
@@ -84,9 +85,11 @@ from ratelimit import (
     patron_reset_request_limiter,
     patron_sign_in_failure_limiter,
     record_report_limiter,
+    suggestion_limiter,
 )
 from refusals import refuses
 from routers.auth import post_mail
+from routers.purchase_suggestions import own_suggestions, suggestions_taken
 from schemas import (
     PatronCardLoanOut,
     PatronCardOut,
@@ -98,6 +101,8 @@ from schemas import (
     PatronFeeOut,
     PatronFeeTermsOut,
     PatronForgetting,
+    PatronGuaranteedListOut,
+    PatronGuaranteedOut,
     PatronHoldDates,
     PatronHoldOut,
     PatronHoldsOut,
@@ -122,6 +127,7 @@ from schemas import (
     PatronSignIn,
     RecordReportIn,
 )
+from schemas.purchase_suggestion import OwnSuggestionOut, OwnSuggestionsOut, SuggestionIn
 from shelf import Shelf, titles_listed_by
 
 logger = logging.getLogger("endpaper.auth")
@@ -898,6 +904,44 @@ def patron_fees(signed_in: SignedInAs, db: DbSession) -> PatronOwnFeesOut:
     )
 
 
+@session_router.get("/guaranteed", response_model=PatronGuaranteedListOut, dependencies=[Depends(_at_home)])
+def patron_guaranteed(signed_in: SignedInAs, db: DbSession) -> PatronGuaranteedListOut:
+    """Each patron the signed in patron answers for (ticket 885, owner Q403):
+    their first name, their open loans and their open fees.
+
+    **Only those whose `guarantor_id` names the session's patron**, read off
+    the session and never the request, and nothing of them past the loans and
+    the fees (`PatronGuaranteedOut`). Loans through `Loans.lent_to_patron` and
+    fee titles through `Shelf.charged_to_patron`, each keyed by the child, as
+    the child's own card reads them. The guarantor pays at the desk; nothing
+    here writes. **At home only** (`_at_home`): a Lectern stands in a public
+    room, and the child's debt is not the room's to read.
+    """
+    at = now()
+    code = fees.currency(db)
+    return PatronGuaranteedListOut(
+        currency=code,
+        currency_exponent=None if code is None else EXPONENTS[code],
+        guaranteed=[_guaranteed_out(db, child, at) for child in patrons.children_of(db, signed_in[1].id)],
+    )
+
+
+def _guaranteed_out(db: Session, child: Patron, at: datetime) -> PatronGuaranteedOut:
+    """One child's open loans and open fees, as `patron_guaranteed` serves them."""
+    terms = _terms_by_shelf(db, child)
+    out, _ = (
+        Loans.lent_to_patron(db, child.id).open().page(0, CARD_LOANS_MAX, Loan.due_at.asc(), Loan.id.asc())
+    )
+    # Open fees alone: what was paid off is the child's history, not a debt to answer for.
+    owing = [row for row in fees.balance(db, child.id) if row.owed_minor > 0]
+    return PatronGuaranteedOut(
+        name=_first_name(child),
+        loans=[_card_loan(db, loan, terms(loan.book.collection_id), at) for loan in out],
+        fees=_fees_out(db, child.id, owing),
+        owed_minor=fees.total_owed(owing),
+    )
+
+
 def _fees_out(db: Session, patron_id: int, owing: list[fees.Owing]) -> list[PatronFeeOut]:
     """Each fee as the patron reads it, titled through `Shelf.charged_to_patron`. Three statements."""
     due = fees.refund_due(db, [row.fee.id for row in owing])
@@ -1132,6 +1176,40 @@ def patron_report_a_problem(payload: RecordReportIn, signed_in: SignedInAs, db: 
     book = _public_copy(db, payload.book_id)
     db.add(RecordReport(book_id=book.id, patron_id=patron.id, body=payload.body, reported_at=now()))
     db.commit()
+
+
+@session_router.get(
+    "/suggestions",
+    response_model=OwnSuggestionsOut,
+    dependencies=[Depends(suggestions_taken), Depends(_at_home)],
+)
+def patron_suggestions(signed_in: SignedInAs, db: DbSession) -> OwnSuggestionsOut:
+    """The titles the signed in patron suggested the library buy, latest first, with their state (Q401)."""
+    return OwnSuggestionsOut(suggestions=own_suggestions(db, signed_in[1].id))
+
+
+@session_router.post(
+    "/suggestions",
+    response_model=OwnSuggestionOut,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(suggestions_taken), Depends(_at_home)],
+)
+def patron_suggest(payload: SuggestionIn, signed_in: SignedInAs, db: DbSession) -> OwnSuggestionOut:
+    """Suggest a title for the library to buy (ticket 879), from home alone.
+
+    **403 at a Lectern**, both routes: the page offers the form at home only,
+    and a session left open in a public room must not send in the patron's
+    name. **Stored as tidied text and never as a `Book`**, so nothing reaches
+    the catalogue. Staff decide it under the Maintain page
+    (`routers/purchase_suggestions.py`). 429 past `ratelimit.SUGGESTION_LIMIT`,
+    counted first.
+    """
+    patron = signed_in[1]
+    suggestion_limiter.check(f"patron:{patron.id}")
+    row = PurchaseSuggestion(patron_id=patron.id, **payload.model_dump(), suggested_at=now())
+    db.add(row)
+    db.commit()
+    return OwnSuggestionOut.model_validate(row, from_attributes=True)
 
 
 @session_router.get("/holds", response_model=PatronHoldsOut)

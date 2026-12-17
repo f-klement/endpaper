@@ -23,7 +23,9 @@ import { whileStorageRefuses } from "../../storageRefusal";
 import {
   CollectionAccess,
   OwnershipStatus,
+  StocktakeMatch,
   type StocktakeCandidateOut,
+  type StocktakeCopyOut,
   type StocktakeOut,
   type StocktakeReportOut,
   type StocktakeSightingsIn,
@@ -913,6 +915,121 @@ describe("marking a copy lost or found from a walk", () => {
 
     expect(
       await screen.findByText("Only a copy on the shelf can be marked lost."),
+    ).toBeInTheDocument();
+  });
+});
+
+const seenOut = (copy: Partial<StocktakeCopyOut>) => ({
+  seen_while_out: [
+    {
+      book_id: 4,
+      title: "Out one",
+      matched_by: StocktakeMatch.label,
+      loan_id: 7,
+      ...copy,
+    },
+  ],
+});
+
+const returnButton = (line: HTMLElement) =>
+  within(line).queryByRole("button", { name: "Return it now" });
+
+describe("returning a copy seen while out", () => {
+  const SEEN_WHILE_OUT =
+    "Seen here, though recorded as on loan: a return never recorded";
+  const RETURN = "/api/loans/7/return";
+
+  it("returns the loan the walk saw by its id and reads the walk again", async () => {
+    withReport(seenOut({}));
+    api.on(RETURN, { body: { id: 7, book_id: 4, held: false } }, "PUT");
+    renderWalk();
+    const [line] = await list(SEEN_WHILE_OUT);
+    const reads = () =>
+      api.calls.filter(
+        (call) =>
+          call.method === "GET" && call.url.endsWith("/api/stocktakes/3"),
+      ).length;
+    const before = reads();
+
+    await userEvent.setup().click(returnButton(line!)!);
+
+    await waitFor(() => expect(reads()).toBeGreaterThan(before));
+    expect(api.lastCall(RETURN, "PUT")).toBeDefined();
+  });
+
+  it("says on a closed walk's frozen list that the copy came back", async () => {
+    withReport(seenOut({}), true);
+    api.on(RETURN, { body: { id: 7, book_id: 4, held: false } }, "PUT");
+    renderWalk();
+    const [line] = await list(SEEN_WHILE_OUT);
+
+    await userEvent.setup().click(returnButton(line!)!);
+
+    expect(await within(line!).findByText("Returned")).toBeInTheDocument();
+    expect(returnButton(line!)).not.toBeInTheDocument();
+  });
+
+  it("tells the walker a copy returned for a hold goes to Pickups", async () => {
+    withReport(seenOut({}), true);
+    api.on(RETURN, { body: { id: 7, book_id: 4, held: true } }, "PUT");
+    renderWalk();
+    const [line] = await list(SEEN_WHILE_OUT);
+
+    await userEvent.setup().click(returnButton(line!)!);
+
+    expect(
+      await within(line!).findByText(
+        "Returned and put aside for a hold: take it to Pickups",
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it("offers no return on a copy an ISBN named, only its label to check", async () => {
+    withReport(seenOut({ matched_by: StocktakeMatch.isbn, loan_id: null }));
+    renderWalk();
+    const [line] = await list(SEEN_WHILE_OUT);
+
+    expect(
+      within(line!).getByText("Matched by ISBN, check the label"),
+    ).toBeInTheDocument();
+    expect(returnButton(line!)).not.toBeInTheDocument();
+  });
+
+  it("offers no return once the loan the walk saw has closed", async () => {
+    withReport(seenOut({ loan_id: null }), true);
+    renderWalk();
+    const [line] = await list(SEEN_WHILE_OUT);
+
+    expect(returnButton(line!)).not.toBeInTheDocument();
+  });
+
+  it("offers no return on a copy missing or out on loan", async () => {
+    withReport({
+      missing: [{ book_id: 1, title: "Missing one", loan_id: 7 }],
+      on_loan: [{ book_id: 2, title: "Lent one", loan_id: 8 }],
+    });
+    renderWalk();
+
+    await list("Missing: expected here and not seen");
+    expect(
+      screen.queryByRole("button", { name: "Return it now" }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("shows a return refused", async () => {
+    withReport(seenOut({}));
+    api.on(
+      RETURN,
+      { status: 400, body: { detail: "Loan already returned" } },
+      "PUT",
+    );
+    renderWalk();
+    const [line] = await list(SEEN_WHILE_OUT);
+
+    await userEvent.setup().click(returnButton(line!)!);
+
+    expect(
+      await screen.findByText("Loan already returned"),
     ).toBeInTheDocument();
   });
 });

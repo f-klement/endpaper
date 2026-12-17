@@ -1,7 +1,8 @@
 /**
  * The maintenance page: a scan resolves to copies, one opens its record in
  * maintenance, several are a pick, none is said and creates nothing. Under the
- * scan field, the reports patrons sent about records.
+ * scan field, the reports patrons sent about records and the titles they
+ * suggest the library buy.
  */
 
 import { screen, waitFor, within } from "@testing-library/react";
@@ -12,6 +13,7 @@ import { getGetFeatureFlagsQueryKey } from "../../../src/api/generated/endpoints
 import type {
   DeskCopyOut,
   RecordReportOut,
+  SuggestionOut,
 } from "../../../src/api/generated/model";
 import { mint } from "../../../src/lib/accession";
 import MaintainPage from "../../../src/pages/MaintainPage";
@@ -128,12 +130,13 @@ describe("MaintainPage", () => {
   });
 });
 
-function features(libraryMode: boolean) {
+function features(libraryMode: boolean, suggestionsTaken = false) {
   api.on("/api/settings/features", {
     body: {
       default_locale: "en",
       goodreads_lookup_enabled: false,
       library_mode: libraryMode,
+      purchase_suggestions_taken: suggestionsTaken,
     },
   });
 }
@@ -286,6 +289,115 @@ describe("MaintainPage, the reports patrons sent", () => {
     expect(api.lastCall(REPORTS)).toBeUndefined();
     expect(
       screen.queryByRole("heading", { name: "Reported by patrons" }),
+    ).not.toBeInTheDocument();
+  });
+});
+
+function suggestion(overrides: Partial<SuggestionOut> = {}): SuggestionOut {
+  return {
+    id: 1,
+    title: "The Dispossessed",
+    author: "Ursula K. Le Guin",
+    note: "For the reading group.",
+    state: "suggested",
+    surname: "Lovelace",
+    given_names: "Ada",
+    card_last_four: "7895",
+    card_number: null,
+    suggested_at: "2026-12-01T09:00:00Z",
+    decided_at: null,
+    ...overrides,
+  };
+}
+
+const SUGGESTIONS = "/api/purchase-suggestions";
+
+/** The labels of the buttons a row offers, in order. */
+function buttonsOf(row: HTMLElement | undefined): (string | null)[] {
+  const buttons = within(row!).getAllByRole("button");
+  return buttons.map((button) => button.textContent);
+}
+
+describe("MaintainPage, the titles patrons suggest buying", () => {
+  it("lists each suggestion with its note and patron, an accepted one offering only order and decline", async () => {
+    features(true, true);
+    api.on(REPORTS, { body: [] });
+    api.on(SUGGESTIONS, {
+      body: [
+        suggestion(),
+        suggestion({ id: 2, title: "Dune", author: null, state: "accepted" }),
+      ],
+    });
+    renderWithProviders(<MaintainPage />, { route: "/maintain" });
+
+    const rows = await screen.findAllByRole("listitem");
+    expect(rows[0]).toHaveTextContent("The Dispossessed · Ursula K. Le Guin");
+    expect(rows[0]).toHaveTextContent("For the reading group.");
+    expect(rows[0]).toHaveTextContent("Lovelace, Ada · Card ending 7895");
+    expect(buttonsOf(rows[0])).toEqual(["Accept", "Ordered", "Decline"]);
+    expect(buttonsOf(rows[1])).toEqual(["Ordered", "Decline"]);
+    expect(rows[1]).toHaveTextContent("Accepted");
+  });
+
+  it("sends the decision and asks for the list again, which drops a declined one", async () => {
+    features(true, true);
+    api.on(REPORTS, { body: [] });
+    const decided = () => api.lastCall(`${SUGGESTIONS}/4`, "PUT");
+    api.on(SUGGESTIONS, async () => ({
+      body: decided() ? [] : [suggestion({ id: 4 })],
+    }));
+    api.on(
+      `${SUGGESTIONS}/4`,
+      { body: suggestion({ id: 4, state: "declined" }) },
+      "PUT",
+    );
+    renderWithProviders(<MaintainPage />, { route: "/maintain" });
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Decline" }),
+    );
+
+    expect(decided()?.body).toEqual({ state: "declined" });
+    await waitFor(() =>
+      expect(screen.queryByRole("listitem")).not.toBeInTheDocument(),
+    );
+  });
+
+  it("says try again when a decision is refused", async () => {
+    features(true, true);
+    api.on(REPORTS, { body: [] });
+    api.on(SUGGESTIONS, { body: [suggestion({ id: 4 })] });
+    api.on(
+      `${SUGGESTIONS}/4`,
+      { status: 500, body: { detail: "Boom" } },
+      "PUT",
+    );
+    renderWithProviders(<MaintainPage />, { route: "/maintain" });
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Accept" }),
+    );
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "The suggestion could not be decided. Try again.",
+    );
+  });
+
+  it("asks for no suggestions while the library takes none", async () => {
+    features(true, false);
+    api.on(REPORTS, { body: [] });
+    const { queryClient } = renderWithProviders(<MaintainPage />, {
+      route: "/maintain",
+    });
+    await waitFor(() =>
+      expect(
+        queryClient.getQueryData<{ library_mode: boolean }>(
+          getGetFeatureFlagsQueryKey(),
+        )?.library_mode,
+      ).toBe(true),
+    );
+
+    expect(api.lastCall(SUGGESTIONS)).toBeUndefined();
+    expect(
+      screen.queryByRole("heading", { name: "Suggested for purchase" }),
     ).not.toBeInTheDocument();
   });
 });

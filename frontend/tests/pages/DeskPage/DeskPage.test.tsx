@@ -678,6 +678,211 @@ describe("DeskPage", () => {
     });
   });
 
+  it("sends the due date picked with a check out, as the day's last second", async () => {
+    api.on("/api/loans/desk/checkout", {
+      body: { outcome: "done", copies: [copy({ is_out: true })] },
+    });
+    await checkout();
+    const user = userEvent.setup();
+    await user.type(screen.getByLabelText("Library card"), "C1");
+    // Clicking into the date moves the focus, which commits the card typed.
+    const due = screen.getByLabelText("Due date, if not the usual one");
+    await user.click(due);
+    fireEvent.change(due, {
+      target: { value: "2026-12-10" },
+    });
+    await scan(ISBN);
+
+    await screen.findByText("Out");
+    expect(api.lastCall("/api/loans/desk/checkout", "POST")?.body).toEqual(
+      expect.objectContaining({
+        card_number: "C1",
+        due_at: new Date("2026-12-10T23:59:59").toISOString(),
+      }),
+    );
+  });
+
+  it("lends a wedge scan typed a second after a full date to that date", async () => {
+    api.on("/api/loans/desk/checkout", {
+      body: { outcome: "done", copies: [copy({ is_out: true })] },
+    });
+    await checkout();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      wedge(CARD);
+      const due = screen.getByLabelText("Due date, if not the usual one");
+      due.focus();
+      // Typed, not picked: a pick hands the focus on at once.
+      fireEvent.keyDown(due, { key: "0" });
+      fireEvent.change(due, { target: { value: "2026-12-10" } });
+      act(() => {
+        vi.advanceTimersByTime(1000);
+      });
+      // A wedge types where the focus is: no click on the code field.
+      expect(screen.getByLabelText("Accession number or ISBN")).toHaveFocus();
+      wedge(ISBN);
+
+      await vi.waitFor(() =>
+        expect(api.lastCall("/api/loans/desk/checkout", "POST")?.body).toEqual(
+          expect.objectContaining({
+            scanned: ISBN,
+            due_at: new Date("2026-12-10T23:59:59").toISOString(),
+          }),
+        ),
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps the focus in the due date while a day of it is retyped", async () => {
+    await checkout();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const due = screen.getByLabelText("Due date, if not the usual one");
+      due.focus();
+      fireEvent.change(due, { target: { value: "2026-12-10" } });
+      act(() => {
+        vi.advanceTimersByTime(5000);
+      });
+      due.focus();
+      // Retyping the 15th: the first digit already makes a full date.
+      fireEvent.keyDown(due, { key: "1" });
+      fireEvent.change(due, { target: { value: "2026-12-01" } });
+      act(() => {
+        vi.advanceTimersByTime(900);
+      });
+      fireEvent.keyDown(due, { key: "5" });
+      fireEvent.change(due, { target: { value: "2026-12-15" } });
+      act(() => {
+        vi.advanceTimersByTime(900);
+      });
+
+      expect(due).toHaveFocus();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps the focus in a typed due date while a key moves between its segments", async () => {
+    await checkout();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const due = screen.getByLabelText("Due date, if not the usual one");
+      due.focus();
+      fireEvent.keyDown(due, { key: "0" });
+      fireEvent.change(due, { target: { value: "2026-12-10" } });
+      act(() => {
+        vi.advanceTimersByTime(900);
+      });
+      fireEvent.keyDown(due, { key: "ArrowLeft" });
+      act(() => {
+        vi.advanceTimersByTime(900);
+      });
+
+      expect(due).toHaveFocus();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("leaves the focus where it went when a typed due date settles", async () => {
+    await checkout();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const due = screen.getByLabelText("Due date, if not the usual one");
+      due.focus();
+      fireEvent.keyDown(due, { key: "0" });
+      fireEvent.change(due, { target: { value: "2026-12-10" } });
+      const card = screen.getByLabelText("Library card");
+      card.focus();
+      act(() => {
+        vi.advanceTimersByTime(1000);
+      });
+
+      expect(card).toHaveFocus();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("hands the focus to the code field at once on a due date picked from the calendar", async () => {
+    await checkout();
+    const due = screen.getByLabelText("Due date, if not the usual one");
+    due.focus();
+
+    fireEvent.change(due, { target: { value: "2026-12-10" } });
+
+    expect(screen.getByLabelText("Accession number or ISBN")).toHaveFocus();
+  });
+
+  it("hands the focus on at once on a calendar pick after Enter left the due date", async () => {
+    await checkout();
+    const due = screen.getByLabelText("Due date, if not the usual one");
+    due.focus();
+    // Enter moves the focus on its keydown, so its keyup lands elsewhere.
+    fireEvent.keyDown(due, { key: "Enter" });
+    due.focus();
+
+    fireEvent.change(due, { target: { value: "2026-12-10" } });
+
+    expect(screen.getByLabelText("Accession number or ISBN")).toHaveFocus();
+  });
+
+  it("hands the focus back to the code field on Enter in the due date", async () => {
+    await checkout();
+    const due = screen.getByLabelText("Due date, if not the usual one");
+    due.focus();
+
+    fireEvent.keyDown(due, { key: "Enter" });
+
+    expect(screen.getByLabelText("Accession number or ISBN")).toHaveFocus();
+  });
+
+  it("forgets the day picked once another card is typed", async () => {
+    await checkout();
+    const user = userEvent.setup();
+    await user.type(screen.getByLabelText("Library card"), "C1");
+    const due = screen.getByLabelText("Due date, if not the usual one");
+    await user.click(due);
+    fireEvent.change(due, { target: { value: "2026-12-10" } });
+
+    await user.type(screen.getByLabelText("Library card"), "C2");
+
+    expect(screen.getByLabelText("Due date, if not the usual one")).toHaveValue(
+      "",
+    );
+  });
+
+  it("words a due date refused past the hard due date", async () => {
+    api.on("/api/loans/desk/checkout", {
+      status: 422,
+      body: {
+        detail: [
+          {
+            type: "past_hard_due_date",
+            loc: ["body", "due_at"],
+            msg: "The date is past the hard due date of the borrower's terms.",
+          },
+        ],
+      },
+    });
+    await checkout();
+    const user = userEvent.setup();
+    await user.type(screen.getByLabelText("Library card"), "C1");
+    // Clicking into the date moves the focus, which commits the card typed.
+    const due = screen.getByLabelText("Due date, if not the usual one");
+    await user.click(due);
+    fireEvent.change(due, {
+      target: { value: "2027-06-01" },
+    });
+    await scan(ISBN);
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "past the hard due date of the patron's category",
+    );
+  });
+
   it("acts once on a label the camera keeps reporting", async () => {
     // The camera reports a barcode on every frame it stays in view; acting on
     // each report would renew one loan several times.
@@ -1508,6 +1713,17 @@ describe("holding a patron by a code off their record", () => {
       hold: "the-hold",
     });
     expect(checkouts()).toHaveLength(0);
+  });
+
+  it("hides the due date at check out while a hold is open, since a held scan lends on the terms", async () => {
+    spends();
+    await checkout();
+    await scan(CODE);
+    await screen.findByText(HOLDING);
+
+    expect(
+      screen.queryByLabelText("Due date, if not the usual one"),
+    ).not.toBeInTheDocument();
   });
 
   it("says so where the code was used, ran out or never was", async () => {

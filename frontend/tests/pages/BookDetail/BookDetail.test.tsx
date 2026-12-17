@@ -2048,6 +2048,27 @@ describe("BookDetail accession number", () => {
     ).toHaveTextContent("K-12");
   });
 
+  it("says when a stocktake last saw the copy", async () => {
+    stubLoad({
+      book: { ...numbered(), last_seen_at: "2026-12-03T15:00:00Z" },
+      libraryMode: true,
+    });
+    renderDetail();
+
+    expect(
+      await screen.findByRole("region", { name: "Accession number" }),
+    ).toHaveTextContent("Last seen in a stocktake on December 3, 2026");
+  });
+
+  it("says nothing of a stocktake on a copy none has seen", async () => {
+    stubLoad({ book: numbered(), libraryMode: true });
+    renderDetail();
+
+    expect(
+      await screen.findByRole("region", { name: "Accession number" }),
+    ).not.toHaveTextContent("Last seen");
+  });
+
   it("shows large in German too", async () => {
     stubLoad({ book: numbered(), libraryMode: true });
     renderWithProviders(

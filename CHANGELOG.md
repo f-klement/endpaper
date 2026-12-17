@@ -41,6 +41,13 @@
 - The MARC import reads ISO 2709 (`.mrc`) files as well as MARCXML, converted through the YAZ library the image already ships, with a character set override for records whose leader says the wrong thing.
 - In library mode, a published catalogue gains a new on the shelf page listing the 24 titles added most recently, with no date, linked from the catalogue footer and on by default; an admin turns it off under the public catalogue settings.
 - Experimental OpenAthens sign in for library patrons, through OpenAthens' API connector: a patron signs in with their library account, and OpenAthens is told a pseudonym and the patron's category, nothing else.
+- A vendor record set's ebooks appear in the public catalogue and the Lectern only once the set is published, and over SRU or OAI only once that door is open too; closing a set tombstones its records for harvesters.
+- Library news: an admin writes news for the public catalogue, each item also shown on the Lectern when ticked.
+- Patrons can suggest a title for the library to buy from their account, and staff accept, order or decline each on the Maintain page; behind a library setting, off by default.
+- A stocktake records when each copy was last seen, shown beside its accession number, and a copy seen on the shelf while recorded on loan can be returned with one click from the report, which says when the copy is put aside for a hold.
+- A stocktake's close no longer returns a claimed loan that was opened during the walk.
+- The desk can pick a due date at checkout and change the due date of a loan already out, never before today nor past the hard due date of the patron's category; the book page's lend keeps the same bounds, and every change of a due date is kept with who made it.
+- A child patron can name a guarantor, another patron, who reads the child's loans and fees in their own account, pays them at the desk and receives the child's notices; a pickup notice goes to the child's own address where they have one.
 
 ## v0.23.0
 

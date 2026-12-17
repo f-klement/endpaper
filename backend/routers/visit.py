@@ -66,7 +66,8 @@ from ratelimit import (
     visit_limiter,
 )
 from refusals import refuses
-from schemas import LecternPassOut, LecternRequestIn, Page, PublicBookSort, VisitBookOut
+from routers.news import news_for_readers
+from schemas import LecternPassOut, LecternRequestIn, Page, PublicBookSort, PublicNewsItemOut, VisitBookOut
 from serialisation import books_to_visit_out
 from shelf import BookFilters, Loading, Shelf, order_for
 
@@ -108,6 +109,14 @@ def get_visit_pass(caller: Annotated[VisitCaller, Depends(visiting_device)]) -> 
     if lectern is None or lectern.expires_at is None:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Only a Lectern holds a pass.")
     return LecternPassOut(label=lectern.label, ends_at=lectern.expires_at)
+
+
+@router.get("/news", response_model=list[PublicNewsItemOut], summary="The library's news for the Lectern")
+def list_visit_news(db: DbSession) -> list[PublicNewsItemOut]:
+    """The items an admin marked for the Lectern, newest first (owner, Q402
+    amended): an item is the public catalogue's alone unless so marked. In
+    library mode whether or not the catalogue is published, as every route here."""
+    return news_for_readers(db, lectern=True)
 
 
 @router.get(

@@ -103,7 +103,7 @@ from fastapi import APIRouter
 from fastapi.routing import APIRoute
 from pydantic import BaseModel, Field, TypeAdapter, ValidationError
 from pydantic.fields import FieldInfo
-from sqlalchemy import Column, Integer
+from sqlalchemy import Column, Integer, Table
 
 import catalogue
 import models
@@ -162,6 +162,17 @@ _UNBOUNDED_OK = frozenset({"BulkRequest.value"})
 #: cannot see that `BookCreate.isbn` and `BookMatch.isbn13` are the same
 #: column.
 _COLUMN_FOR_FIELD = {"isbn13": "isbn"}
+
+#: A request body writing a table other than `books`, and that table.
+#:
+#: Rules 2 and 3 otherwise read a field named like a `Book` column as that
+#: column, so `NewsItemIn.title`, which writes `news_items.title`, was compared
+#: with the book bodies' `title` as if one column had two bounds. A body named
+#: here is read against its own table and keyed `table.column`, so both rules
+#: still cover it. A body writing another table that is missing here is read as
+#: a `Book` body: it is reported where it disagrees with one, and passes where
+#: it agrees.
+_TABLE_FOR_BODY: Final[dict[str, Table]] = {"NewsItemIn": typing.cast(Table, models.NewsItem.__table__)}
 
 #: Long values a bounded string field has to refuse. Several shapes, because a
 #: `pattern` can bound the alphabet without bounding the length, and one probe
@@ -520,7 +531,8 @@ def _unbounded(models: dict[str, type[BaseModel]]) -> list[str]:
 
 
 def _column_widths() -> dict[str, int]:
-    """Every `Book` column that states a width.
+    """Every `Book` column that states a width, and every column that does of a
+    table `_TABLE_FOR_BODY` names, keyed `table.column`.
 
     Read off the table rather than written down, because a width copied here
     is the same fact stored twice and would agree with the schema forever
@@ -543,27 +555,40 @@ def _column_widths() -> dict[str, int]:
     `BookOut` and `PublicBookOut` are response models.
     """
     widths: dict[str, int] = {}
-    for column in BOOK_COLUMNS.values():
-        length = getattr(column.type, "length", None)
-        if isinstance(length, int):
-            widths[column.name] = length
+    tables = [("", BOOK_COLUMNS), *(_columns_written_by(name) for name in _TABLE_FOR_BODY)]
+    for prefix, columns in tables:
+        for column in columns.values():
+            length = getattr(column.type, "length", None)
+            if isinstance(length, int):
+                widths[prefix + column.name] = length
     return widths
+
+
+def _columns_written_by(model_name: str) -> tuple[str, dict[str, Column[Any]]]:
+    """The key prefix and the columns of the table a request body writes:
+    `books` unless `_TABLE_FOR_BODY` names another, whose columns are keyed
+    `table.column` so they never meet a `Book` column of the same name."""
+    table = _TABLE_FOR_BODY.get(model_name)
+    if table is None:
+        return "", BOOK_COLUMNS
+    return f"{table.name}.", dict(table.c.items())
 
 
 def _column_fields(
     models: dict[str, type[BaseModel]],
 ) -> list[tuple[str, str, str, int | None]]:
     """(model, field, column, stated ceiling) for every string field on a
-    request body that writes a `Book` column."""
+    request body that writes a column of its table (`_columns_written_by`)."""
     rows: list[tuple[str, str, str, int | None]] = []
     for name, model in sorted(models.items()):
+        prefix, columns = _columns_written_by(name)
         for field_name, field in model.model_fields.items():
             if str not in _kinds(field.annotation):
                 continue
             column = _COLUMN_FOR_FIELD.get(field_name, field_name)
-            if column not in BOOK_COLUMNS:
+            if column not in columns:
                 continue
-            rows.append((name, field_name, column, _stated_ceiling(field)))
+            rows.append((name, field_name, prefix + column, _stated_ceiling(field)))
     return rows
 
 
@@ -581,6 +606,7 @@ def _column_numbers(
     """
     rows: list[tuple[str, str, str, str | None]] = []
     for name, model in sorted(models.items()):
+        prefix, columns = _columns_written_by(name)
         for field_name, field in model.model_fields.items():
             kinds = _kinds(field.annotation)
             if not kinds & {int, float} or bool in kinds:
@@ -592,9 +618,9 @@ def _column_numbers(
             if str in kinds:
                 continue
             column = _COLUMN_FOR_FIELD.get(field_name, field_name)
-            if column not in BOOK_COLUMNS:
+            if column not in columns:
                 continue
-            rows.append((name, field_name, column, _stated_range(field)))
+            rows.append((name, field_name, prefix + column, _stated_range(field)))
     return rows
 
 
@@ -826,6 +852,18 @@ class TestEveryFieldARequestBodyCarriesIsBounded:
             assert column in columns, f"{column} is not a Book column"
             assert field_name not in columns, f"{field_name} is already a column"
 
+    def test_every_body_the_table_map_names_writes_a_column_of_its_table(
+        self, bodies: dict[str, type[BaseModel]]
+    ) -> None:
+        """An entry naming no body, or a body none of whose fields is a column
+        of the named table, keeps nothing under the column rules."""
+        for model_name, table in _TABLE_FOR_BODY.items():
+            model = bodies.get(model_name)
+            assert model is not None, f"{model_name} names no request body model"
+            assert set(model.model_fields) & set(table.c.keys()), (
+                f"{model_name} writes no {table.name} column"
+            )
+
 
 #: A bounded list entry, spelled the way `RowIdField` is, because the alias in
 #: a union is the shape that hid a missing bound from the first version of
@@ -1022,6 +1060,20 @@ class TestTheAgreementRuleReportsTheColumnAndNotTheModel:
             ),
         }
         assert _disagreements(pair) == ["isbn: 20 on A.isbn, 40 on B.isbn13"]
+
+    def test_a_same_named_column_of_another_table_is_another_column(self) -> None:
+        """`news_items.title` is not `books.title`: a body `_TABLE_FOR_BODY`
+        sends to its own table states its bound for that table's column, and
+        only another body writing that same column can disagree with it."""
+        news = typing.cast(
+            type[BaseModel],
+            type(
+                "NewsItemIn",
+                (BaseModel,),
+                {"__annotations__": {"title": str | None}, "title": Field(default=None, max_length=120)},
+            ),
+        )
+        assert _disagreements({**self._pair(), "NewsItemIn": news}) == []
 
 
 class TestTheShapesThatEscapedTheFirstDraft:

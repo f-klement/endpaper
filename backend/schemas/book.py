@@ -1017,6 +1017,9 @@ class BookColumns(BaseModel):
     #: merge may put the accession number of a copy it dropped here. Member only,
     #: as `accession` is.
     existing_number: str | None = None
+    #: When a stocktake that saw this copy on a shelf last closed, null until
+    #: one has (`models.Book.last_seen_at`). Member only, as `accession` is.
+    last_seen_at: UtcDateTime | None = None
     #: This copy's own call number, shown in place of the title's class
     #: numbers; null for the usual copy, which has none (`models.Book.call_number`).
     call_number: str | None = None

@@ -2,7 +2,7 @@
  * Data for a patron's own page at home: signing in and out, who is signed in,
  * the idle that ends it (ticket 826, phase 2), their own loans (phase 4), the
  * queues they wait in (ticket 843, phase 5), their own private list (ticket
- * 886), their own fees (ticket 831,
+ * 886), their own purchase suggestions (ticket 879), their own fees (ticket 831,
  * phase 7), and their own contact details (ticket 825, phase 26).
  *
  * **The token is never here.** `api/mutator.ts` holds it, in the tab's
@@ -22,6 +22,7 @@ import {
   getPatronHoldsQueryKey,
   getPatronListQueryKey,
   getPatronLoansQueryKey,
+  getPatronSuggestionsQueryKey,
   usePatronAskEmailChange,
   usePatronCancelHold,
   usePatronCloseDueFeed,
@@ -30,6 +31,7 @@ import {
   usePatronDueFeed,
   usePatronEditContact,
   usePatronFees,
+  usePatronGuaranteed,
   usePatronHolds,
   usePatronLibraryCard,
   usePatronList,
@@ -43,12 +45,16 @@ import {
   usePatronSetNotices,
   usePatronSignIn,
   usePatronSignOut,
+  usePatronSuggest,
+  usePatronSuggestions,
 } from "../../api/generated/endpoints/patron/patron";
 import type {
+  OwnSuggestionOut,
   PatronCardOut,
   PatronContactIn,
   PatronContactOut,
   PatronDueFeedOut,
+  PatronGuaranteedListOut,
   PatronHoldDates,
   PatronHoldOut,
   PatronLibraryCardOut,
@@ -57,6 +63,7 @@ import type {
   PatronNotices,
   PatronOwnFeesOut,
   PatronSignIn,
+  SuggestionIn,
 } from "../../api/generated/model";
 import {
   ApiError,
@@ -65,6 +72,7 @@ import {
   patronToken,
   setPatronToken,
 } from "../../api/mutator";
+import { usePurchaseSuggestionsTaken } from "../../app/hooks";
 import { useIdleTimer } from "../hooks";
 
 /** Idle at home before the page signs out: the server's own idle (`docs/security.md`). */
@@ -688,5 +696,84 @@ export function usePatronOwnDueFeed(signedIn: boolean): UsePatronDueFeedResult {
     close: () => closing.mutate(),
     isClosing: closing.isPending,
     failed: opening.isError || closing.isError,
+  };
+}
+
+export interface UsePatronSuggestionsResult {
+  /** Whether the library takes suggestions at all; nothing is drawn while not. */
+  taken: boolean;
+  /** The patron's own suggestions, the latest first, each with its state. */
+  suggestions: OwnSuggestionOut[] | undefined;
+  error: unknown;
+  /** Send one, calling `onSent` once the server takes it; the list is asked again then. */
+  suggest: (suggestion: SuggestionIn, onSent: () => void) => void;
+  isSuggesting: boolean;
+  /** Why the last send was refused, or `null`: too many this hour, or anything else. */
+  refusal: "tooMany" | "other" | null;
+  /** True once a send was taken, until the next one starts. */
+  sent: boolean;
+}
+
+/**
+ * The signed in patron's own purchase suggestions (ticket 879, Q401) and
+ * sending one. **Asked only while the library takes them**, since the routes
+ * answer 404 otherwise. Under `/api/patron/`, so `forgetPatronAnswers` drops
+ * the list at sign out.
+ */
+export function usePatronOwnSuggestions(
+  signedIn: boolean,
+): UsePatronSuggestionsResult {
+  const taken = usePurchaseSuggestionsTaken();
+  const queryClient = useQueryClient();
+  const asked = signedIn && taken;
+  const list = usePatronSuggestions({
+    query: { enabled: asked, retry: false },
+  });
+  const sending = usePatronSuggest({
+    mutation: {
+      onSuccess: () =>
+        void queryClient.invalidateQueries({
+          queryKey: getPatronSuggestionsQueryKey(),
+        }),
+    },
+  });
+  return {
+    taken,
+    suggestions: asked ? list.data?.suggestions : undefined,
+    error: list.error,
+    suggest: (suggestion, onSent) =>
+      sending.mutate({ data: suggestion }, { onSuccess: onSent }),
+    isSuggesting: sending.isPending,
+    refusal: suggestRefusalOf(sending.error),
+    sent: sending.isSuccess,
+  };
+}
+
+function suggestRefusalOf(error: unknown): "tooMany" | "other" | null {
+  if (error == null) return null;
+  return error instanceof ApiError && error.status === 429
+    ? "tooMany"
+    : "other";
+}
+
+export interface UsePatronGuaranteedResult {
+  guaranteed: PatronGuaranteedListOut | undefined;
+}
+
+/**
+ * Those the signed in patron answers for, each with their open loans and open
+ * fees (ticket 885), **at home only**: the server refuses a Lectern's session,
+ * and the Lectern's panel never draws the component that asks. Asked afresh
+ * when the card opens, as `usePatronOwnFees` is, since a payment at the desk
+ * never invalidates this browser.
+ */
+export function usePatronOwnGuaranteed(
+  signedIn: boolean,
+): UsePatronGuaranteedResult {
+  const answer = usePatronGuaranteed({
+    query: { enabled: signedIn, retry: false, refetchOnMount: "always" },
+  });
+  return {
+    guaranteed: signedIn ? answer.data : undefined,
   };
 }

@@ -1,18 +1,29 @@
 /**
- * Data for maintenance: what a scanned code resolves to, and the reports
- * patrons sent about records (ticket 887).
+ * Data for maintenance: what a scanned code resolves to, the reports
+ * patrons sent about records (ticket 887), and the titles they suggest the
+ * library buy (ticket 879).
  */
 
 import { useQueryClient } from "@tanstack/react-query";
 
-import { useLibraryMode } from "../../app/hooks";
+import { useLibraryMode, usePurchaseSuggestionsTaken } from "../../app/hooks";
 import { useGetScannedCopies } from "../../api/generated/endpoints/books/books";
 import {
   getListRecordReportsQueryKey,
   useFinishRecordReport,
   useListRecordReports,
 } from "../../api/generated/endpoints/record-reports/record-reports";
-import type { DeskCopyOut, RecordReportOut } from "../../api/generated/model";
+import {
+  getListPurchaseSuggestionsQueryKey,
+  useDecidePurchaseSuggestion,
+  useListPurchaseSuggestions,
+} from "../../api/generated/endpoints/purchase-suggestions/purchase-suggestions";
+import type {
+  DeskCopyOut,
+  RecordReportOut,
+  SuggestionDecisionInState,
+  SuggestionOut,
+} from "../../api/generated/model";
 
 export interface UseScannedCopiesResult {
   /** The copies the code names that this member may see; undefined until answered. */
@@ -92,4 +103,45 @@ function refusedStillListed(
   if (!finishing.isError) return false;
   const refused = finishing.variables.reportId;
   return reports.some((report) => report.id === refused);
+}
+
+export interface UsePurchaseSuggestionsResult {
+  /** Those waiting on staff, oldest first, as the server sends them; empty while not taken. */
+  suggestions: SuggestionOut[];
+  error: unknown;
+  /** Accept, order or decline one; the list is asked again on any answer. */
+  decide: (suggestionId: number, state: SuggestionDecisionInState) => void;
+  /** The suggestion a decision is out for, or `null`. */
+  deciding: number | null;
+  decideFailed: boolean;
+}
+
+/**
+ * Patrons' suggestions of a title to buy (ticket 879), for the list under the
+ * reports. **Asked only while suggestions are taken**, since the route
+ * answers 404 otherwise. A decision rereads the list, which drops an ordered
+ * or declined one.
+ */
+export function usePurchaseSuggestions(): UsePurchaseSuggestionsResult {
+  const taken = usePurchaseSuggestionsTaken();
+  const queryClient = useQueryClient();
+  const query = useListPurchaseSuggestions({
+    query: { enabled: taken, retry: false },
+  });
+  const deciding = useDecidePurchaseSuggestion({
+    mutation: {
+      onSettled: () =>
+        queryClient.invalidateQueries({
+          queryKey: getListPurchaseSuggestionsQueryKey(),
+        }),
+    },
+  });
+  return {
+    suggestions: taken ? (query.data ?? []) : [],
+    error: taken ? query.error : null,
+    decide: (suggestionId, state) =>
+      deciding.mutate({ suggestionId, data: { state } }),
+    deciding: deciding.isPending ? deciding.variables.suggestionId : null,
+    decideFailed: deciding.isError,
+  };
 }

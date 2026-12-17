@@ -13,7 +13,15 @@ from enums import FeePer, SettingKey
 from models import Book, Fee, Loan, TallyMonth
 from routers import loans as loans_module
 from schemas.fees import FeeTermsIn
-from tests.routers.test_loans import DESK, FEE_DUE, FEE_NOW, _register_patron, _station_for, library_mode
+from tests.routers.test_loans import (
+    DESK,
+    FEE_DUE,
+    FEE_NOW,
+    _register_patron,
+    _station_for,
+    lend_due_then,
+    library_mode,
+)
 
 #: Two days after the due date: a claim here leaves two late days owed.
 CLAIMED_AT = FEE_DUE + timedelta(days=2)
@@ -53,10 +61,10 @@ def loan(client, admin, make_book, library) -> dict:
     """An open loan to a patron, due at `FEE_DUE`, with the patron's id beside it."""
     book = make_book(admin["headers"], title="Lendable")
     patron = _register_patron(client, admin)
-    res = client.post(
-        "/api/loans",
-        json={"book_id": book["id"], "loaned_to_patron_id": patron["id"], "due_at": FEE_DUE.isoformat()},
-        headers=admin["headers"],
+    res = lend_due_then(
+        client,
+        {"book_id": book["id"], "loaned_to_patron_id": patron["id"], "due_at": FEE_DUE.isoformat()},
+        admin["headers"],
     )
     assert res.status_code == 201, res.text
     return res.json() | {"patron_id": patron["id"]}

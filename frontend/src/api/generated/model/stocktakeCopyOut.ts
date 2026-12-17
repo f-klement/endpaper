@@ -21,6 +21,8 @@ export interface StocktakeCopyOut {
   author?: string | null;
   book_id: number;
   isbn?: string | null;
+  /** On a copy seen while out and named by its own label or a search tick, the loan the walk saw it out on, while that loan is still open; null otherwise. */
+  loan_id?: number | null;
   location?: string | null;
   matched_by?: StocktakeMatch | null;
   ownership?: OwnershipStatus | null;

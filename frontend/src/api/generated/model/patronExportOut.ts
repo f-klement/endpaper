@@ -15,6 +15,7 @@ import type { ExportRecordReportOut } from "./exportRecordReportOut.ts";
 import type { ExportRefundOut } from "./exportRefundOut.ts";
 import type { ExportRequestOut } from "./exportRequestOut.ts";
 import type { ExportSessionOut } from "./exportSessionOut.ts";
+import type { OwnSuggestionOut } from "./ownSuggestionOut.ts";
 import type { PatronMessageOut } from "./patronMessageOut.ts";
 import type { PatronNoteOut } from "./patronNoteOut.ts";
 import type { PatronOut } from "./patronOut.ts";
@@ -31,7 +32,8 @@ import type { RefusedRequestOut } from "./refusedRequestOut.ts";
  * refused; the account's sessions and codes, never a secret; the calendar
  * years the patron borrowed in, which the statistics keep after the loans
  * are gone; every mail sent to them (ticket 891); every report of a problem
- * with a record not yet marked done (ticket 887); and **every staff note**, which
+ * with a record not yet marked done (ticket 887); every title they suggested
+ * the library buy (ticket 879); and **every staff note**, which
  * the patron never sees on a screen but may ask to read. A loan, a fee on
  * one, a loan request, a pickup and a hold are titled even where the copy is
  * another member's private book (Q234, Q238).
@@ -50,6 +52,7 @@ export interface PatronExportOut {
   messages: PatronMessageOut[];
   notes: PatronNoteOut[];
   pickups: ExportPickupOut[];
+  purchase_suggestions: OwnSuggestionOut[];
   receipts: ExportReceiptOut[];
   record: PatronOut;
   record_reports: ExportRecordReportOut[];

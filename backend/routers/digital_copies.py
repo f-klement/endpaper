@@ -48,6 +48,7 @@ _REFUSED: Final[dict[Refusal, str]] = {
     Refusal.OUTSIDE_THE_STORE: "The path must name a file inside the lending store.",
     Refusal.NOT_LENDABLE_FORMAT: "Only an EPUB or a PDF file is lent.",
     Refusal.NO_SUCH_FILE: "No file is at that path in the lending store.",
+    Refusal.RECORD_SET_BOOK: "A vendor's ebook is read at the vendor's link; the library has no file of it.",
 }
 
 
@@ -105,8 +106,9 @@ def put_digital_copy(
 
     A changed basis is attested by this admin, now; `rights` null leaves the
     file recorded and not lendable. **409**, writing nothing, with the code
-    `no_lending_store`, `not_an_ebook`, `outside_the_store`, `not_epub_or_pdf`
-    or `no_such_file_in_the_store`.
+    `no_lending_store`, `not_an_ebook`, `outside_the_store`, `not_epub_or_pdf`,
+    `no_such_file_in_the_store`, or `record_set_book` for a vendor's licensed
+    ebook, whose file the vendor holds.
     """
     now = datetime.now(UTC).replace(tzinfo=None)
     try:

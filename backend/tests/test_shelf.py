@@ -347,6 +347,7 @@ from models import (
     Patron,
     PatronListEntry,
     Pickup,
+    RecordSet,
     Tag,
     User,
     UserBook,
@@ -360,6 +361,7 @@ from shelf import (
     _SORT_CLAUSES,
     BookFilters,
     Loading,
+    PublicDoor,
     Shelf,
     _division_key,
     _looks_like_a_notation,
@@ -1747,7 +1749,7 @@ BOOK_OWNED_READERS = {
     ],
     "sru.py": [
         (
-            "links, books = ( Shelf.seen_by_the_public(db) .select(func.count(book_tags.c.tag_id), "
+            "links, books = ( Shelf.seen_over(db, PublicDoor.SRU) .select(func.count(book_tags.c.tag_id), "
             "func.count(distinct(Book.id))) .outerjoin(book_tags, book_tags.c.book_id == Book.id) .one() )",
             "Tags per book on the public shelf, which the SRU subject charge publishes in a refusal. "
             "**Correct, and reported anyway**"
@@ -4983,18 +4985,21 @@ class TestTheShelfIsTheOnlyWayIn:
         # must see a loan of a copy no Shelf would show the admin marking it, a
         # member's private one included. A boolean out, never an id or a count.
         assert len(calls["lent_from"]) == 1, calls
-        # **Five: `Loans.lent_to_patron` in `lending.py` over the Shelf's, and
-        # its four callers in `routers/patron.py`, the card, the renewal, the
-        # late loans on the patron's own fees and the due dates feed.**
+        # **Six: `Loans.lent_to_patron` in `lending.py` over the Shelf's, and
+        # its five callers in `routers/patron.py`, the card, the renewal, the
+        # late loans on the patron's own fees, the due dates feed and the loans
+        # of each patron the signed in one answers for.**
         # Both share the name, so the attribute match counts the wrapper and
         # the Shelf together. The first three take the patron id from
         # `_signed_in` alone. The feed is the one caller with no session: its
         # patron is the account the secret's digest names
         # (`patron_access.feed_account`), and still never an id from the
-        # request. The shelf carries private and trashed copies with no member
-        # viewer, so a caller handed an id from a path or a body would read
-        # another patron's loans.
-        assert len(calls["lent_to_patron"]) == 5, calls
+        # request. The guarantor's read takes each child from
+        # `patrons.children_of` the session's patron, never from the request.
+        # The shelf carries private and trashed copies with no member viewer,
+        # so a caller handed an id from a path or a body would read another
+        # patron's loans.
+        assert len(calls["lent_to_patron"]) == 6, calls
         # **Four: `analytics._library`, which takes the restricted copies off for
         # a member, `snapshots._take_stock`**,
         # which writes no reader's figure and marks each cell `restricted` so a
@@ -6453,30 +6458,30 @@ class TestThePublicShelfHasNoOwnershipArm:
         )
         assert OWNER_COLUMN in Book.__table__.c, f"{OWNER_COLUMN} is no longer a column of the books table."
 
-    def test_the_constructor_this_rule_guards_exists(self):
+    @pytest.mark.parametrize("constructor", ["seen_by_the_public", "seen_over"])
+    def test_the_constructor_this_rule_guards_exists(self, constructor):
         """A guard whose subject has been deleted passes clean, which has
         happened twice in this repository. This is the check that does not."""
-        found = [key for key in _reachable_from("seen_by_the_public") if key.endswith(":seen_by_the_public")]
+        found = [key for key in _reachable_from(constructor) if key.endswith(f":{constructor}")]
         assert found, (
-            "Shelf.seen_by_the_public was not found in shelf.py. Either it was "
+            f"Shelf.{constructor} was not found in shelf.py. Either it was "
             "renamed, in which case rename it here too, or it was removed, in "
             "which case the public catalogue has lost the only query path that "
             "has no ownership arm."
         )
 
-    def test_nothing_the_public_constructor_can_call_names_the_owner_column(self):
+    @pytest.mark.parametrize("constructor", ["seen_by_the_public", "seen_over"])
+    def test_nothing_the_public_constructor_can_call_names_the_owner_column(self, constructor):
         """The AST half: the closure, not just the body.
 
         The body alone would be satisfied by `predicate = visible_to(0)`, which
         is precisely the sentinel shape that was refused.
         """
         offenders = sorted(
-            key
-            for key, node in _reachable_from("seen_by_the_public").items()
-            if _mentions(node, OWNER_COLUMN)
+            key for key, node in _reachable_from(constructor).items() if _mentions(node, OWNER_COLUMN)
         )
         assert offenders == [], (
-            f"These bodies are reachable from Shelf.seen_by_the_public and name "
+            f"These bodies are reachable from Shelf.{constructor} and name "
             f"{OWNER_COLUMN}: {offenders}.\n\n"
             "That column is the ownership arm. The public constructor is safe "
             "because the arm does not exist in its path, not because the value "
@@ -6489,6 +6494,19 @@ class TestThePublicShelfHasNoOwnershipArm:
     def test_the_public_query_does_not_mention_the_owner_column(self, db):
         public = Shelf.seen_by_the_public(db)
         assert OWNER_COLUMN not in _sql_after_the_projection(public._query)
+
+    @pytest.mark.parametrize("door", list(PublicDoor))
+    def test_a_doors_query_does_not_mention_the_owner_column_and_keeps_the_public_clauses(self, db, door):
+        sql = _sql_after_the_projection(Shelf.seen_over(db, door)._query)
+        assert OWNER_COLUMN not in sql
+        surviving = (
+            "is_private",
+            "deleted_at",
+            "collections.access",
+            "record_sets.published",
+            f"record_sets.{door.value}",
+        )
+        assert [clause for clause in surviving if clause not in sql] == []
 
     def test_the_public_query_still_applies_both_surviving_clauses(self, db):
         """The half that stops the check above being satisfied by no predicate
@@ -6562,6 +6580,75 @@ class TestThePublicShelfShowsOnlyWhatWasPublished:
         db.commit()
         assert Shelf.seen_by(db, user.id).count() == 2
         assert Shelf.seen_by_the_public(db).count() == 1
+
+
+#: A vendor's set's three switches, as `(published, sru, oai)`, and which of the
+#: three viewerless shelves holds its Book under them: the catalogue, SRU, OAI.
+#: Every combination `ck_record_sets_doors_nested` admits.
+SET_SWITCHES: Final = {
+    (False, False, False): (False, False, False),
+    (True, False, False): (True, False, False),
+    (True, True, False): (True, True, False),
+    (True, False, True): (True, False, True),
+    (True, True, True): (True, True, True),
+}
+
+
+class TestARecordSetBookIsShownExactlyWhereItsSwitchesAre:
+    """Ticket 896, owner Q381: a vendor's licensed record reaches the public
+    catalogue only once its set is published, and SRU or OAI only once that
+    door is open too; staff see it whatever the switches say."""
+
+    @staticmethod
+    def _vendored(db, published: bool, sru: bool, oai: bool) -> int:
+        record_set = RecordSet(name="Ebook Central", published=published, sru=sru, oai=oai)
+        db.add(record_set)
+        db.flush()
+        book = Book(
+            title="Licensed",
+            format=BookFormat.EBOOK,
+            ownership=OwnershipStatus.LICENSED,
+            record_set_id=record_set.id,
+            record_set_key="ebc0001",
+        )
+        db.add(book)
+        db.commit()
+        return book.id
+
+    @pytest.mark.parametrize(("switches", "shown"), SET_SWITCHES.items())
+    def test_each_viewerless_shelf_holds_it_where_its_switch_is_on(self, db, switches, shown):
+        book_id = self._vendored(db, *switches)
+
+        held = tuple(
+            shelf.where(Book.id == book_id).count() == 1
+            for shelf in (
+                Shelf.seen_by_the_public(db),
+                Shelf.seen_over(db, PublicDoor.SRU),
+                Shelf.seen_over(db, PublicDoor.OAI),
+            )
+        )
+
+        assert held == shown
+
+    def test_a_member_sees_it_with_every_switch_off(self, db, user):
+        book_id = self._vendored(db, False, False, False)
+
+        assert Shelf.seen_by(db, user.id).where(Book.id == book_id).count() == 1
+
+    def test_a_book_in_no_set_is_on_every_doors_shelf(self, db, user):
+        db.add(Book(title="Owned", added_by_user_id=user.id))
+        db.commit()
+
+        assert [Shelf.seen_over(db, door).count() for door in PublicDoor] == [1, 1]
+
+    def test_a_door_never_holds_what_the_catalogue_hides(self, db, user):
+        """A narrowing of the public shelf, not a rule beside it: a private
+        Book stays off a door's shelf whatever any set says."""
+        self._vendored(db, True, True, True)
+        db.add(Book(title="Mine", added_by_user_id=user.id, is_private=True))
+        db.commit()
+
+        assert [Shelf.seen_over(db, door).count() for door in PublicDoor] == [1, 1]
 
 
 class TestAShelfWithNoViewerRefusesAPerMemberNarrowing:
@@ -7360,40 +7447,40 @@ class TestOnlyTheShelfSaysWhatMayLeave:
             == []
         )
 
-    def test_the_only_shelf_that_mints_an_outbound_is_the_public_one(self, db):
+    def test_the_only_shelves_that_mint_an_outbound_are_the_public_ones(self, db):
         """The value the rule above rests on, pinned where the rule cannot see
         it move.
 
         `Outbound` is worth something only because the shelf minting it has no
         ownership arm and no restricted copy. That is true of
-        `seen_by_the_public` and of nothing else, and a second constructor
-        allowed to mint one would widen what may leave the deployment without
-        touching a line of the guard above. The library's own shelves have no
-        viewer either and are refused all the same.
+        `seen_by_the_public` and of `seen_over`, which narrows it by a record
+        set's door switch, and of nothing else; a third constructor allowed to
+        mint one would widen what may leave the deployment without touching a
+        line of the guard above. The library's own shelves have no viewer
+        either and are refused all the same.
 
         **Derived from the class**, so a constructor added and not classified
-        fails this rather than passing unnoticed.
+        fails this rather than passing unnoticed. Each is built from its own
+        parameter names: an id for every one but the session and a door.
         """
+        arguments = {"db": db, "door": PublicDoor.OAI}
         minting = set()
         for name in dir(shelf_module.Shelf):
             attribute = inspect.getattr_static(shelf_module.Shelf, name)
             if not isinstance(attribute, classmethod):
                 continue
-            parameters = list(inspect.signature(getattr(shelf_module.Shelf, name)).parameters)
-            built = (
-                getattr(shelf_module.Shelf, name)(db)
-                if parameters == ["db"]
-                else getattr(shelf_module.Shelf, name)(db, 1)
-            )
+            parameters = inspect.signature(getattr(shelf_module.Shelf, name)).parameters
+            built = getattr(shelf_module.Shelf, name)(*(arguments.get(each, 1) for each in parameters))
             try:
                 built.outbound_page(0, 0)
             except ValueError:
                 continue
             minting.add(name)
-        assert minting == {"seen_by_the_public"}, (
+        assert minting == {"seen_by_the_public", "seen_over"}, (
             f"{sorted(minting)} build a Shelf that mints an Outbound, so every "
             "one of them has to apply a predicate with no ownership arm and no "
-            "restricted copy, and only `seen_by_the_public` is argued to."
+            "restricted copy, and only `seen_by_the_public` and its narrowing "
+            "`seen_over` are argued to."
         )
 
     @pytest.mark.parametrize("root", ["lent_to_patron", "held_for_patron", "charged_to_patron"])

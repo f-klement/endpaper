@@ -19,7 +19,7 @@ from models import (
     RENEWALS_MAX,
     RETENTION_MAX_DAYS,
 )
-from schemas.common import MAX_ROW_ID, RowIdField, UtcDateTime
+from schemas.common import MAX_ROW_ID, RowIdField, UtcDateTime, UtcDateTimeIn
 from schemas.library import EXCEPTIONS_MAX
 from schemas.loan import HeldForOut, LoanRequestOut
 
@@ -80,6 +80,11 @@ class DeskLendIn(DeskScanIn):
     acknowledge_fees_due: bool = False
     #: As `LoanCreate.acknowledge_limit`: an admin lending past the patron's loan limit.
     acknowledge_limit: bool = False
+    #: As `LoanCreate.due_at`: a due date the lender picked, in place of the
+    #: patron's terms (ticket 857). Never past their hard due date: a date on
+    #: that day is shortened to it, a later one refused 422
+    #: `past_hard_due_date`.
+    due_at: UtcDateTimeIn | None = None
 
 
 class DeskCheckoutIn(DeskLendIn):

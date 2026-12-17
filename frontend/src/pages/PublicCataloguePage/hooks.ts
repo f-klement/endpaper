@@ -27,6 +27,7 @@ import {
   useGetPublicNumbers,
   useListPublicBooksInfinite,
   useListPublicNewArrivals,
+  useListPublicNews,
   useListPublicNumberYears,
 } from "../../api/generated/endpoints/public/public";
 import {
@@ -42,6 +43,7 @@ import type {
   PageLibraryBookOut,
   PatronRequestOut,
   PublicAvailability,
+  PublicNewsItemOut,
   PublicNumbersOut,
   LibraryBookOut,
 } from "../../api/generated/model";
@@ -233,6 +235,17 @@ export function usePublicAvailability(
     query: { retry: false, staleTime: 60_000 },
   });
   return result.data?.status;
+}
+
+/**
+ * The library news on the published catalogue (ticket 884), newest first.
+ * Empty until answered, and on the 404 of a closed catalogue, which the
+ * listing already draws.
+ */
+export function usePublicNews(): PublicNewsItemOut[] {
+  return (
+    useListPublicNews({ query: { retry: false, staleTime: 60_000 } }).data ?? []
+  );
 }
 
 export interface UsePublicNumbersResult {

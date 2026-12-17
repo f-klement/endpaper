@@ -175,6 +175,7 @@ from schemas.loan import (
     PickupInboxCountsOut,
     PickupInboxEntryOut,
     PickupOut,
+    ReturnedLoanOut,
 )
 from schemas.mail_text import (
     MailMessageOut,
@@ -186,6 +187,7 @@ from schemas.mail_text import (
     MailTextsIn,
     MailTextsOut,
 )
+from schemas.news import NewsItemIn, NewsItemOut, PublicNewsItemOut
 from schemas.note import NoteCreate, NoteOut
 from schemas.online_link import OnlineLinkOut
 from schemas.opds import (
@@ -208,6 +210,7 @@ from schemas.patron import (
     PatronFind,
     PatronFindOut,
     PatronFoundOut,
+    PatronGuarantorOut,
     PatronLoanOut,
     PatronOut,
     PatronRegister,
@@ -246,6 +249,8 @@ from schemas.patron_card import (
     PatronFeeOut,
     PatronFeeTermsOut,
     PatronForgetting,
+    PatronGuaranteedListOut,
+    PatronGuaranteedOut,
     PatronHoldDates,
     PatronHoldOut,
     PatronHoldsOut,
@@ -372,6 +377,7 @@ from schemas.vocabulary import VocabularyOut, VocabularyProgressOut
 ViewerFields.model_rebuild()
 BookOut.model_rebuild()
 LoanOut.model_rebuild()
+ReturnedLoanOut.model_rebuild()
 
 __all__ = [
     "DEFAULT_PAGE_SIZE",
@@ -544,6 +550,8 @@ __all__ = [
     "MyOverdueOut",
     "MySecurityOut",
     "NarrowableCatalogue",
+    "NewsItemIn",
+    "NewsItemOut",
     "NoteCreate",
     "NoteOut",
     "OnlineLinkOut",
@@ -574,6 +582,9 @@ __all__ = [
     "PatronFindOut",
     "PatronForgetting",
     "PatronFoundOut",
+    "PatronGuaranteedListOut",
+    "PatronGuaranteedOut",
+    "PatronGuarantorOut",
     "PatronHoldDates",
     "PatronHoldOut",
     "PatronHoldsOut",
@@ -623,6 +634,7 @@ __all__ = [
     "PublicBookOut",
     "PublicBookSort",
     "PublicClassificationOut",
+    "PublicNewsItemOut",
     "PublicNumberOut",
     "PublicNumberYearsOut",
     "PublicNumbersOut",
@@ -653,6 +665,7 @@ __all__ = [
     "ResumableHarvestOut",
     "RetentionIn",
     "RetentionOut",
+    "ReturnedLoanOut",
     "ScannedListIn",
     "ScannedListOut",
     "SenderHealth",

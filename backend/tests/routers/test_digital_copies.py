@@ -7,6 +7,7 @@ import pytest
 
 import settings_store
 from enums import SettingKey
+from tests.helpers import licensed
 
 OPEN = {"basis": "open_licence", "licence_id": "CC-BY-4.0"}
 
@@ -85,6 +86,22 @@ class TestARefusedFileWritesNothing:
 
     def test_a_basis_without_its_qualifier_is_refused(self, client, admin, ebook):
         assert put(client, admin["headers"], ebook["id"], rights={"basis": "licensed"}).status_code == 422
+
+    @pytest.mark.parametrize(
+        "rights",
+        [OPEN, {"basis": "licensed", "copies_held": 3}],
+        ids=["open_licence", "licensed_rights_basis"],
+    )
+    def test_a_vendors_licensed_ebook_is_refused_a_file(self, client, admin, ebook, db, rights):
+        """A record set's Book is an ebook whose file the vendor holds, so a
+        file in the store is refused and nothing written, whatever its rights
+        basis: the refusal keys off the Book, never off the basis `licensed`."""
+        licensed(db, ebook["id"])
+
+        res = put(client, admin["headers"], ebook["id"], rights=rights)
+
+        assert (res.status_code, res.json()["detail"]["code"]) == (409, "record_set_book")
+        assert client.get(f"/api/digital-copies/{ebook['id']}", headers=admin["headers"]).status_code == 404
 
 
 @pytest.mark.usefixtures("library_mode")

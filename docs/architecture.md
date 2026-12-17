@@ -192,6 +192,7 @@ The pages, read from `src/pages/`:
 - [`MaintainPage`](../frontend/src/pages/MaintainPage)
 - [`OverduePage`](../frontend/src/pages/OverduePage)
 - [`PatronJoinPage`](../frontend/src/pages/PatronJoinPage)
+- [`PatronOpenAthensPage`](../frontend/src/pages/PatronOpenAthensPage)
 - [`PatronPage`](../frontend/src/pages/PatronPage)
 - [`PatronResetPage`](../frontend/src/pages/PatronResetPage)
 - [`PatronsPage`](../frontend/src/pages/PatronsPage)
@@ -240,6 +241,7 @@ listed.
 | Routers | [`routers/library.py`](../backend/routers/library.py) | The library's name, its opening hours and its legal pages: the admin's editors, and the reads anybody may make while library mode is on. |
 | Routers | [`routers/loans.py`](../backend/routers/loans.py) | Lending: lending a book, returning it, and the overdue lists and reminders. |
 | Routers | [`routers/mail_texts.py`](../backend/routers/mail_texts.py) | The admin's routes over the texts the server sends (ticket 920). |
+| Routers | [`routers/news.py`](../backend/routers/news.py) | Library news: the admin's editor, and the one read both reader doors share (ticket 884). |
 | Routers | [`routers/oai.py`](../backend/routers/oai.py) | The OAI-PMH base URL: one route, and the two gates in front of it. |
 | Routers | [`routers/opds.py`](../backend/routers/opds.py) | The household's own OPDS servers: configuring them, and syncing what they hold. |
 | Routers | [`routers/open_access.py`](../backend/routers/open_access.py) | An admin's run of open access offers over the library, and the accepting of them. |
@@ -249,6 +251,7 @@ listed.
 | Routers | [`routers/patrons.py`](../backend/routers/patrons.py) | Patrons: the admin's register of borrowers who are not members, and the member's search at the desk. |
 | Routers | [`routers/printing.py`](../backend/routers/printing.py) | The print queue's doors: each role's layout and holders for an admin, route (a) for a member, and *Send to the label printer*. |
 | Routers | [`routers/public.py`](../backend/routers/public.py) | The catalogue as a reader with no account sees it. |
+| Routers | [`routers/purchase_suggestions.py`](../backend/routers/purchase_suggestions.py) | Patrons' suggestions of a title to buy, as staff read and decide them (ticket 879, Q401). |
 | Routers | [`routers/reader_apps.py`](../backend/routers/reader_apps.py) | The OPDS 2.0 feed for a member's reader apps: their loans, the files they may borrow, a borrow, a download, and an LCP licence. `reader_feed.py` holds what each document says and who is asking. |
 | Routers | [`routers/readwise.py`](../backend/routers/readwise.py) | A member's Readwise token and their pull, behind the ordinary session. |
 | Routers | [`routers/record_reports.py`](../backend/routers/record_reports.py) | Patrons' reports of a problem with a record, as staff read and clear them (ticket 887). |
@@ -397,7 +400,7 @@ one. Generated from the import statements, function local imports included.
 ```mermaid
 flowchart TB
   app["App, 3 modules"]
-  routers["Routers, 37 modules"]
+  routers["Routers, 39 modules"]
   request["Request support, 2 modules"]
   identity["Identity, 5 modules"]
   protocols["Protocols and notifications, 17 modules"]
@@ -524,6 +527,7 @@ flowchart TB
   many["Shelf.seen_by(member)"]
   trash["Shelf.trashed_by(member)"]
   public["Shelf.seen_by_the_public()"]
+  door["Shelf.seen_over(door): the public shelf less the record sets closed at SRU or OAI"]
   lent["Shelf.lent_to_patron, held_for_patron and charged_to_patron(patron), for the patron's own page"]
   library["Shelf.of_the_library() and Shelf.trashed_of_the_library()"]
   analytics["analytics.py: the library statistics"]
@@ -533,11 +537,13 @@ flowchart TB
   cover["routers/covers.py, through book_for_cover"]
   predicate["models.visible_to(member): on the shelf, and public or added by them"]
   intrash["models.in_trash_for(member)"]
-  publicp["on the shelf and public, with no ownership arm"]
+  publicp["on the shelf and public, in no unpublished record set, with no ownership arm"]
   libraryp["not private, on any shelf, with no viewer"]
   routes --> many
   routes --> trash
   routes --> public
+  routes --> door
+  door --> publicp
   routes --> lent
   one --> many
   one --> trash
@@ -592,7 +598,8 @@ scoped cookie as well as the header because an `<img>` cannot send one.
 
 **The public catalogue has no ownership arm at all.** `Shelf.seen_by_the_public` is
 `visible_to` with its second clause removed rather than called with a sentinel id, so no input
-can make a private Book match.
+can make a private Book match. It leaves out the Books of a record set not yet published, and
+`Shelf.seen_over(door)` also those of a set closed at that SRU or OAI door.
 
 **The library's statistics count `Shelf.of_the_library`** and its trashed twin: every copy
 that is not private, of any ownership and on a restricted shelf too. An admin's figures count
@@ -600,7 +607,8 @@ the restricted copies; a member's leave them out (`analytics._for_the_reader`), 
 restricted collection is a privacy boundary. Like the public shelf it has no viewer, so the two
 per member narrowings refuse it; unlike it, it may not leave the deployment, so `outbound_page`
 and `outbound_first` refuse it, and it hands out no Book at all: `all`, `limited`, `first` and
-`page` refuse it, so it answers counts only. Only `seen_by_the_public` sets the flag they read.
+`page` refuse it, so it answers counts only. Only `seen_by_the_public` and `seen_over(door)`, the
+public shelf narrowed by a record set's door switch, set the flag they read.
 `snapshots.py` counts it too, once a month for the month end stock, and writes each cell with
 whether its copies stood on a restricted shelf, so a member's reading of the history leaves them
 out as a member's live figure does.

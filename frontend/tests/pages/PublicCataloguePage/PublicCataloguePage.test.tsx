@@ -60,6 +60,7 @@ beforeEach(() => {
   api = mockApi();
   api.on(/\/api\/public\/books/, { body: page([book(1, "Dune")]) });
   api.on("/api/public/visits", { status: 204 });
+  api.on("/api/public/news", { body: [] });
   forgetTheVisit();
 });
 
@@ -109,6 +110,51 @@ describe("PublicCataloguePage", () => {
   it("lists the published catalogue", async () => {
     renderWithProviders(<PublicCataloguePage />);
     expect(await screen.findByText("Dune")).toBeInTheDocument();
+  });
+
+  it("shows the library's news above the catalogue", async () => {
+    api.on("/api/public/news", {
+      body: [
+        {
+          id: 1,
+          title: "Summer hours",
+          body: "Closed Mondays.\nOpen late on Fridays.",
+          published_at: "2026-12-01T09:00:00Z",
+        },
+      ],
+    });
+    renderWithProviders(<PublicCataloguePage />);
+
+    const news = await screen.findByRole("region", {
+      name: "News from the library",
+    });
+    expect(within(news).getByText("Summer hours")).toBeInTheDocument();
+    expect(
+      within(news).getByText(/Closed Mondays\.\s+Open late on Fridays\./),
+    ).toBeInTheDocument();
+  });
+
+  it("shows markup an admin typed in the news as text, never as markup", async () => {
+    api.on("/api/public/news", {
+      body: [
+        {
+          id: 1,
+          title: "<b>Summer hours</b>",
+          body: "<img src=x onerror=alert(1)><script>alert(2)</script>",
+          published_at: "2026-12-01T09:00:00Z",
+        },
+      ],
+    });
+    renderWithProviders(<PublicCataloguePage />);
+
+    const news = await screen.findByRole("region", {
+      name: "News from the library",
+    });
+    expect(news).toHaveTextContent("<b>Summer hours</b>");
+    expect(news).toHaveTextContent(
+      "<img src=x onerror=alert(1)><script>alert(2)</script>",
+    );
+    expect(news.querySelector("b, img, script")).toBeNull();
   });
 
   it("sends no Authorization header, even with a token in storage", async () => {
@@ -877,16 +923,18 @@ describe("PublicCataloguePage over any answer the schema permits", () => {
         scripted([
           ["get_feature_flags", { status: 200, body: {} }],
           ["list_public_books", { status: 404, body: { detail: "" } }],
+          ["list_public_news", { status: 404, body: { detail: "" } }],
           ["count_a_visit", { status: 404, body: { detail: "" } }],
         ]),
         { uses: [search, showMore], anonymous: true },
       );
       expect(rendered.problems).toEqual([]);
-      // The flags say whether to offer available now; the visit is the
-      // load's own, asked once on arrival, refused alike.
+      // The flags say whether to offer available now; the news and the visit
+      // are the load's own, each asked once on arrival, refused alike.
       expect(rendered.asked).toEqual([
         "get_feature_flags",
         "list_public_books",
+        "list_public_news",
         "count_a_visit",
       ]);
       expect(

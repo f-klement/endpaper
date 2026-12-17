@@ -324,6 +324,14 @@ export default function LibrarySettingsPage() {
         isSaving={settingsState.isSaving}
         onSave={settingsState.save}
       />
+      {/* Beside the switch above, as the other library wide offer a switch
+          turns on. */}
+      <PurchaseSuggestionsSetting
+        libraryMode={libraryMode}
+        settings={settings}
+        isSaving={settingsState.isSaving}
+        onSave={settingsState.save}
+      />
     </SettingsSubPage>
   );
 }
@@ -354,6 +362,39 @@ function HeadingFieldSetting({
         checked={settings.headings_from_vocabulary ?? true}
         disabled={isSaving}
         onChange={(checked) => onSave({ headings_from_vocabulary: checked })}
+      />
+    </SettingsSection>
+  );
+}
+
+/**
+ * The switch for patrons' purchase suggestions (ticket 879, Q401), off by
+ * default. Library mode and admin only: the server takes no suggestion from a
+ * household whatever this says, and the switch is a settings write.
+ */
+function PurchaseSuggestionsSetting({
+  libraryMode,
+  settings,
+  isSaving,
+  onSave,
+}: {
+  libraryMode: boolean;
+  settings: SettingsOut | undefined;
+  isSaving: boolean;
+  onSave: (update: SettingsUpdate) => void;
+}) {
+  const { t } = useTranslation();
+  if (!libraryMode || settings === undefined) return null;
+  return (
+    <SettingsSection title={t("purchaseSuggestions.settingTitle")} icon="inbox">
+      <ToggleField
+        label={t("purchaseSuggestions.setting")}
+        hint={t("purchaseSuggestions.settingHint")}
+        checked={settings.purchase_suggestions_enabled ?? false}
+        disabled={isSaving}
+        onChange={(checked) =>
+          onSave({ purchase_suggestions_enabled: checked })
+        }
       />
     </SettingsSection>
   );

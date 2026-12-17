@@ -186,6 +186,10 @@ export const en = {
   "headingField.setting": "Offer headings from the local vocabularies",
   "headingField.settingHint":
     "On a book, a heading field offers headings from a loaded copy of a vocabulary as you type. It reads only the copy on this server.",
+  "purchaseSuggestions.settingTitle": "Purchase suggestions",
+  "purchaseSuggestions.setting": "Take purchase suggestions from patrons",
+  "purchaseSuggestions.settingHint":
+    "A signed in patron can suggest a title for the library to buy from their account at home. Staff accept, order or decline each on the Maintenance page, and the patron sees where it stands.",
   "onlineLinks.section": "Online links",
   "onlineLinks.relation.resource": "The resource itself",
   "onlineLinks.relation.version": "A version of it",
@@ -1547,6 +1551,16 @@ export const en = {
   "settings.public.confirmIndexing":
     "Search engines are told to stay away until you allow them separately.",
   "settings.public.confirmAction": "Publish",
+  "news.heading": "News from the library",
+  "news.title": "Library news",
+  "news.explain":
+    "News shows on the public catalogue, newest first, ten at a time. Tick the box to show an item on the Lectern too.",
+  "news.titleLabel": "Headline",
+  "news.bodyLabel": "Text",
+  "news.onLectern": "Also on the Lectern",
+  "news.alsoOnLectern": "also on the Lectern",
+  "news.publish": "Post news",
+  "news.none": "No news yet.",
   "settings.protocols.title": "Protocols for other libraries",
   "settings.protocols.sruLabel": "Serve this catalogue over SRU",
   "settings.protocols.sruHint":
@@ -2659,6 +2673,27 @@ export const en = {
   "patronAccount.notOffered":
     "Patron accounts need library mode, a secure (https) address and this app's own sign in.",
 
+  // ── Who answers for a patron, at the register (ticket 885) ──────────────
+  "patronGuarantor.title": "Guarantor",
+  "patronGuarantor.by": "Answered for by {name}",
+  "patronGuarantor.answersFor": "Answers for {names}",
+  "patronGuarantor.none": "No guarantor",
+  "patronGuarantor.name": "Name a guarantor",
+  "patronGuarantor.card": "The guarantor's card number",
+  "patronGuarantor.clear": "Remove the guarantor",
+  "patronGuarantor.clearConfirm":
+    "Remove {name} as guarantor of {patron}? Notices then go to {patron} again.",
+  "patronGuarantor.couldNotSet": "Could not name the guarantor.",
+  "patronGuarantor.couldNotClear": "Could not remove the guarantor.",
+  "patronGuarantor.refused.unknown": "No patron carries this card number.",
+  "patronGuarantor.refused.own": "A patron cannot answer for themselves.",
+  "patronGuarantor.refused.hasGuarantor":
+    "This card's patron has a guarantor of their own and cannot be one.",
+  "patronGuarantor.refused.guaranteesOthers":
+    "This patron answers for others and cannot have a guarantor.",
+  "patronGuarantor.refused.withdrawn":
+    "This card was replaced: ask for the current one.",
+
   // ── A patron's fees, at the desk ────────────────────────────────────────
   // Taking money is a desk gesture; waiving, charging by hand and voiding are
   // judgements, offered only in an admin's own session.
@@ -2669,6 +2704,9 @@ export const en = {
   "patronFees.notInUse": "Fees are not in use.",
   "patronFees.owed": "Owed: {amount}",
   "patronFees.nothingOwed": "Nothing owed",
+  "patronGuaranteed.title": "Those you answer for",
+  "patronGuaranteed.nothing": "Nothing out and nothing owed.",
+  "patronGuaranteed.fee": "{what}: {amount} left",
   "patronFees.overdue": "Late return of {title}",
   "patronFees.overdueUntitled": "Late return",
   "patronFees.withheldTitle": "a copy not shown to you",
@@ -3027,6 +3065,24 @@ export const en = {
   "patron.list.removeTitle": "Remove {title} from your list",
   "patron.list.removing": "Removing...",
   "patron.list.couldNotRemove": "Could not remove the title. Please try again.",
+  "patron.suggestions.title": "Suggest a title",
+  "patron.suggestions.titleField": "Title",
+  "patron.suggestions.authorField": "Author",
+  "patron.suggestions.noteField": "Note for the library",
+  "patron.suggestions.send": "Suggest",
+  "patron.suggestions.sent":
+    "Thank you. The library will look at your suggestion.",
+  "patron.suggestions.tooMany":
+    "You have sent several suggestions this hour. Please try again later.",
+  "patron.suggestions.couldNotSend":
+    "Could not send the suggestion. Please try again.",
+  "patron.suggestions.couldNotLoad": "Could not load your suggestions.",
+  "patron.suggestions.sentOn": "Suggested on {date}.",
+  "patron.suggestions.decidedOn": "Decided on {date}.",
+  "patron.suggestions.stateSuggested": "Waiting for the library to decide.",
+  "patron.suggestions.stateAccepted": "Accepted; the library will order it.",
+  "patron.suggestions.stateOrdered": "Ordered.",
+  "patron.suggestions.stateDeclined": "Declined.",
 
   // ââ A patron who forgot their password ââââââââââââââââââââââââââââââââââ
   // One answer to every request, as the server gives one whatever matched.
@@ -3088,6 +3144,11 @@ export const en = {
   // Q132: the desk learns the patron has a copy out, never which.
   "patronRecord.unseenCopy": "A copy you cannot see",
   "patronRecord.due": "Due {date}",
+  "patronRecord.changeDue": "Change due date",
+  "patronRecord.newDue": "New due date",
+  "patronRecord.dueRefused":
+    "That date is before today or past the hard due date of the patron's category.",
+  "patronRecord.couldNotChangeDue": "Could not change the due date.",
   "patronRecord.overdue": "Overdue",
   "patronRecord.refusedRequests": "Typed at a Lectern, not filed",
   "patronRecord.messages": "Mail sent to the patron",
@@ -3610,6 +3671,7 @@ export const en = {
   // ── Accession numbers ───────────────────────────────────────────────────
   "accession.label": "Accession number",
   "accession.pencil": "Pencil it inside the cover until a label is printed.",
+  "accession.lastSeen": "Last seen in a stocktake on {date}",
   "accession.assign": "Give accession numbers",
 
   // ── Printing labels ─────────────────────────────────────────────────────
@@ -4877,6 +4939,8 @@ export const en = {
   "desk.code": "Accession number or ISBN",
   "desk.card": "Library card",
   "desk.cardHeld": "Card ending {last}",
+  // Ticket 857: left empty, the patron's terms set the date.
+  "desk.dueDate": "Due date, if not the usual one",
   "desk.cameraOn": "Use the camera",
   "desk.cameraOff": "Close the camera",
   "desk.done": "Done.",
@@ -4902,6 +4966,8 @@ export const en = {
   "desk.lendAnyway": "Lend it anyway",
   "desk.askAnAdmin": "Ask an admin to lend past the loan limit.",
   "desk.refused.notOut": "This copy is not out.",
+  "desk.refused.dueDate":
+    "That due date cannot be given: it is before today or past the hard due date of the patron's category, or the copy is lent for the day in the reading room.",
   "desk.refused.loanLimit":
     "This card holds as many loans as the loan rule allows.",
   "desk.refused.cardWithdrawn":
@@ -5172,6 +5238,12 @@ export const en = {
   "stocktake.foundBySearch": "Found by search",
   "stocktake.markedLost": "Marked lost",
   "stocktake.foundAgain": "Back on the shelf",
+  "stocktake.returnNow.action": "Return it now",
+  "stocktake.returnNow.done": "Returned",
+  "stocktake.returnNow.held":
+    "Returned and put aside for a hold: take it to Pickups",
+  "stocktake.returnNow.byIsbn": "Matched by ISBN, check the label",
+  "stocktake.returnNow.failed": "The return was not recorded.",
   "stocktake.search.title": "Find a copy without a code",
   "stocktake.search.label":
     "A copy without a code: its title, author, ISBN or contents note",
@@ -5199,6 +5271,14 @@ export const en = {
   "maintain.reports.failed": "The reports could not be loaded.",
   "maintain.reports.doneFailed":
     "The report could not be marked done. Try again.",
+  "maintain.suggestions.title": "Suggested for purchase",
+  "maintain.suggestions.failed": "The suggestions could not be loaded.",
+  "maintain.suggestions.decideFailed":
+    "The suggestion could not be decided. Try again.",
+  "maintain.suggestions.accept": "Accept",
+  "maintain.suggestions.order": "Ordered",
+  "maintain.suggestions.decline": "Decline",
+  "maintain.suggestions.accepted": "Accepted",
   "maintain.backToScanning": "Back to scanning",
   "maintain.thisCopy": "This copy",
   "maintain.markDamaged": "Mark damaged",

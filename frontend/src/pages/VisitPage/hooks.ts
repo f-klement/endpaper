@@ -14,11 +14,13 @@ import { useGetPublicLibraryProfile } from "../../api/generated/endpoints/librar
 import {
   useAskWithATypedCard,
   useGetVisitPass,
+  useListVisitNews,
 } from "../../api/generated/endpoints/visit/visit";
 import { useGetWelcomeScreen } from "../../api/generated/endpoints/welcome/welcome";
 import type {
   LecternPassOut,
   LibraryProfile,
+  PublicNewsItemOut,
   WelcomeScreen,
 } from "../../api/generated/model";
 import { isMistypedCard } from "../../lib/accession";
@@ -369,4 +371,14 @@ export function typedCardFailure(
   if (!(error instanceof ApiError)) return "failed";
   if (error.status === 429) return "tooMany";
   return error.status === 422 ? "mistyped" : "failed";
+}
+
+/**
+ * The library news an admin marked for the Lectern (ticket 884), newest
+ * first; empty until answered and on any failure, so a news read never stands
+ * between a visitor and the catalogue. Asked again at each idle reset, which
+ * remounts the Lectern over an emptied cache.
+ */
+export function useLecternNews(): PublicNewsItemOut[] {
+  return useListVisitNews({ query: { retry: false } }).data ?? [];
 }

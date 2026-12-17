@@ -1,4 +1,4 @@
-/** Tests for src/pages/PatronPage: a patron signs in at home, sees their first name, their own loans, the titles they wait for, their private list, their whole card, their due dates feed and their contact details, changes those, and signs out. */
+/** Tests for src/pages/PatronPage: a patron signs in at home, sees their first name, their own loans, the titles they wait for, their private list, their whole card, their due dates feed, their contact details and the loans and fees of those they answer for, changes those, and signs out. */
 
 import { QueryClient } from "@tanstack/react-query";
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
@@ -35,6 +35,7 @@ const CONFIRM = "/api/patron/contact/email/confirm";
 const LIST = "/api/patron/list";
 const LIBRARY_CARD = "/api/patron/library-card";
 const DUE_FEED = "/api/patron/due-dates-feed";
+const GUARANTEED = "/api/patron/guaranteed";
 
 /** Anna's contact as the server answers it, a mail server configured. */
 const ANNAS_CONTACT = {
@@ -102,6 +103,11 @@ beforeEach(() => {
     .on(CONTACT, { body: ANNAS_CONTACT }, "GET")
     .on(LIBRARY_CARD, { body: { card_number: "LIB04711", bars: [2, 1, 1, 3] } })
     .on(DUE_FEED, { body: { on: false, path: null } }, "GET")
+    .on(
+      GUARANTEED,
+      { body: { currency: null, currency_exponent: null, guaranteed: [] } },
+      "GET",
+    )
     .on(SIGN_OUT, { status: 204 }, "POST");
 });
 
@@ -1423,6 +1429,130 @@ describe("PatronPage, the patron's own private list", () => {
   });
 });
 
+const SUGGESTIONS = "/api/patron/suggestions";
+
+const SUGGESTED = {
+  id: 41,
+  title: "The Dispossessed",
+  author: "Ursula K. Le Guin",
+  note: null,
+  state: "accepted",
+  suggested_at: "2026-12-01T10:00:00Z",
+  decided_at: "2026-12-02T10:00:00Z",
+};
+
+/** Feature flags saying library mode, and whether the library takes suggestions. */
+function suggestionsTaken(taken: boolean) {
+  api.on("/api/settings/features", {
+    body: {
+      default_locale: "en",
+      goodreads_lookup_enabled: false,
+      library_mode: true,
+      purchase_suggestions_taken: taken,
+    },
+  });
+}
+
+/** How often the patron's own suggestions were asked for. */
+function suggestionReads(): number {
+  return api.calls.filter(
+    (call) => call.url === SUGGESTIONS && call.method === "GET",
+  ).length;
+}
+
+/** Signed in from the tab's storage, the patron's own suggestions drawn. */
+async function openSuggestions(locale: Locale = Locale.en) {
+  sessionStorage.setItem(TOKEN_KEY, "kept-jwt");
+  renderPage(locale);
+  await screen.findByText("The Dispossessed");
+}
+
+describe("PatronPage, the titles the patron suggests buying", () => {
+  beforeEach(() => {
+    suggestionsTaken(true);
+    api.on(SUGGESTIONS, { body: { suggestions: [SUGGESTED] } }, "GET");
+  });
+
+  it("shows each suggestion with the days it was sent and decided and where it stands", async () => {
+    await openSuggestions();
+
+    expect(
+      screen.getByRole("heading", { name: "Suggest a title" }),
+    ).toBeInTheDocument();
+    expect(screen.getByText("Ursula K. Le Guin")).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        "Suggested on December 1, 2026. Accepted; the library will order it. Decided on December 2, 2026.",
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it("sends a suggestion, empties the form and asks for the list again", async () => {
+    api.on(SUGGESTIONS, { status: 201, body: SUGGESTED }, "POST");
+    const user = userEvent.setup();
+    await openSuggestions();
+    const asked = suggestionReads();
+
+    await user.type(screen.getByLabelText("Title"), "Momo");
+    await user.type(screen.getByLabelText("Author"), "Michael Ende");
+    await user.click(screen.getByRole("button", { name: "Suggest" }));
+
+    expect(
+      await screen.findByText(
+        "Thank you. The library will look at your suggestion.",
+      ),
+    ).toBeInTheDocument();
+    expect(api.lastCall(SUGGESTIONS, "POST")?.body).toEqual({
+      title: "Momo",
+      author: "Michael Ende",
+      note: "",
+    });
+    expect(screen.getByLabelText("Title")).toHaveValue("");
+    await waitFor(() => expect(suggestionReads()).toBe(asked + 1));
+  });
+
+  it("says too many when the hour's suggestions are spent, keeping what was typed", async () => {
+    api.on(
+      SUGGESTIONS,
+      { status: 429, body: { detail: "Too many requests" } },
+      "POST",
+    );
+    const user = userEvent.setup();
+    await openSuggestions();
+
+    await user.type(screen.getByLabelText("Title"), "Momo");
+    await user.click(screen.getByRole("button", { name: "Suggest" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "You have sent several suggestions this hour. Please try again later.",
+    );
+    expect(screen.getByLabelText("Title")).toHaveValue("Momo");
+  });
+
+  it("draws no form and asks for nothing while the library takes no suggestions", async () => {
+    suggestionsTaken(false);
+    sessionStorage.setItem(TOKEN_KEY, "kept-jwt");
+    renderPage();
+    await screen.findByRole("heading", { name: "My list" });
+
+    expect(
+      screen.queryByRole("heading", { name: "Suggest a title" }),
+    ).not.toBeInTheDocument();
+    expect(api.lastCall(SUGGESTIONS)).toBeUndefined();
+  });
+
+  it("draws the suggestions in German", async () => {
+    await openSuggestions(Locale.de);
+
+    expect(
+      screen.getByRole("heading", { name: "Einen Titel vorschlagen" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Vorschlagen" }),
+    ).toBeInTheDocument();
+  });
+});
+
 describe("the legal pages under the card", () => {
   it("links the library's imprint on a library", async () => {
     onALibraryWithAnImprint(api);
@@ -2106,5 +2236,72 @@ describe("PatronPage, the card on the phone and the due dates feed", () => {
     expect(
       await screen.findByRole("button", { name: "Adresse erstellen" }),
     ).toBeInTheDocument();
+  });
+});
+
+/** Lena, whom Anna answers for: one book out and one fee open. */
+const LENAS = {
+  currency: "EUR",
+  currency_exponent: 2,
+  guaranteed: [
+    {
+      name: "Lena",
+      loans: [{ ...OUT, id: 21, title: "Jim Knopf" }],
+      fees: [{ ...ANNAS_FEES.fees[0], id: 22, title: "Das Sams" }],
+      owed_minor: 250,
+    },
+  ],
+};
+
+describe("PatronPage, those the patron answers for", () => {
+  it("shows each child's open loan, open fee and what they owe", async () => {
+    api.on(GUARANTEED, { body: LENAS }, "GET");
+    await signedIn();
+
+    expect(await screen.findByText("Those you answer for")).toBeInTheDocument();
+    expect(screen.getByText("Lena")).toBeInTheDocument();
+    expect(screen.getByText("Jim Knopf")).toBeInTheDocument();
+    expect(
+      screen.getByText("Late return of Das Sams: EUR 2.50 left"),
+    ).toBeInTheDocument();
+    expect(screen.getByText("Owed: EUR 2.50")).toBeInTheDocument();
+  });
+
+  it("says a child with nothing out and nothing owed so, in German", async () => {
+    const nothing = { name: "Lena", loans: [], fees: [], owed_minor: 0 };
+    api.on(GUARANTEED, { body: { ...LENAS, guaranteed: [nothing] } }, "GET");
+    sessionStorage.setItem(TOKEN_KEY, "kept-jwt");
+    renderPage(Locale.de);
+
+    expect(await screen.findByText("Eigene Bürgschaften")).toBeInTheDocument();
+    expect(
+      screen.getByText("Nichts entliehen und nichts offen."),
+    ).toBeInTheDocument();
+  });
+
+  it("draws no heading for a patron who answers for nobody", async () => {
+    await signedIn();
+    await waitFor(() => expect(api.lastCall(GUARANTEED)).toBeDefined());
+    // The card has settled once every spinner on it is gone.
+    await waitFor(() =>
+      expect(screen.queryAllByLabelText("Loading...")).toEqual([]),
+    );
+
+    expect(screen.queryByText("Those you answer for")).toBeNull();
+  });
+
+  it("draws nothing at all when the answer fails", async () => {
+    api.on(
+      GUARANTEED,
+      { status: 500, body: { detail: "Something went wrong" } },
+      "GET",
+    );
+    await signedIn();
+    await waitFor(() => expect(api.lastCall(GUARANTEED)).toBeDefined());
+    await waitFor(() =>
+      expect(screen.queryAllByLabelText("Loading...")).toEqual([]),
+    );
+
+    expect(screen.queryByText("Something went wrong")).toBeNull();
   });
 });

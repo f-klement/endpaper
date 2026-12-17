@@ -1112,6 +1112,34 @@ class TestAMergeCarriesTheLabelStamps:
         ).one() == ("REF 823.92", None)
 
 
+class TestAMergeKeepsTheLatestSighting:
+    """`book_columns.SIGHTED`: the merged rows are one object, so the latest
+    stocktake sighting of any of them is the survivor's (ticket 866)."""
+
+    EARLY, LATE = datetime(2026, 1, 1), datetime(2026, 6, 1)
+
+    _copies = staticmethod(TestAMergeFillsTheAccessionNumberAndNeverOverwritesIt._labelled)
+    _fold = staticmethod(TestAMergeCarriesTheLabelStamps._fold)
+
+    def test_a_loser_seen_later_than_the_survivor_gives_its_sighting(self, admin, make_book, db):
+        keeper, loser = self._copies(db, make_book, admin, numbered=[True, True])
+        keeper.last_seen_at = self.EARLY
+        loser.last_seen_at = self.LATE
+
+        self._fold(db, keeper, [loser])
+
+        assert keeper.last_seen_at == self.LATE
+
+    def test_a_survivor_seen_later_than_every_loser_keeps_its_own(self, admin, make_book, db):
+        keeper, never, earlier = self._copies(db, make_book, admin, numbered=[True, True, True])
+        keeper.last_seen_at = self.LATE
+        earlier.last_seen_at = self.EARLY
+
+        self._fold(db, keeper, [never, earlier])
+
+        assert keeper.last_seen_at == self.LATE
+
+
 class TestAMergeCarriesTheTypedCatalogueWithItsOrigin:
     """`record_typed_catalogue` is the origin's detail, so it travels in
     `DESCRIBED_BY_THE_INSTANCE` beside it: a private keeper takes a public

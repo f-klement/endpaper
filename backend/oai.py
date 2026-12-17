@@ -5,14 +5,14 @@
 | Question | Answered by |
 |---|---|
 | Is anything published at all? | `public_reader`, then `oai_switch`, in `routers/oai.py` |
-| Which **rows** may be shown? | `Shelf.seen_by_the_public`, the only row filter here, on every page |
+| Which **rows** may be shown? | `Shelf.seen_over(PublicDoor.OAI)`, the only row filter here, on every page |
 | Which **columns** may be shown? | `PublicBookOut` for `oai_dc`; `marc.record_element`, pinned to it |
 | May these rows leave the deployment? | `shelf.Outbound`, from `outbound_page` and `outbound_first` |
 | How fast may a stranger ask? | `ratelimit.public_catalogue_limiter`, the same counter |
 | What does a deleted record say? | an identifier and a datestamp, from `OaiTombstone` (`harvest.py`) |
 
 **A deleted header names only a record that was public.** `harvest.py` writes a
-tombstone for a Book that leaves the public shelf after this provider first
+tombstone for a Book that leaves this door's shelf after this provider first
 answered a request, never for one that was always private, so a private Book's
 id answers `idDoesNotExist` exactly as an id that never existed does.
 
@@ -75,7 +75,7 @@ from models import Book, OaiTombstone, datestamp_now
 from schemas.common import MAX_ROW_ID
 from schemas.public import PublicBookOut
 from serialisation import books_to_public_out
-from shelf import Loading, Shelf
+from shelf import Loading, PublicDoor, Shelf
 
 NAMESPACE: Final = "http://www.openarchives.org/OAI/2.0/"
 _XSI: Final = "http://www.w3.org/2001/XMLSchema-instance"
@@ -448,9 +448,9 @@ def _write(parent: ElementTree.Element, entry: _Entry, repository: Repository, f
 
 
 def _live(db: Session, harvest: Harvest, *, with_metadata: bool) -> list[_Entry]:
-    """At most one page and one more of the public shelf in the window, by id."""
+    """At most one page and one more of this door's shelf in the window, by id."""
     books, _ = (
-        Shelf.seen_by_the_public(db)
+        Shelf.seen_over(db, PublicDoor.OAI)
         .where(*_within(Book.id, Book.oai_datestamp, harvest))
         .outbound_page(
             0, PAGE_SIZE + 1, Book.id.asc(), load=Loading.PUBLISHED if with_metadata else Loading.NOTHING
@@ -488,7 +488,7 @@ def _page(db: Session, harvest: Harvest, *, with_metadata: bool) -> list[_Entry]
 
 def _earliest(db: Session) -> datetime:
     """The oldest datestamp served, or now where nothing is."""
-    live = Shelf.seen_by_the_public(db).select(func.min(Book.oai_datestamp)).scalar()
+    live = Shelf.seen_over(db, PublicDoor.OAI).select(func.min(Book.oai_datestamp)).scalar()
     gone = db.query(func.min(OaiTombstone.datestamp)).scalar()
     return min((stamp for stamp in (live, gone) if stamp is not None), default=datestamp_now())
 
@@ -506,10 +506,11 @@ def _identify(db: Session, repository: Repository, _arguments: Mapping[str, str]
 
 
 def _resolve(db: Session, repository: Repository, identifier: str) -> _Entry:
-    """One record by identifier: live from the public shelf, else its tombstone,
+    """One record by identifier: live from this door's shelf, else its tombstone,
     else `idDoesNotExist`, which is also the answer for a private Book."""
     book_id = repository.book_id(identifier)
-    books = Shelf.seen_by_the_public(db).where(Book.id == book_id).outbound_first(load=Loading.PUBLISHED)
+    shelf = Shelf.seen_over(db, PublicDoor.OAI)
+    books = shelf.where(Book.id == book_id).outbound_first(load=Loading.PUBLISHED)
     if books:
         book = next(iter(books))
         return _Entry(book.id, book.oai_datestamp, book, books_to_public_out(books)[0])

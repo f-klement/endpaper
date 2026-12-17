@@ -24,6 +24,7 @@ import type {
 import type {
   CardPlanOut,
   CardRequest,
+  DeskCardIn,
   HTTPValidationError,
   PatronBatchEdit,
   PatronBatchOut,
@@ -333,7 +334,8 @@ export const getExportPatronUrl = (patronId: number) => {
  * every typed card request refused, the
  * account's sessions and codes, the years
  * the patron borrowed in, every notice mailed to them, every report of a
- * problem with a record not yet done, and every staff note; the file's `left_out` says
+ * problem with a record not yet done, every title they suggested the library
+ * buy, and every staff note; the file's `left_out` says
  * what it does not carry and why. Each loan, each fee on one, each loan
  * request, each pickup and each hold is titled even where the copy is
  * another member's private book (Q234, Q238).
@@ -400,7 +402,8 @@ export type ExportPatronQueryError = Refusal | HTTPValidationError;
  * every typed card request refused, the
  * account's sessions and codes, the years
  * the patron borrowed in, every notice mailed to them, every report of a
- * problem with a record not yet done, and every staff note; the file's `left_out` says
+ * problem with a record not yet done, every title they suggested the library
+ * buy, and every staff note; the file's `left_out` says
  * what it does not carry and why. Each loan, each fee on one, each loan
  * request, each pickup and each hold is titled even where the copy is
  * another member's private book (Q234, Q238).
@@ -439,7 +442,8 @@ export function useExportPatron<
  * every typed card request refused, the
  * account's sessions and codes, the years
  * the patron borrowed in, every notice mailed to them, every report of a
- * problem with a record not yet done, and every staff note; the file's `left_out` says
+ * problem with a record not yet done, every title they suggested the library
+ * buy, and every staff note; the file's `left_out` says
  * what it does not carry and why. Each loan, each fee on one, each loan
  * request, each pickup and each hold is titled even where the copy is
  * another member's private book (Q234, Q238).
@@ -478,7 +482,8 @@ export function useExportPatron<
  * every typed card request refused, the
  * account's sessions and codes, the years
  * the patron borrowed in, every notice mailed to them, every report of a
- * problem with a record not yet done, and every staff note; the file's `left_out` says
+ * problem with a record not yet done, every title they suggested the library
+ * buy, and every staff note; the file's `left_out` says
  * what it does not carry and why. Each loan, each fee on one, each loan
  * request, each pickup and each hold is titled even where the copy is
  * another member's private book (Q234, Q238).
@@ -509,7 +514,8 @@ export function useExportPatron<
  * every typed card request refused, the
  * account's sessions and codes, the years
  * the patron borrowed in, every notice mailed to them, every report of a
- * problem with a record not yet done, and every staff note; the file's `left_out` says
+ * problem with a record not yet done, every title they suggested the library
+ * buy, and every staff note; the file's `left_out` says
  * what it does not carry and why. Each loan, each fee on one, each loan
  * request, each pickup and each hold is titled even where the copy is
  * another member's private book (Q234, Q238).
@@ -2990,6 +2996,215 @@ export const useReplaceCard = <
   TContext
 > => {
   return useMutation(getReplaceCardMutationOptions(options), queryClient);
+};
+export const getClearGuarantorUrl = (patronId: number) => {
+  return `/api/patrons/${patronId}/guarantor`;
+};
+
+/**
+ * Take this patron's guarantor away: their notices come back to them, and
+ * the guarantor no longer reads their loans or fees. Answers the record.
+ * @summary Clear Guarantor
+ */
+export const clearGuarantor = async (
+  patronId: number,
+  options?: Parameters<typeof customFetch>[1],
+): Promise<PatronOut> => {
+  return customFetch<PatronOut>(getClearGuarantorUrl(patronId), {
+    ...options,
+    method: "DELETE",
+  });
+};
+
+export const getClearGuarantorMutationKey = () => ["clearGuarantor"] as const;
+
+export const getClearGuarantorMutationOptions = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof clearGuarantor>>,
+    TError,
+    ClearGuarantorMutationVariables,
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof clearGuarantor>>,
+  TError,
+  ClearGuarantorMutationVariables,
+  TContext
+> => {
+  const mutationKey = getClearGuarantorMutationKey();
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof clearGuarantor>>,
+    ClearGuarantorMutationVariables
+  > = (props) => {
+    const { patronId } = props ?? {};
+
+    return clearGuarantor(patronId, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type ClearGuarantorMutationResult = NonNullable<
+  Awaited<ReturnType<typeof clearGuarantor>>
+>;
+
+export type ClearGuarantorMutationError = Refusal | HTTPValidationError;
+export type ClearGuarantorMutationVariables = { patronId: number };
+
+/**
+ * Take this patron's guarantor away: their notices come back to them, and
+ * the guarantor no longer reads their loans or fees. Answers the record.
+ * @summary Clear Guarantor
+ */
+export const useClearGuarantor = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(
+  options?: {
+    mutation?: UseMutationOptions<
+      Awaited<ReturnType<typeof clearGuarantor>>,
+      TError,
+      ClearGuarantorMutationVariables,
+      TContext
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseMutationResult<
+  Awaited<ReturnType<typeof clearGuarantor>>,
+  TError,
+  ClearGuarantorMutationVariables,
+  TContext
+> => {
+  return useMutation(getClearGuarantorMutationOptions(options), queryClient);
+};
+export const getSetGuarantorUrl = (patronId: number) => {
+  return `/api/patrons/${patronId}/guarantor`;
+};
+
+/**
+ * Name the patron carrying this card as the one who answers for this patron (ticket 885, Q403).
+ *
+ * The guarantor then reads this patron's open loans and fees in their own
+ * account and receives their notices; the loans and fees stay this
+ * patron's. The card is read as checkout reads it
+ * (`patrons.scanned_card_holder`): a card nobody carries is a 409
+ * `guarantor_unknown`, a replaced one a 409 `card_withdrawn`; a pair that
+ * would make a chain or a cycle is a 409 naming the refusal
+ * (`patrons.guarantor_refusal`). Replaces a guarantor already named.
+ * @summary Set Guarantor
+ */
+export const setGuarantor = async (
+  patronId: number,
+  deskCardIn: DeskCardIn,
+  options?: Parameters<typeof customFetch>[1],
+): Promise<PatronOut> => {
+  return customFetch<PatronOut>(getSetGuarantorUrl(patronId), {
+    ...options,
+    method: "PUT",
+    headers: getHeaders(
+      { "Content-Type": "application/json" },
+      options?.headers,
+    ),
+    body: JSON.stringify(deskCardIn),
+  });
+};
+
+export const getSetGuarantorMutationKey = () => ["setGuarantor"] as const;
+
+export const getSetGuarantorMutationOptions = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof setGuarantor>>,
+    TError,
+    SetGuarantorMutationVariables,
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof setGuarantor>>,
+  TError,
+  SetGuarantorMutationVariables,
+  TContext
+> => {
+  const mutationKey = getSetGuarantorMutationKey();
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof setGuarantor>>,
+    SetGuarantorMutationVariables
+  > = (props) => {
+    const { patronId, data } = props ?? {};
+
+    return setGuarantor(patronId, data, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type SetGuarantorMutationResult = NonNullable<
+  Awaited<ReturnType<typeof setGuarantor>>
+>;
+export type SetGuarantorMutationBody = DeskCardIn;
+export type SetGuarantorMutationError = Refusal | HTTPValidationError;
+export type SetGuarantorMutationVariables = {
+  patronId: number;
+  data: DeskCardIn;
+};
+
+/**
+ * Name the patron carrying this card as the one who answers for this patron (ticket 885, Q403).
+ *
+ * The guarantor then reads this patron's open loans and fees in their own
+ * account and receives their notices; the loans and fees stay this
+ * patron's. The card is read as checkout reads it
+ * (`patrons.scanned_card_holder`): a card nobody carries is a 409
+ * `guarantor_unknown`, a replaced one a 409 `card_withdrawn`; a pair that
+ * would make a chain or a cycle is a 409 naming the refusal
+ * (`patrons.guarantor_refusal`). Replaces a guarantor already named.
+ * @summary Set Guarantor
+ */
+export const useSetGuarantor = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(
+  options?: {
+    mutation?: UseMutationOptions<
+      Awaited<ReturnType<typeof setGuarantor>>,
+      TError,
+      SetGuarantorMutationVariables,
+      TContext
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseMutationResult<
+  Awaited<ReturnType<typeof setGuarantor>>,
+  TError,
+  SetGuarantorMutationVariables,
+  TContext
+> => {
+  return useMutation(getSetGuarantorMutationOptions(options), queryClient);
 };
 export const getInvitePatronUrl = (patronId: number) => {
   return `/api/patrons/${patronId}/invite`;

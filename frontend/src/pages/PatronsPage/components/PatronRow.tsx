@@ -13,6 +13,7 @@ import { hasExpired, patronFullName, patronListName } from "../../types";
 import type { UsePatronAccountResult } from "../hooks";
 import AccountBox from "./AccountBox";
 import FeesBox from "./FeesBox";
+import GuarantorBox from "./GuarantorBox";
 
 interface PatronRowProps {
   patron: PatronOut;
@@ -130,6 +131,8 @@ export default function PatronRow({
       {accountsOffered && <AccountBox patron={patron} account={account} />}
 
       {libraryMode && <FeesBox patron={patron} mayJudge={!atStation} />}
+
+      <GuarantorBox patron={patron} />
 
       <RowActions
         patron={patron}

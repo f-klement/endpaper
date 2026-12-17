@@ -971,6 +971,33 @@ def at_hard_due_date(db: Session, loan: Loan, current: Rule | None, now: datetim
     return cap is not None and loan.due_at >= cap
 
 
+def typed_within_hard_due(
+    db: Session, typed: datetime, held: datetime | None, current: Rule, now: datetime
+) -> datetime | None:
+    """A due date staff typed (ticket 857), held to the hard due date (owner,
+    Q384): `typed` where it is no later than the cap, the cap where `typed`
+    falls on the hard due date's own day in the library's zone, else None,
+    which the caller refuses. **The day, not the moment**: a date picked on
+    the term's last day arrives at its last second, after the closing the cap
+    is. `held` is the loan's due date for an edit, None for a lend, so an edit
+    keeps the cap a renewal would (`_held_cap`). Naive UTC in and out."""
+    cap = _held_cap(db, held, current, now)
+    if cap is None or typed <= cap:
+        return typed
+    day = _local_date(typed, fees.zone(db) or UTC)
+    on_the_day = current.hard_due_on is not None and day <= current.hard_due_on
+    return cap if on_the_day else None
+
+
+def typed_before_today(db: Session, typed: datetime, now: datetime) -> bool:
+    """Whether a due date staff typed (ticket 857) falls on a day before today
+    in the library's zone, else UTC (owner, Q387), which every door refuses:
+    a mistyped year would lend a copy, or move an open loan, a year overdue
+    and charge the late days back to it. Today itself is a day, not a moment
+    already past. Naive UTC in."""
+    return _local_date(typed, fees.zone(db) or UTC) < library_today(db, now)
+
+
 def _closing_moment(db: Session, calendar: tuple[OpeningHours, tzinfo] | None, day: date) -> datetime:
     """`_closing_on` that day in the library's zone, else UTC, as naive UTC."""
     closes = datetime.combine(day, _closing_on(calendar, day), tzinfo=fees.zone(db) or UTC)

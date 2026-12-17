@@ -46,6 +46,7 @@ from models import (
     Fee,
     Hold,
     Loan,
+    LoanDueEdit,
     LoanRequest,
     LoanRule,
     Patron,
@@ -98,6 +99,23 @@ def _terms(**overrides) -> dict:
     return whole | overrides
 
 
+def lend_due_then(client, body: dict, headers: dict):
+    """`POST /api/loans` with a typed `due_at` that may already have passed: the
+    route's clock is held a day before that date for the one request, since a
+    date before today is refused there (owner, Q387 of ticket 857). For a test
+    that needs a loan already late. A later date lends at the clock as it is.
+    The clock in force, a test's held one included, is put back after."""
+    typed = datetime.fromisoformat(body["due_at"])
+    due = typed if typed.tzinfo is None else typed.astimezone(UTC).replace(tzinfo=None)
+    kept = loans_module._now
+    held = min(kept(), due - timedelta(days=1))
+    loans_module._now = lambda: held
+    try:
+        return client.post("/api/loans", json=body, headers=headers)
+    finally:
+        loans_module._now = kept
+
+
 def lend_between_strangers(client, make_book, password_hash: str, index: int) -> dict:
     """One overdue loan whose adder, lender and borrower are three fresh accounts.
 
@@ -118,14 +136,14 @@ def lend_between_strangers(client, make_book, password_hash: str, index: int) ->
     lender = _make_account(password_hash, f"lender{index}", is_admin=False)
     borrower = _make_account(password_hash, f"borrower{index}", is_admin=False)
     book = make_book(adder["headers"], title=f"Stranger {index}")
-    res = client.post(
-        "/api/loans",
-        json={
+    res = lend_due_then(
+        client,
+        {
             "book_id": book["id"],
             "loaned_to_user_id": borrower["user"]["id"],
             "due_at": (datetime.now(UTC) - timedelta(days=3)).replace(tzinfo=None).isoformat(),
         },
-        headers=lender["headers"],
+        lender["headers"],
     )
     assert res.status_code == 201, res.text
     return res.json()
@@ -398,7 +416,7 @@ class TestDueDates:
     def lend(self, client, admin, member, book, due_at=None):
         payload = {"book_id": book["id"], "loaned_to_user_id": member["user"]["id"]}
         if due_at is not None:
-            payload["due_at"] = due_at
+            return lend_due_then(client, payload | {"due_at": due_at}, admin["headers"])
         return client.post("/api/loans", json=payload, headers=admin["headers"])
 
     def test_a_loan_needs_no_due_date(self, client, admin, member, make_book):
@@ -421,9 +439,13 @@ class TestDueDates:
     def test_a_passed_deadline_is_overdue(self, client, admin, member, make_book):
         book = make_book(admin["headers"])
 
-        res = self.lend(client, admin, member, book, self.past())
+        self.lend(client, admin, member, book, self.past())
 
-        assert res.json()["is_overdue"] is True
+        # Read after the lend: the lend's own answer is at the clock held a
+        # day before the date typed (`lend_due_then`).
+        res = client.get("/api/loans", headers=admin["headers"])
+
+        assert res.json()["items"][0]["is_overdue"] is True
 
     def test_a_returned_loan_is_never_overdue(self, client, admin, member, make_book):
         """The field answers "chase this", not "was this late"."""
@@ -1059,10 +1081,10 @@ class TestOnlyAnAdminLearnsWhichPatron:
     def lent(self, client, admin, book) -> dict:
         patron = _register_patron(client, admin, **_PATRON)
         past = (datetime.now(UTC) - timedelta(days=3)).replace(tzinfo=None).isoformat()
-        res = client.post(
-            "/api/loans",
-            json={"book_id": book["id"], "loaned_to_patron_id": patron["id"], "due_at": past},
-            headers=admin["headers"],
+        res = lend_due_then(
+            client,
+            {"book_id": book["id"], "loaned_to_patron_id": patron["id"], "due_at": past},
+            admin["headers"],
         )
         assert res.status_code == 201, res.text
         return res.json()
@@ -1179,14 +1201,14 @@ class TestMyOverdue:
         return (datetime.now(UTC) - timedelta(days=3)).replace(tzinfo=None).isoformat()
 
     def lend(self, client, admin, member, book):
-        return client.post(
-            "/api/loans",
-            json={
+        return lend_due_then(
+            client,
+            {
                 "book_id": book["id"],
                 "loaned_to_user_id": member["user"]["id"],
                 "due_at": self.past(),
             },
-            headers=admin["headers"],
+            admin["headers"],
         )
 
     def test_it_needs_a_token(self, client):
@@ -1243,14 +1265,14 @@ class TestListOverdue:
         return (datetime.now(UTC) - timedelta(days=3)).replace(tzinfo=None).isoformat()
 
     def lend(self, client, headers, book, to_user_id):
-        res = client.post(
-            "/api/loans",
-            json={
+        res = lend_due_then(
+            client,
+            {
                 "book_id": book["id"],
                 "loaned_to_user_id": to_user_id,
                 "due_at": self.past(),
             },
-            headers=headers,
+            headers,
         )
         assert res.status_code == 201, res.text
         return res.json()
@@ -1372,14 +1394,14 @@ class TestListOverdue:
         older = make_book(admin["headers"], title="Older")
         newer = make_book(admin["headers"], title="Newer")
         for book, days in ((newer, 2), (older, 40)):
-            client.post(
-                "/api/loans",
-                json={
+            lend_due_then(
+                client,
+                {
                     "book_id": book["id"],
                     "loaned_to_user_id": member["user"]["id"],
                     "due_at": (datetime.now(UTC) - timedelta(days=days)).replace(tzinfo=None).isoformat(),
                 },
-                headers=admin["headers"],
+                admin["headers"],
             )
 
         body = client.get("/api/loans/overdue", headers=member["headers"]).json()
@@ -1478,14 +1500,14 @@ class TestLibraryModeAndWhoReadsWhichLoan:
 
     def lend(self, client, headers, book, to_user_id, *, overdue=True) -> dict:
         due = datetime.now(UTC) + timedelta(days=-3 if overdue else 3)
-        res = client.post(
-            "/api/loans",
-            json={
+        res = lend_due_then(
+            client,
+            {
                 "book_id": book["id"],
                 "loaned_to_user_id": to_user_id,
                 "due_at": due.replace(tzinfo=None).isoformat(),
             },
-            headers=headers,
+            headers,
         )
         assert res.status_code == 201, res.text
         return res.json()
@@ -1706,6 +1728,7 @@ class TestOneClockPerRequest:
         "notify_overdue": 0,
         "run_lost": 1,
         "return_loan": 1,
+        "edit_due_date": 1,
         "declare_lost": 1,
         "lost_charge": 0,
         "claim_returned": 1,
@@ -1765,6 +1788,11 @@ class TestOneClockPerRequest:
         "notify_overdue": [lambda ctx: ctx.client.post("/api/loans/overdue/notify", headers=ctx.headers)],
         "run_lost": [lambda ctx: ctx.client.post("/api/loans/lost/run", headers=ctx.headers)],
         "return_loan": [lambda ctx: ctx.client.put(f"/api/loans/{ctx.loan_id}/return", headers=ctx.headers)],
+        "edit_due_date": [
+            lambda ctx: ctx.client.put(
+                f"/api/loans/{ctx.loan_id}/due", json={"due_at": "2099-01-01T12:00:00Z"}, headers=ctx.headers
+            )
+        ],
         "declare_lost": [lambda ctx: ctx.client.post(f"/api/loans/{ctx.loan_id}/lost", headers=ctx.headers)],
         "lost_charge": [
             lambda ctx: ctx.client.get(f"/api/loans/{ctx.loan_id}/replacement", headers=ctx.headers)
@@ -3143,10 +3171,10 @@ class TestALateReturnLeavesAFee:
 
     @staticmethod
     def _lent(client, admin, book, patron, due=FEE_DUE) -> dict:
-        res = client.post(
-            "/api/loans",
-            json={"book_id": book["id"], "loaned_to_patron_id": patron["id"], "due_at": due.isoformat()},
-            headers=admin["headers"],
+        res = lend_due_then(
+            client,
+            {"book_id": book["id"], "loaned_to_patron_id": patron["id"], "due_at": due.isoformat()},
+            admin["headers"],
         )
         assert res.status_code == 201, res.text
         return res.json()
@@ -3197,6 +3225,18 @@ class TestALateReturnLeavesAFee:
         client.post(f"{DESK}/return", json={"book_id": book["id"]}, headers=admin["headers"])
         assert [amount for amount, *_ in self._fees(db)] == [250, 50]
 
+    def test_a_later_due_date_typed_on_a_late_loan_forgives_none_of_the_days_it_was_late(
+        self, client, admin, book, db, clock, charging
+    ):
+        """Ticket 857: the edit freezes first, so a return before the new date still owes the five."""
+        loan = self._lent(client, admin, book, _register_patron(client, admin))
+        later = (FEE_NOW + timedelta(days=10)).isoformat()
+        res = client.put(f"/api/loans/{loan['id']}/due", json={"due_at": later}, headers=admin["headers"])
+        assert res.status_code == 200, res.text
+        clock.now = FEE_NOW + timedelta(days=1)
+        client.post(f"{DESK}/return", json={"book_id": book["id"]}, headers=admin["headers"])
+        assert self._fees(db) == [(250, loan["id"], 5)]
+
     def test_a_refused_renewal_writes_no_fee(self, client, admin, book, db, clock, charging):
         rule = _terms(renewals_allowed=0)
         client.put("/api/loans/circulation/rule", json=rule, headers=admin["headers"])
@@ -3230,14 +3270,14 @@ class TestALateReturnLeavesAFee:
         assert self._fees(db) == []
 
     def test_a_loan_to_a_member_is_never_stamped(self, client, admin, member, book, db, clock, charging):
-        res = client.post(
-            "/api/loans",
-            json={
+        res = lend_due_then(
+            client,
+            {
                 "book_id": book["id"],
                 "loaned_to_user_id": member["user"]["id"],
                 "due_at": FEE_DUE.isoformat(),
             },
-            headers=admin["headers"],
+            admin["headers"],
         )
         assert res.status_code == 201, res.text
         client.post(f"{DESK}/return", json={"book_id": book["id"]}, headers=admin["headers"])
@@ -3258,10 +3298,10 @@ class TestALateReturnLeavesAFee:
         assert db.query(Loan).one().fee_rule_id is None
 
     def test_a_loan_to_a_typed_name_is_never_stamped(self, client, admin, book, db, clock, charging):
-        res = client.post(
-            "/api/loans",
-            json={"book_id": book["id"], "loaned_to_name": "Kim", "due_at": FEE_DUE.isoformat()},
-            headers=admin["headers"],
+        res = lend_due_then(
+            client,
+            {"book_id": book["id"], "loaned_to_name": "Kim", "due_at": FEE_DUE.isoformat()},
+            admin["headers"],
         )
         assert res.status_code == 201, res.text
         assert db.query(Loan).one().fee_rule_id is None
@@ -5644,6 +5684,18 @@ class TestCaptureAtTheDoors:
         assert res.status_code == 200, res.text
         assert [row.loaned_to_patron_id for row in db.query(Pickup)] == [queued[0]]
 
+    def test_the_loans_page_return_says_the_copy_is_held(self, client, db, member, book, queued):
+        loan = db.query(Loan).filter(Loan.book_id == book["id"]).one()
+        res = client.put(f"/api/loans/{loan.id}/return", headers=member["headers"])
+        assert (res.status_code, res.json()["held"]) == (200, True)
+
+    def test_the_loans_page_return_nobody_waits_for_says_not_held(self, client, db, admin, member, book):
+        library_mode(db)
+        _lend_to_a_name(client, admin, book["id"])
+        loan = db.query(Loan).filter(Loan.book_id == book["id"]).one()
+        res = client.put(f"/api/loans/{loan.id}/return", headers=member["headers"])
+        assert (res.status_code, res.json()["held"]) == (200, False)
+
     def test_a_lost_copy_found_at_the_desk_is_held_for_the_first_in_line(
         self, client, db, admin, member, book, queued
     ):
@@ -6709,10 +6761,10 @@ class TestTheRecordsFeePopup:
 
     @staticmethod
     def _late(client, admin, book, patron) -> None:
-        res = client.post(
-            "/api/loans",
-            json={"book_id": book["id"], "loaned_to_patron_id": patron["id"], "due_at": FEE_DUE.isoformat()},
-            headers=admin["headers"],
+        res = lend_due_then(
+            client,
+            {"book_id": book["id"], "loaned_to_patron_id": patron["id"], "due_at": FEE_DUE.isoformat()},
+            admin["headers"],
         )
         assert res.status_code == 201, res.text
 
@@ -7069,3 +7121,376 @@ class TestTheRenewalRulesOfTicket855:
         res = client.post(CLOSED_DAYS, json={"days": ["2026-12-18"]}, headers=admin["headers"])
 
         assert (res.json()["moved"], self._due(db)) == (1, datetime(2026, 12, 17, 17))
+
+
+class TestTheDeskChoosesAndEditsADueDate:
+    """Ticket 857, owner Q384: whoever may lend at the desk picks the due date
+    at the checkout and edits an open loan's, never past the hard due date of
+    the borrower's terms; the loan keeps the edit. No hours or zone stored, so
+    the hard due date caps at 23:59 UTC on its day. The desk's clock is held."""
+
+    START = datetime(2026, 12, 1, 12)
+    HARD = "2026-12-20"
+
+    @pytest.fixture
+    def clock(self, monkeypatch) -> list[datetime]:
+        held = [self.START]
+        monkeypatch.setattr(loans_module, "_now", lambda: held[0])
+        return held
+
+    @pytest.fixture
+    def patron(self, client, admin, db) -> dict:
+        """A patron whose category's terms end on `HARD`."""
+        library_mode(db)
+        category = PatronCategory(name="Students", created_at=FEE_NOW)
+        db.add(category)
+        db.commit()
+        body = _terms(loan_period_days=28, renewals_allowed=2, hard_due_on=self.HARD)
+        assert client.put(f"{TERMS}/{category.id}", json=body, headers=admin["headers"]).status_code == 200
+        made = _a_patron(client, admin)
+        db.get(Patron, made["id"]).category_id = category.id
+        db.commit()
+        return made
+
+    @staticmethod
+    def _checkout(client, headers, make_book, admin, patron, **due):
+        book_id = make_book(admin["headers"])["id"]
+        body = {"book_id": book_id, "card_number": patron["card_number"]} | due
+        return client.post(f"{DESK}/checkout", json=body, headers=headers)
+
+    @staticmethod
+    def _loan(db) -> Loan:
+        db.expire_all()
+        return db.query(Loan).one()
+
+    def test_a_member_at_the_desk_lends_due_on_the_date_picked(
+        self, client, admin, member, make_book, db, patron, clock
+    ):
+        res = self._checkout(
+            client, member["headers"], make_book, admin, patron, due_at="2026-12-10T22:59:59Z"
+        )
+
+        assert (res.status_code, self._loan(db).due_at) == (200, datetime(2026, 12, 10, 22, 59, 59))
+
+    def test_a_date_picked_past_the_hard_due_date_is_refused_and_lends_nothing(
+        self, client, admin, make_book, db, patron, clock
+    ):
+        res = self._checkout(
+            client, admin["headers"], make_book, admin, patron, due_at="2026-12-21T22:59:59Z"
+        )
+
+        assert (res.status_code, res.json()["detail"][0]["type"]) == (422, loans_module.PAST_HARD_DUE_DATE)
+        assert db.query(Loan).count() == 0
+
+    def test_a_date_picked_on_the_hard_due_date_is_shortened_to_its_end(
+        self, client, admin, make_book, db, patron, clock
+    ):
+        """The date input sends the day's last second, after the cap."""
+        res = self._checkout(
+            client, admin["headers"], make_book, admin, patron, due_at="2026-12-20T23:59:59Z"
+        )
+
+        assert (res.status_code, self._loan(db).due_at) == (200, datetime(2026, 12, 20, 23, 59))
+
+    @staticmethod
+    def _edit(client, headers, loan_id: int, due_at: str):
+        return client.put(f"/api/loans/{loan_id}/due", json={"due_at": due_at}, headers=headers)
+
+    @staticmethod
+    def _edits(db) -> list[tuple[datetime | None, datetime, int]]:
+        db.expire_all()
+        rows = db.query(LoanDueEdit).order_by(LoanDueEdit.id)
+        return [(row.due_from, row.due_to, row.by_user_id) for row in rows]
+
+    def test_an_open_loans_date_is_edited_and_every_edit_is_kept_with_who_made_it(
+        self, client, admin, make_book, db, patron, clock
+    ):
+        self._checkout(client, admin["headers"], make_book, admin, patron)
+        loan = self._loan(db)
+        before = loan.due_at
+        clock[0] = self.START + timedelta(days=2)
+
+        first = self._edit(client, admin["headers"], loan.id, "2026-12-08T12:00:00Z")
+        second = self._edit(client, admin["headers"], loan.id, "2026-12-09T12:00:00Z")
+
+        assert (first.status_code, second.json()["due_at"][:16]) == (200, "2026-12-09T12:00")
+        assert self._edits(db) == [
+            (before, datetime(2026, 12, 8, 12), admin["user"]["id"]),
+            (datetime(2026, 12, 8, 12), datetime(2026, 12, 9, 12), admin["user"]["id"]),
+        ]
+        assert (self._loan(db).due_at, self._loan(db).renewals) == (datetime(2026, 12, 9, 12), 0)
+
+    def test_the_retention_prune_takes_a_loans_edits_with_it(
+        self, client, admin, make_book, db, patron, clock
+    ):
+        """Owner, Q389: the edits cascade with their loan, so the prune needs no step of its own."""
+        self._checkout(client, admin["headers"], make_book, admin, patron)
+        loan_id = self._loan(db).id
+        self._edit(client, admin["headers"], loan_id, "2026-12-08T12:00:00Z")
+        client.put(f"/api/loans/{loan_id}/return", headers=admin["headers"])
+
+        pruned = lending.prune_closed_before(db, clock[0] + timedelta(days=1))
+        db.commit()
+
+        assert (pruned, self._edits(db)) == (1, [])
+
+    def test_an_edit_on_the_hard_due_date_is_shortened_to_its_end(
+        self, client, admin, make_book, db, patron, clock
+    ):
+        self._checkout(client, admin["headers"], make_book, admin, patron)
+
+        res = self._edit(client, admin["headers"], self._loan(db).id, "2026-12-20T23:59:59Z")
+
+        assert (res.status_code, self._loan(db).due_at) == (200, datetime(2026, 12, 20, 23, 59))
+
+    def test_a_book_page_lend_past_the_hard_due_date_is_refused_and_lends_nothing(
+        self, client, admin, make_book, db, patron, clock
+    ):
+        """Owner, Q386: every typed date is held to it, not the desk's alone."""
+        body = {"book_id": make_book(admin["headers"])["id"], "loaned_to_patron_id": patron["id"]}
+
+        res = client.post(
+            "/api/loans", json=body | {"due_at": "2026-12-21T22:59:59Z"}, headers=admin["headers"]
+        )
+
+        assert (res.status_code, res.json()["detail"][0]["type"]) == (422, loans_module.PAST_HARD_DUE_DATE)
+        assert db.query(Loan).count() == 0
+
+    def test_a_book_page_lend_on_the_hard_due_date_is_shortened_to_its_end(
+        self, client, admin, make_book, db, patron, clock
+    ):
+        body = {"book_id": make_book(admin["headers"])["id"], "loaned_to_patron_id": patron["id"]}
+
+        res = client.post(
+            "/api/loans", json=body | {"due_at": "2026-12-20T23:59:59Z"}, headers=admin["headers"]
+        )
+
+        assert (res.status_code, self._loan(db).due_at) == (201, datetime(2026, 12, 20, 23, 59))
+
+    def test_a_desk_date_before_today_is_refused_and_lends_nothing(
+        self, client, admin, make_book, db, patron, clock
+    ):
+        """Owner, Q387: yesterday's last second, with no zone stored, is a day before today in UTC."""
+        res = self._checkout(
+            client, admin["headers"], make_book, admin, patron, due_at="2026-11-30T23:59:59Z"
+        )
+
+        assert (res.status_code, res.json()["detail"][0]["type"]) == (422, loans_module.DUE_IN_THE_PAST)
+        assert db.query(Loan).count() == 0
+
+    def test_a_desk_date_of_today_lends_due_at_its_last_second(
+        self, client, admin, make_book, db, patron, clock
+    ):
+        res = self._checkout(
+            client, admin["headers"], make_book, admin, patron, due_at="2026-12-01T23:59:59Z"
+        )
+
+        assert (res.status_code, self._loan(db).due_at) == (200, datetime(2026, 12, 1, 23, 59, 59))
+
+    def test_a_book_page_date_before_today_is_refused_and_lends_nothing(
+        self, client, admin, make_book, db, patron, clock
+    ):
+        body = {"book_id": make_book(admin["headers"])["id"], "loaned_to_name": "Kim"}
+
+        res = client.post(
+            "/api/loans", json=body | {"due_at": "2025-12-10T12:00:00Z"}, headers=admin["headers"]
+        )
+
+        assert (res.status_code, res.json()["detail"][0]["type"]) == (422, loans_module.DUE_IN_THE_PAST)
+        assert db.query(Loan).count() == 0
+
+    def test_an_edit_to_a_date_before_today_is_refused_and_keeps_the_date(
+        self, client, admin, make_book, db, patron, clock
+    ):
+        self._checkout(client, admin["headers"], make_book, admin, patron)
+        before = self._loan(db).due_at
+
+        res = self._edit(client, admin["headers"], self._loan(db).id, "2025-12-10T12:00:00Z")
+
+        assert (res.status_code, res.json()["detail"][0]["type"]) == (422, loans_module.DUE_IN_THE_PAST)
+        assert (self._loan(db).due_at, self._edits(db)) == (before, [])
+
+    def test_a_member_may_not_edit_a_loan_made_to_another(
+        self, client, admin, member, make_book, db, patron, clock
+    ):
+        """Owner, Q388: as the desk's renewal, another member may not change what the patron owes."""
+        self._checkout(client, admin["headers"], make_book, admin, patron)
+
+        res = self._edit(client, member["headers"], self._loan(db).id, "2026-12-08T12:00:00Z")
+
+        assert (res.status_code, self._edits(db)) == (403, [])
+
+    def test_a_member_in_library_mode_edits_a_loan_made_to_them(
+        self, client, admin, member, make_book, db, patron, clock
+    ):
+        body = {"book_id": make_book(admin["headers"])["id"], "loaned_to_user_id": member["user"]["id"]}
+        assert client.post("/api/loans", json=body, headers=admin["headers"]).status_code == 201
+
+        res = self._edit(client, member["headers"], self._loan(db).id, "2026-12-08T12:00:00Z")
+
+        assert (res.status_code, self._loan(db).due_at) == (200, datetime(2026, 12, 8, 12))
+
+    def test_an_edit_of_a_loan_a_patron_waits_for_is_refused_wanted(
+        self, client, admin, make_book, db, patron, clock
+    ):
+        """Owner, Q388: the queue's one pressure on a loan out holds against an edit too."""
+        self._checkout(client, admin["headers"], make_book, admin, patron)
+        loan = self._loan(db)
+        waiting = _a_patron(client, admin, "C2")
+        db.get(Patron, waiting["id"]).category_id = db.get(Patron, patron["id"]).category_id
+        db.commit()
+        hold = {"book_id": loan.book_id, "patron_id": waiting["id"]}
+        assert client.post("/api/holds", json=hold, headers=admin["headers"]).status_code == 201
+
+        res = self._edit(client, admin["headers"], loan.id, "2026-12-08T12:00:00Z")
+
+        assert (res.status_code, res.json()["detail"]["code"]) == (409, "wanted")
+        assert self._edits(db) == []
+
+    def test_an_edit_of_a_loan_claimed_returned_is_refused_claimed_returned(
+        self, client, admin, make_book, db, patron, clock
+    ):
+        self._checkout(client, admin["headers"], make_book, admin, patron)
+        loan = self._loan(db)
+        loan.claimed_returned_at = clock[0]
+        loan.claimed_by_user_id = admin["user"]["id"]
+        db.commit()
+
+        res = self._edit(client, admin["headers"], loan.id, "2026-12-08T12:00:00Z")
+
+        assert (res.status_code, res.json()["detail"]["code"]) == (409, lending.CLAIMED_RETURNED)
+        assert self._edits(db) == []
+
+    def test_an_edit_of_a_loan_with_every_renewal_spent_is_made(
+        self, client, admin, make_book, db, patron, clock
+    ):
+        """Owner, Q388: an edit skips the renewal count, unlike a renewal."""
+        self._checkout(client, admin["headers"], make_book, admin, patron)
+        loan = self._loan(db)
+        loan.renewals = 2
+        db.commit()
+
+        res = self._edit(client, admin["headers"], loan.id, "2026-12-08T12:00:00Z")
+
+        assert (res.status_code, self._loan(db).due_at) == (200, datetime(2026, 12, 8, 12))
+
+    def test_a_member_asking_for_an_approval_copy_past_the_hard_due_date_is_refused_and_files_nothing(
+        self, client, admin, member, make_book, db, patron, clock
+    ):
+        """Owner, Q386: a lend that files a request holds its typed date as every lend does."""
+        book = _on_an_approval_shelf(client, admin, make_book(admin["headers"]))
+        body = {"book_id": book["id"], "card_number": patron["card_number"], "due_at": "2026-12-21T22:59:59Z"}
+
+        res = client.post(f"{DESK}/checkout", json=body, headers=member["headers"])
+
+        assert (res.status_code, res.json()["detail"][0]["type"]) == (422, loans_module.PAST_HARD_DUE_DATE)
+        assert db.query(LoanRequest).count() == 0
+
+    def test_a_member_asking_for_an_approval_copy_on_the_hard_due_date_files_it_shortened_to_its_end(
+        self, client, admin, member, make_book, db, patron, clock
+    ):
+        """Owner, Q386: the request asks for the held date, not the one typed."""
+        book = _on_an_approval_shelf(client, admin, make_book(admin["headers"]))
+        body = {"book_id": book["id"], "card_number": patron["card_number"], "due_at": "2026-12-20T23:59:59Z"}
+
+        res = client.post(f"{DESK}/checkout", json=body, headers=member["headers"])
+
+        assert (res.status_code, db.query(LoanRequest).one().due_at) == (202, datetime(2026, 12, 20, 23, 59))
+
+    def test_a_desk_date_before_today_in_the_librarys_zone_is_refused(
+        self, client, admin, make_book, db, patron, clock
+    ):
+        """Owner, Q387: at 23:30 UTC on 1 December it is 2 December in Berlin,
+        so the 1st's last second there is a day before today, though UTC still
+        reads it as today."""
+        settings_store.set_value(db, SettingKey.LIBRARY_TIME_ZONE, "Europe/Berlin")
+        db.commit()
+        clock[0] = datetime(2026, 12, 1, 23, 30)
+
+        res = self._checkout(
+            client, admin["headers"], make_book, admin, patron, due_at="2026-12-01T22:59:59Z"
+        )
+
+        assert (res.status_code, res.json()["detail"][0]["type"]) == (422, loans_module.DUE_IN_THE_PAST)
+
+    def test_an_edit_of_a_reading_room_loan_is_refused_reading_room_due(
+        self, client, admin, make_book, db, patron, clock
+    ):
+        self._checkout(client, admin["headers"], make_book, admin, patron)
+        loan = self._loan(db)
+        loan.in_building = True
+        db.commit()
+
+        res = self._edit(client, admin["headers"], loan.id, "2026-12-08T12:00:00Z")
+
+        assert (res.status_code, res.json()["detail"][0]["type"]) == (422, loans_module.READING_ROOM_DUE)
+        assert self._edits(db) == []
+
+    def test_an_edit_of_a_loan_of_a_copy_the_caller_cannot_see_is_404(
+        self, client, admin, member, make_book, db, clock
+    ):
+        library_mode(db)
+        book = make_book(member["headers"])
+        lent = {"book_id": book["id"], "loaned_to_user_id": member["user"]["id"]}
+        assert client.post("/api/loans", json=lent, headers=member["headers"]).status_code == 201
+        db.get(Book, book["id"]).is_private = True
+        db.commit()
+
+        res = self._edit(client, admin["headers"], self._loan(db).id, "2026-12-08T12:00:00Z")
+
+        assert (res.status_code, self._edits(db)) == (404, [])
+
+    def test_a_date_picked_on_the_record_lends_due_then(self, client, admin, make_book, db, patron, clock):
+        book_id = make_book(admin["headers"])["id"]
+        body = {"book_id": book_id, "due_at": "2026-12-10T22:59:59Z"}
+
+        res = client.post(f"{DESK}/patrons/{patron['id']}", json=body, headers=admin["headers"])
+
+        assert (res.status_code, self._loan(db).due_at) == (200, datetime(2026, 12, 10, 22, 59, 59))
+
+    def test_a_date_picked_on_a_device_holding_the_patron_lends_due_then(
+        self, client, admin, make_book, db, patron, clock
+    ):
+        code, _ = desk_holds.mint(db, patron["id"], clock[0])
+        spent = desk_holds.spend(db, code, clock[0])
+        db.commit()
+        assert spent is not None
+        body = {
+            "hold": spent[0],
+            "book_id": make_book(admin["headers"])["id"],
+            "due_at": "2026-12-10T22:59:59Z",
+        }
+
+        res = client.post(f"{DESK}/held", json=body, headers=admin["headers"])
+
+        assert (res.status_code, self._loan(db).due_at) == (200, datetime(2026, 12, 10, 22, 59, 59))
+
+    def test_an_edit_past_the_hard_due_date_is_refused_and_keeps_the_date(
+        self, client, admin, make_book, db, patron, clock
+    ):
+        self._checkout(client, admin["headers"], make_book, admin, patron)
+        loan = self._loan(db)
+        before = loan.due_at
+
+        res = client.put(
+            f"/api/loans/{loan.id}/due", json={"due_at": "2027-01-04T12:00:00Z"}, headers=admin["headers"]
+        )
+
+        assert (res.status_code, res.json()["detail"][0]["type"]) == (422, loans_module.PAST_HARD_DUE_DATE)
+        assert (self._loan(db).due_at, self._edits(db)) == (before, [])
+
+    def test_a_household_member_may_not_edit_a_due_date(self, client, admin, member, loan):
+        res = client.put(
+            f"/api/loans/{loan['id']}/due", json={"due_at": "2027-01-04T12:00:00Z"}, headers=member["headers"]
+        )
+
+        assert res.status_code == 403
+
+    def test_a_returned_loans_date_is_not_edited(self, client, admin, loan):
+        client.put(f"/api/loans/{loan['id']}/return", headers=admin["headers"])
+
+        res = client.put(
+            f"/api/loans/{loan['id']}/due", json={"due_at": "2027-01-04T12:00:00Z"}, headers=admin["headers"]
+        )
+
+        assert (res.status_code, res.json()["detail"]["code"]) == (409, loans_module.NOT_OUT)

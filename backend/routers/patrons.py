@@ -40,7 +40,7 @@ from types import MappingProxyType
 from typing import Annotated, Any, Final
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Response, status
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 import circulation
@@ -93,7 +93,9 @@ from routers import labels as label_doors
 from routers.auth import post_mail
 from routers.library import library_name
 from routers.patron import patron_accounts_offered
+from routers.purchase_suggestions import own_suggestions
 from schemas import (
+    DeskCardIn,
     PatronAccountOut,
     PatronBatchEdit,
     PatronBatchOut,
@@ -103,6 +105,7 @@ from schemas import (
     PatronFind,
     PatronFindOut,
     PatronFoundOut,
+    PatronGuarantorOut,
     PatronInvite,
     PatronLoanOut,
     PatronOut,
@@ -191,6 +194,7 @@ def _records(db: Session, admin: User, rows: list[Patron]) -> list[PatronOut]:
     records = [PatronOut.model_validate(row) for row in rows]
     _fee_terms_shown(db, rows, records)
     _fill_accounts(db, rows, records)
+    _fill_guarantors(db, rows, records)
     for record in records:
         record.open_loans = [
             PatronLoanOut(
@@ -249,6 +253,27 @@ def _fill_accounts(db: Session, rows: list[Patron], records: list[PatronOut]) ->
             )
         )
         record.invite_by_mail = mail and bool(record.email)
+
+
+def _fill_guarantors(db: Session, rows: list[Patron], records: list[PatronOut]) -> None:
+    """Each record's guarantor and the children it answers for, in one statement for them all.
+
+    **Never off the row's relation**, which would read one guarantor per row
+    of a fifty row search."""
+    ids = [row.id for row in rows]
+    named = {row.guarantor_id for row in rows if row.guarantor_id is not None}
+    kin = db.scalars(
+        select(Patron)
+        .where(or_(Patron.id.in_(named), Patron.guarantor_id.in_(ids)))
+        .order_by(Patron.surname, Patron.id)
+    ).all()
+    by_id = {person.id: person for person in kin}
+    for row, record in zip(rows, records, strict=True):
+        guarantor = by_id.get(row.guarantor_id or 0)
+        record.guaranteed_by = None if guarantor is None else PatronGuarantorOut.model_validate(guarantor)
+        record.guarantees = [
+            PatronGuarantorOut.model_validate(child) for child in kin if child.guarantor_id == row.id
+        ]
 
 
 def _fee_terms_shown(db: Session, rows: list[Patron], records: list[PatronOut]) -> None:
@@ -702,6 +727,68 @@ def replace_card(patron: PatronById, db: DbSession, admin: Admin) -> PatronOut:
     at = datetime.now(UTC).replace(tzinfo=None)
     patrons.replace_card(db, patron, at)
     printing.queue_card(db, patron.id, at)
+    db.commit()
+    db.refresh(patron)
+    return _records(db, admin, [patron])[0]
+
+
+#: The `detail.code` on a guarantor's card that no patron carries.
+GUARANTOR_UNKNOWN: Final = "guarantor_unknown"
+
+#: The message on a card that names no guarantor, by whether it was replaced.
+_CARD_UNREAD: Final = {
+    False: "No patron carries this card number.",
+    True: "This card was replaced: ask for the current one.",
+}
+
+#: The 409 for each pair `patrons.guarantor_refusal` refuses, its `code` the refusal.
+_GUARANTOR_CONFLICTS: Final[dict[patrons.GuarantorRefusal, str]] = {
+    "own_guarantor": "A patron cannot answer for themselves.",
+    "guarantor_has_a_guarantor": "This patron has a guarantor of their own and cannot be one.",
+    "child_guarantees_others": "This patron answers for others and cannot have a guarantor.",
+}
+
+
+@router.put("/{patron_id}/guarantor", response_model=PatronOut)
+def set_guarantor(patron: PatronById, payload: DeskCardIn, db: DbSession, admin: Admin) -> PatronOut:
+    """Name the patron carrying this card as the one who answers for this patron (ticket 885, Q403).
+
+    The guarantor then reads this patron's open loans and fees in their own
+    account and receives their notices; the loans and fees stay this
+    patron's. The card is read as checkout reads it
+    (`patrons.scanned_card_holder`): a card nobody carries is a 409
+    `guarantor_unknown`, a replaced one a 409 `card_withdrawn`; a pair that
+    would make a chain or a cycle is a 409 naming the refusal
+    (`patrons.guarantor_refusal`). Replaces a guarantor already named.
+    """
+    guarantor_id = patrons.scanned_card_holder(db, payload.card_number)
+    guarantor = None if isinstance(guarantor_id, str) else db.get(Patron, guarantor_id)
+    if guarantor is None:
+        withdrawn = guarantor_id == "withdrawn"
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "message": _CARD_UNREAD[withdrawn],
+                "code": patrons.CARD_WITHDRAWN if withdrawn else GUARANTOR_UNKNOWN,
+            },
+        )
+    refusal = patrons.guarantor_refusal(db, patron, guarantor)
+    if refusal is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={"message": _GUARANTOR_CONFLICTS[refusal], "code": refusal},
+        )
+    patron.guarantor_id = guarantor.id
+    db.commit()
+    db.refresh(patron)
+    return _records(db, admin, [patron])[0]
+
+
+@router.delete("/{patron_id}/guarantor", response_model=PatronOut)
+def clear_guarantor(patron: PatronById, db: DbSession, admin: Admin) -> PatronOut:
+    """Take this patron's guarantor away: their notices come back to them, and
+    the guarantor no longer reads their loans or fees. Answers the record."""
+    patron.guarantor_id = None
     db.commit()
     db.refresh(patron)
     return _records(db, admin, [patron])[0]
@@ -1368,6 +1455,23 @@ def _export_listed(db: Session, patron_id: int) -> list[ExportListedOut]:
     ]
 
 
+def _without_their_cards(record: PatronOut) -> PatronOut:
+    """`record` with its guarantor and children named and never carded (ticket 885).
+
+    **The file goes to the data subject, not the admin**, and a whole card
+    number lends at a self service station, so one party's file must not hand
+    them the other's card. The admin's own screen keeps it.
+    """
+    cardless = {"card_number": None}
+    guarantor = record.guaranteed_by
+    return record.model_copy(
+        update={
+            "guaranteed_by": None if guarantor is None else guarantor.model_copy(update=cardless),
+            "guarantees": [kin.model_copy(update=cardless) for kin in record.guarantees],
+        }
+    )
+
+
 @records.get("/{patron_id}/export", response_model=PatronExportOut)
 def export_patron(patron: PatronById, db: DbSession, admin: Admin, response: Response) -> PatronExportOut:
     """What this application holds about one patron, as a JSON file, for a right of access request (Q133).
@@ -1378,7 +1482,8 @@ def export_patron(patron: PatronById, db: DbSession, admin: Admin, response: Res
     every typed card request refused, the
     account's sessions and codes, the years
     the patron borrowed in, every notice mailed to them, every report of a
-    problem with a record not yet done, and every staff note; the file's `left_out` says
+    problem with a record not yet done, every title they suggested the library
+    buy, and every staff note; the file's `left_out` says
     what it does not carry and why. Each loan, each fee on one, each loan
     request, each pickup and each hold is titled even where the copy is
     another member's private book (Q234, Q238).
@@ -1394,7 +1499,7 @@ def export_patron(patron: PatronById, db: DbSession, admin: Admin, response: Res
     response.headers["Cache-Control"] = "no-store"
     return PatronExportOut(
         exported_at=at,
-        record=_records(db, admin, [patron])[0],
+        record=_without_their_cards(_records(db, admin, [patron])[0]),
         category=_category_name(db, patron),
         loans=_loan_rows(loans, titles, at),
         fees=_export_fees(db, patron.id, _fee_titles(loans, titles)),
@@ -1411,5 +1516,6 @@ def export_patron(patron: PatronById, db: DbSession, admin: Admin, response: Res
         notes=_notes(db, patron.id),
         messages=_messages(db, patron.id),
         record_reports=_record_reports(db, patron.id),
+        purchase_suggestions=own_suggestions(db, patron.id),
         left_out=list(LEFT_OUT),
     )

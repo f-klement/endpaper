@@ -7,6 +7,7 @@ import { Button, EmptyState, ErrorState } from "../../components";
 import { useTranslation } from "../../i18n";
 import {
   CatalogueFilters,
+  LibraryNews,
   NO_CATALOGUE_FILTERS,
   Page,
   PageCount,
@@ -19,6 +20,7 @@ import PublicShell from "./components/PublicShell";
 import {
   useCountTheVisit,
   usePublicCatalogue,
+  usePublicNews,
   type UsePublicCatalogueResult,
 } from "./hooks";
 
@@ -56,6 +58,7 @@ export default function PublicCataloguePage() {
   // Asked only while offered: the listing refuses it with the gate's 404 otherwise.
   const inNow = availabilityShown && copyIn;
   const catalogue = usePublicCatalogue(query, filters, inNow);
+  const news = usePublicNews();
   useCountTheVisit();
 
   if (closedRatherThanRefused(catalogue.isClosed, inNow, setCopyIn)) {
@@ -84,6 +87,8 @@ export default function PublicCataloguePage() {
             ) : undefined
           }
         />
+
+        <LibraryNews items={news} />
 
         <div className="mb-5">
           <SearchBar

@@ -7185,8 +7185,9 @@ class TestOneDeploymentIssuesALoan:
         "lending.py: writes loans.due_at": (
             "`lending.renew`, the desk extending an open loan by the loan "
             "rule's period, and `lending.reschedule`, moving it off a day the "
-            "library closed. Each moves the deadline and nothing about who has "
-            "the book or who lent it"
+            "library closed, and `lending.redate`, staff typing an open loan a "
+            "new date (ticket 857). Each moves the deadline and nothing about "
+            "who has the book or who lent it"
         ),
         "lending.py: writes loans.renewals": (
             "the same renewal counting itself, so the loan rule's limit is "
@@ -7375,9 +7376,10 @@ class TestOneDeploymentIssuesALoan:
             for subclass in seen
             if subclass.__module__.startswith("schemas") and "loaned_by_user_id" in subclass.model_fields
         }
-        assert declaring == {"LoanOut"}, (
-            f"{sorted(declaring)} declare who issued a loan. `LoanOut` is a "
-            "response and may say so; a model a caller can send is a way to "
+        assert declaring == {"LoanOut", "ReturnedLoanOut"}, (
+            f"{sorted(declaring)} declare who issued a loan. `LoanOut`, and "
+            "`ReturnedLoanOut` built on it, are responses and may say so; a "
+            "model a caller can send is a way to "
             "claim another deployment's authority for a row this one writes."
         )
 
@@ -8866,15 +8868,19 @@ class TestEveryTextCeilingComesFromTheColumn:
     """
 
     #: Fields whose name matches a Book column and whose ceiling is deliberately
-    #: not that column's width, with the reason. Empty, and the rule is that an
-    #: entry here is a decision somebody wrote down rather than a number nobody
-    #: recomputed.
+    #: not that column's width, with the reason. The rule is that an entry here
+    #: is a decision somebody wrote down rather than a number nobody recomputed.
     #:
     #: **Read by the width rule alone**, not by the bare literal rule below it.
     #: That one is satisfied by naming any constant, so a field whose bound is
     #: genuinely not the column's has nothing to be exempted from: it names its
     #: own constant and passes.
-    DELIBERATELY_DIFFERENT: dict[str, str] = {}
+    DELIBERATELY_DIFFERENT: dict[str, str] = {
+        "NewsItemIn.title": (
+            "a news item's headline, `news_items.title` at `NEWS_TITLE_MAX`, "
+            "and never a Book's title (ticket 884)"
+        ),
+    }
 
     def _book_widths(self) -> dict[str, int]:
         """Every Book column that bounds a length, and what it bounds it at.
@@ -9077,7 +9083,7 @@ class TestEveryTextCeilingComesFromTheColumn:
         assert self._bare_ceilings(offence, self._column_names()) == ["username bounds a bare 50"]
 
     def test_every_deliberately_different_field_carries_a_reason(self) -> None:
-        """Empty today. An exemption with an empty string beside it is an
+        """An exemption with an empty string beside it is an
         exemption nobody argued for, and `tests/schemas/test_public.py` pays a
         review round for this each time it is missing."""
         assert [field for field, reason in self.DELIBERATELY_DIFFERENT.items() if not reason] == []
@@ -10637,11 +10643,12 @@ def _names_returned_at(source: str) -> list[int]:
     )
 
 
-#: What ends or renews a loan: `close`, `close_as_lost` and `renew`, and the two verbs over
+#: What ends or renews a loan, or moves its due date: `close`, `close_as_lost`, `renew` and
+#: `redate` (ticket 857), and the two verbs over
 #: them that count the event (`give_back`, `extend`), so a caller of either is
 #: read as a caller of what it wraps.
-_ENDS_OR_RENEWS: Final = frozenset({"close", "close_as_lost", "renew", "give_back", "extend"})
-#: Every one of them comes after the freeze: a renewal moves the due date past the late days
+_ENDS_OR_RENEWS: Final = frozenset({"close", "close_as_lost", "renew", "redate", "give_back", "extend"})
+#: Every one of them comes after the freeze: a renewal or an edit moves the due date past the late days
 #: owed, and a return takes a patron who asked to be forgotten off the loan, which `fees.freeze`
 #: then charges nobody.
 _AFTER_THE_FREEZE: Final = frozenset(f"lending.{name}" for name in _ENDS_OR_RENEWS)
@@ -10712,6 +10719,10 @@ class TestEveryReturnAndRenewalFreezes:
             "freezes before renewing: the renewal moves the due date past the late days owed"
         ),
         "routers/patron.py: patron_renew": "freezes before renewing, as the desk does",
+        "routers/loans.py: edit_due_date": (
+            "freezes before the edit: a later date typed would otherwise forgive the late days "
+            "owed (ticket 857)"
+        ),
         "routers/stocktakes.py: _return_a_claim": (
             "freezes: a claimed copy seen at a stocktake comes back, its late days counted to "
             "the claim (owner, Q189 of ticket 844)"

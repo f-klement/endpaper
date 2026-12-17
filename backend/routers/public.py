@@ -17,6 +17,7 @@ single check to get wrong:
 | May a stranger learn a book is on loan? | `availability_switch`, asking `settings_store` |
 | May a stranger read the yearly totals? | `numbers_switch`; `yearly_return.published` reads no book |
 | May a stranger see what came in last? | `new_arrivals_switch`; ordered by the published id alone |
+| What news may a stranger read? | `routers/news.news_for_readers`, which reads no book |
 | May a crawler index it? | `middleware.SecurityHeadersMiddleware` |
 
 **`Outbound` is the type the rows arrive in, and it is the one rule here that
@@ -73,12 +74,14 @@ from lending import unavailable_on
 from models import SERIES_NAME_MAX, Book, Collection
 from ratelimit import client_address, public_catalogue_limiter
 from refusals import refuses
+from routers.news import news_for_readers
 from schemas import (
     LibraryBookOut,
     Page,
     PublicAvailability,
     PublicAvailabilityOut,
     PublicBookSort,
+    PublicNewsItemOut,
     PublicNumberOut,
     PublicNumbersOut,
     PublicNumberYearsOut,
@@ -515,6 +518,16 @@ def list_public_new_arrivals(db: DbSession) -> list[LibraryBookOut]:
         .outbound_page(0, NEW_ON_THE_SHELF, Book.id.desc(), load=Loading.PUBLISHED)
     )
     return books_to_catalogue_out(books, db, shows_location=settings_store.library_mode(db))
+
+
+# ── Library news (ticket 884) ─────────────────────────────────────────────────
+
+
+@catalogue.get("/news", response_model=list[PublicNewsItemOut], summary="The library's news, newest first")
+def list_public_news(db: DbSession) -> list[PublicNewsItemOut]:
+    """Every item an admin wrote, whether or not it shows on the Lectern too;
+    no switch of its own, since an empty list is a library with no news."""
+    return news_for_readers(db, lectern=False)
 
 
 #: The OpenURL link in, at the app root because a resolver's target list holds

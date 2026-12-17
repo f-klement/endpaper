@@ -9,10 +9,12 @@ Detection is therefore deliberately lossy, and merge is a thing a person
 confirms rather than something automatic.
 """
 
+import pytest
+
 from enums import PickupState
 from models import Book, Pickup
 from schemas import DUPLICATE_BOOKS_SHOWN, MERGE_BOOKS_MAX
-from tests.helpers import a_pickup
+from tests.helpers import a_pickup, licensed
 
 # `count_selects` lives beside the author index, the other whole catalogue
 # scan with a statement count to defend. Imported rather than copied: a second
@@ -907,3 +909,27 @@ class TestAMergeOfTwoHeldCopies:
         assert (res.status_code, res.json()["detail"]["code"]) == (409, "held_twice")
         db.expire_all()
         assert db.get(Book, second) is not None
+
+
+class TestAVendorsEbookIsNeverFolded:
+    """A record set's Book never shares an instance (owner, Q330): it is never
+    merged, and so never offered as a duplicate either."""
+
+    @pytest.mark.parametrize("kept", [0, 1], ids=["as_the_loser", "as_the_keeper"])
+    def test_a_merge_naming_one_is_refused_and_nothing_moves(self, client, admin, make_book, db, kept):
+        vendors = make_book(admin["headers"], title="Dune", author="Frank Herbert")
+        own = make_book(admin["headers"], title="Dune", author="Frank Herbert")
+        licensed(db, vendors["id"])
+        ids = [vendors["id"], own["id"]]
+
+        res = merge(client, admin["headers"], ids, ids[kept])
+
+        assert (res.status_code, res.json()["detail"]["code"]) == (409, "record_set_book")
+        db.expire_all()
+        assert db.get(Book, vendors["id"]).instance_id != db.get(Book, own["id"]).instance_id
+
+    def test_one_sharing_a_title_with_the_librarys_own_is_no_duplicate(self, client, admin, make_book, db):
+        licensed(db, make_book(admin["headers"], title="Dune", author="Frank Herbert")["id"])
+        make_book(admin["headers"], title="Dune", author="Frank Herbert")
+
+        assert groups(client, admin["headers"]) == []

@@ -176,14 +176,15 @@ COLLECTION_READERS: Final = {
             "watched: return _Watched( # The Book's own: a collection the instance holds is not an "
             "attribute # of the item, so its history is read on the child rows alone. "
             "frozenset(sources & set(mapper.attrs.keys())), children, associations, frozenset(tables), "
-            "_public_attributes(Book), _public_attributes(CollectionRow), frozenset(described), "
+            "_public_attributes(Book), _public_attributes(CollectionRow), _public_attributes(RecordSet), "
+            "frozenset(described), "
             "frozenset(cls for cls in children if _describes(_table_of(cls))), )",
             "the mapper of `collections`, for the attribute names the restricted arm reads, so a remarked "
             "shelf settles every Book filed on it (ticket 824). Schema, not rows: no statement is issued.",
         ),
         (
-            "_public_attributes: stray = {column.table for column in columns} - {Book.__table__, "
-            "CollectionRow.__table__}",
+            "_public_attributes: stray = {column.table for column in columns} - { Book.__table__, "
+            "CollectionRow.__table__, RecordSet.__table__, }",
             "the table objects the public columns may come from, a refusal of any other at import. "
             "Schema, not rows.",
         ),

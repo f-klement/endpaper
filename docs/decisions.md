@@ -30838,7 +30838,7 @@ and words it). A stocktake reconciles the copies owned and recorded at one locat
 codes scanned there, into five lists: missing, on loan, unexpected, seen while out, and unknown.
 **A stocktake writes nothing to `books` but a missing accession number** (owner, Q98 of ticket
 830): a tick numbers an owned copy that has none, and never replaces a number once given;
-correcting is maintenance, and refiling is the bulk location action. A stocktake is its starter's, and another member's answers 404.
+correcting is maintenance, and refiling is the bulk location action. A stocktake is its starter's, and another member's answers 404. Since ticket 866 it writes `last_seen_at` too: see *A stocktake stamps a copy last seen*.
 
 **A sighting stores the code it scanned, never a book id**, so a merge, a purge or a restore
 needs no policy for it and `folding.py` has no stocktake arm; the copies a code names are
@@ -32358,6 +32358,25 @@ the loading phase.
   harvest does (owner, Q382), and set Books are hidden from Home's default listing behind an
   admin switch (owner, Q383); both arrive with their phases.
 
+**Phase 3, privacy** (ticket 896 phase 3a). Each public door reads its own shelf,
+`Shelf.seen_over(door)`: an unpublished set's Books are left out of the public catalogue, the
+Lectern and the patron OPAC, and SRU and OAI also need their own switch. Closing a door
+tombstones the set's records for harvesters and opening it restamps them. Availability answers
+404 for a set Book under every switch: it holds no owned copy, so the published 404 equals the
+unpublished one and is no oracle. `Shelf.seen_by_the_public` is therefore the public shelf, not
+the library's stock, and its staff side readers (printing, analytics, circulation, the LCP
+notifier, notifications) drop unpublished set Books. That is harmless while a set Book cannot be
+lent, printed for or encrypted; phase 4 chooses its shelf for stock deliberately, and
+`of_the_library` answers counts only.
+
+**Phase 3, the instance invariant** (ticket 896 phase 3b, owner, Q330). A set Book's description
+is the vendor's and a load rewrites it, so no other Book shares its instance: a merge naming one
+and a copy of one answer 409 `record_set_book`, and so does a file for one, worded apart from
+the rights basis `licensed`. Recognition and the duplicates list leave set Books out, so a print
+ISBN listed in a set record adds the paperback as its own Book, and an add never purges a
+withdrawn set Book. Every module mentioning an item's instance is counted in
+`TestEveryMentionOfAnItemsInstanceIsClassified`, so a new writer is reread rather than missed.
+
 ### "New on the shelf" lists the newest public titles by id, and `newest` stays out of the sort subset (2026-12-17)
 
 Owner's decision (Q385, ticket 883). A published library lists its latest titles at
@@ -32428,3 +32447,123 @@ Ticket 916. Library mode only, experimental.
   signed in patron cannot drive the server's outbound calls.
 - **An expired card is a bar; the fee block is not** (Q236). The route shares the validation
   door's rule, `patron_access.card_expired`.
+
+### Library news: the public catalogue, and the Lectern where an item is ticked (2026-12-17)
+
+Ticket 884.
+
+- **An admin writes it; the public catalogue shows every item, the Lectern only those ticked
+  "also on the Lectern"**, off by default (owner, Q402 as amended). This reopens Q38 for news
+  only: the news sits above the Lectern's catalogue rather than on its welcome screen, whose
+  words stay the three Q38 chose.
+- **No switch of its own**: an empty list is a library with no news. The public read is behind
+  the publish gate and the Lectern's behind library mode, so a library that publishes nothing
+  still has news in its hall.
+- **The newest ten reach readers**, newest first by `published_at`, which an edit does not move;
+  the admin's list holds every item until it is deleted. **One reader query,
+  `routers/news.news_for_readers`**, serves both doors so they cannot disagree on order or length.
+- **No author column**: an item speaks for the library, and an erased member leaves nothing in it.
+- **A delete acts at once, without a confirmation**: an item is short and retyped easily.
+
+### Purchase suggestions: their own table, decided by staff (2026-12-17)
+
+Ticket 879, owner Q401.
+
+- **Their own table, never a NOT_OWNED Book**, which the public catalogue would publish. Behind
+  `purchase_suggestions_enabled`, off by default and read with library mode. Title and author
+  are kept as one line without invisible characters and the note keeps its lines, as other
+  patron text is.
+- **Staff set accepted, ordered or declined from any state**, so a mistaken decline is put right
+  without a second route; never back to suggested, which means nobody decided. Any member
+  decides, as on the rest of the Maintain page.
+- **Staff list only suggested and accepted, oldest first, at most 200.** One patron at five an
+  hour can fill it in 40 hours, the same exposure record reports carry, and no per patron cap is
+  set.
+- **No age prune and no withdrawal by the patron**: a row lives until the patron's erasure, and
+  the export carries every one.
+- **Five an hour per patron**, as reports of a problem with a record. **Taken from home alone**:
+  both routes are 403 at a Lectern, since the page offers the form at home only.
+
+### A stocktake stamps a copy last seen, and returns only the loan the walk saw (2026-12-17)
+
+Ticket 866, owner Q399.
+
+- **`books.last_seen_at` is when a stocktake last saw the copy.** A label scan or a search tick
+  stamps its copy when it is scanned, closer to Q399's "every stocktake scan", so a walk left
+  open still records what its labels saw. A copy an ISBN scan accounted for is stamped at the
+  close, because an ISBN names a title and which copy it saw is decided only by reconciling the
+  whole walk. A copy recorded out is stamped only where its own label or a tick named it (Q189's
+  proof rule); an ISBN guess onto it stamps nothing, since the copy scanned may be a second one
+  misfiled here. The server's clock, not the device's `seen_at`. A merge keeps the latest
+  sighting of the rows merged. Koha sets `datelastseen` on inventory.
+- **A copy seen while out is flagged, with "Return it now" beside it** (Q399), where a label or
+  a tick named it, through `PUT /api/loans/{id}/return`; an ISBN matched one says "matched by
+  ISBN, check the label" instead. That route became a station route for it, granting a station
+  nothing the desk return does not. The return counts at the book page door, or the station's,
+  not `stocktake`, which stays the close's claim return (CIR8). The answer says whether the copy
+  was put aside for a hold, so the walker takes it to Pickups rather than its shelf.
+- **The button, and the close's return of a claimed loan, act only on the loan the walk saw**:
+  one that began before the walk did, by the server's clock. A sighting holds no server time, so
+  a copy scanned on its shelf and lent at the desk since would otherwise return the later
+  patron's loan. A loan since returned, or replaced by another patron's, is refused and offered
+  no more. Such a copy is still listed seen while out.
+
+### The desk chooses a due date, and every edit of one is kept (2026-12-17)
+
+Ticket 857.
+
+- **Anyone who may lend at the desk picks the date at checkout and edits an open loan's date**
+  (owner, Q384), through `PUT /api/loans/{id}/due`; left empty, the patron's terms set it.
+- **One rule for every typed date** (owner, Q386 and Q387): the desk, the book page's lend, a
+  lend that files a request and the edit all refuse a date past the hard due date of the
+  renewal rules (422 `past_hard_due_date`) and a day before today in the library's zone (422
+  `due_in_the_past`). A request on the hard due date asks for the held date, not the one typed.
+- **The edit is staff discretion over the renewal count and the too soon window, and no more**
+  (owner, Q388): it refuses a loan a patron waits for (409 `wanted`), one claimed returned (409
+  `claimed_returned`) and a member editing a loan not made to them, as a renewal does.
+- **Every edit is kept** (owner, Q389) in `loan_due_edits`: the loan, when, the old and new
+  dates and who, no patron named, deleted with its loan, for the staff action log (ticket 890)
+  to inherit.
+- **The desk's due date field hands the focus on** after Enter, a full date picked from the
+  calendar or pasted from a context menu, and a full date typed and left for a second, because a
+  keyboard wedge types into the field with focus and a scan landing there would overwrite the
+  date and lend nothing. Not at once on a typed full date: retyping one segment of a date
+  already set makes a full date at its first key.
+
+### A child patron names one guarantor (2026-12-17)
+
+Ticket 885, owner Q403: a guarantor is another patron who sees and pays the child's loans and
+fees and receives the child's notices.
+
+- **One level only**: a guarantor has no guarantor and a child guarantees nobody
+  (`patrons.guarantor_refusal`), so no chain and no cycle forms; `ck_patrons_not_own_guarantor`
+  refuses self. Each refusal is a 409 with its `detail.code`. The rule is checked on write, with
+  no lock: two admin writes at once could form a pair or a chain, and a restored archive is
+  taken as it says. Notices follow one level alone (`_answering`), so the damage is a
+  misdirected notice; accepted.
+- **Set by an admin from the guarantor's card**, `PUT /api/patrons/{id}/guarantor`, cleared by
+  `DELETE` on the same path. The card is read as checkout reads one
+  (`patrons.scanned_card_holder`): wedge noise dropped, upper cased, a replaced card a 409
+  `card_withdrawn`. The admin's record carries `guaranteed_by` and `guarantees`, names and
+  card, no contact.
+- **What a guarantor sees**: `GET /api/patron/guaranteed`, at home only (403 at a Lectern):
+  each child's first name, open loans and open fees with the total, and no patron id; the
+  screen keys a child on its place. No history, holds, list, contact, card, receipts or
+  switches. A private copy lent to the child reads exactly as on the child's own card (owner,
+  Q405). The guarantor pays at the desk, on the child's ledger, through the existing routes.
+- **Notices**: overdue, due soon and expiry notices, and the printed letter, go to the
+  guarantor; a guarantor with no address leaves the notice unaddressed and reported, never sent
+  to the child. Pickup notices, ready and lapsing, go to the child's own address where the child
+  has one, else to the guarantor (owner, Q405), because a pickup names a book held for the child,
+  which the guarantor's view leaves out on purpose (`notifications._CHILDS_OWN_FIRST`). Account
+  mails stay the child's. The child's own preference switches govern the courtesy mails the
+  guarantor receives; the guarantor's do not. The due dates feed stays the child's own.
+- **The right of access export names the other party by name alone**, without their card
+  number: the file goes to the data subject, and a whole card lends at a self service station
+  (`_without_their_cards`). Their patron id stays in it, as it opens nothing for a patron.
+- **Erasure**: erasing a guarantor clears `guarantor_id` on the children first, who keep their
+  loans and fees and get their notices back; erasing a child takes the column with the row. The
+  foreign key has no `ondelete`, as loans. A restore inserts every patron, then sets each
+  guarantor.
+- **The migration keeps `patrons`' AUTOINCREMENT** through its SQLite rebuild, for the reason of
+  *OpenAthens sign in for library patrons*.

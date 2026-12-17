@@ -10,7 +10,7 @@ import pytest
 from fastapi import BackgroundTasks
 from fastapi.routing import APIRoute, iter_route_contexts
 from pydantic import BaseModel
-from sqlalchemy import event, select, update
+from sqlalchemy import event, func, select, update
 
 import auth_backends
 import circulation
@@ -41,6 +41,7 @@ from enums import (
     PickupState,
     ReplacementSource,
     SettingKey,
+    SuggestionState,
 )
 from models import (
     Book,
@@ -56,14 +57,16 @@ from models import (
     PatronMessage,
     PatronSession,
     Pickup,
+    PurchaseSuggestion,
     RecordReport,
+    RecordSet,
     Station,
     TallyMonth,
     User,
 )
 from ratelimit import RateLimit, SlidingWindowLimiter
 from schemas.fees import FeeTermsIn
-from tests.helpers import a_minute_ago, a_pickup, a_private_copy_of, proxy_headers, rendered_records
+from tests.helpers import a_minute_ago, a_pickup, a_private_copy_of, licensed, proxy_headers, rendered_records
 
 JOIN = "/api/patron/join"
 HTTPS = {"X-Forwarded-Proto": "https"}
@@ -1119,6 +1122,19 @@ class TestMyCard:
 
         assert row["at_hard_due_date"] is True
 
+    def test_a_due_date_the_desk_edited_is_the_date_on_the_patrons_card(self, client, admin, db, two):
+        """Ticket 857: the desk moves the date, and the patron reads the new one."""
+        loan = _lend(db, admin["user"]["id"], two[0], "Out")
+        edited = (now() + timedelta(days=30)).replace(microsecond=0)
+
+        res = client.put(
+            f"/api/loans/{loan}/due", json={"due_at": f"{edited.isoformat()}Z"}, headers=admin["headers"]
+        )
+        [row] = client.get(CARD, headers=_session(client, "anna.k")).json()["open"]
+
+        assert res.status_code == 200
+        assert datetime.fromisoformat(row["due_at"]).replace(tzinfo=None) == edited
+
     def test_renew_of_a_loan_claimed_returned_is_refused_claimed_returned(self, client, admin, db, two):
         """Owner, Q242 of ticket 844."""
         circulation.set_rule(db, _rule(10))
@@ -2051,6 +2067,18 @@ def _list_of(client, username="anna.k") -> list[dict[str, Any]]:
 class TestAPatronsPrivateList:
     """A signed in patron keeps titles on a list of their own (ticket 886)."""
 
+    def test_a_vendors_record_is_kept_only_once_its_set_is_published(self, client, db, joined, atlas):
+        """Ticket 896, owner Q381: the patron's catalogue is the public one, so
+        an unpublished set's record is not found, the same 404 as a private copy."""
+        record_set_id = licensed(db, atlas["other"]).record_set_id
+
+        hidden = _keep_as(client, "anna.k", atlas["other"])
+        db.get(RecordSet, record_set_id).published = True
+        db.commit()
+        shown = _keep_as(client, "anna.k", atlas["other"])
+
+        assert (hidden.status_code, shown.status_code) == (404, 200)
+
     def test_either_copy_of_a_title_keeps_one_entry_named_by_title_and_author_alone(
         self, client, joined, atlas
     ):
@@ -2254,6 +2282,116 @@ class TestAPatronReportsAProblemWithARecord:
         res = client.post(REPORTS, json={"book_id": atlas["far"], "body": "Wrong year."}, headers=headers)
 
         assert (refused, res.status_code, _reports(db)) == ([404] * 5, 429, [])
+
+
+SUGGESTIONS = "/api/patron/suggestions"
+
+
+@pytest.fixture
+def taking(db, library) -> None:
+    """Purchase suggestions switched on."""
+    settings_store.set_value(db, SettingKey.PURCHASE_SUGGESTIONS_ENABLED, "true")
+    db.commit()
+
+
+class TestAPatronSuggestsATitleToBuy:
+    """Ticket 879, Q401: a suggestion is stored as typed, never as a book, and read back with its state."""
+
+    def test_a_suggestion_is_stored_trimmed_and_never_as_a_book(self, client, db, joined, taking):
+        books = db.scalar(select(func.count()).select_from(Book))
+        body = {"title": "  Middlemarch ", "author": " ", "note": "For the reading group."}
+
+        res = client.post(SUGGESTIONS, json=body, headers=_session(client))
+
+        assert res.status_code == 201, res.text
+        columns = (PurchaseSuggestion.patron_id, PurchaseSuggestion.title, PurchaseSuggestion.author)
+        stored = db.execute(select(*columns))
+        assert (stored.all(), db.scalar(select(func.count()).select_from(Book))) == (
+            [(joined, "Middlemarch", None)],
+            books,
+        )
+
+    def test_the_patron_reads_their_suggestions_latest_first_with_the_state_staff_set(
+        self, client, db, joined, taking
+    ):
+        headers = _session(client)
+        first = client.post(SUGGESTIONS, json={"title": "Middlemarch"}, headers=headers).json()
+        client.post(SUGGESTIONS, json={"title": "Bleak House"}, headers=headers)
+        db.get(PurchaseSuggestion, first["id"]).state = SuggestionState.ORDERED
+        db.commit()
+
+        listed = client.get(SUGGESTIONS, headers=headers).json()["suggestions"]
+
+        assert [(row["title"], row["state"]) for row in listed] == [
+            ("Bleak House", "suggested"),
+            ("Middlemarch", "ordered"),
+        ]
+
+    def test_another_patrons_suggestion_is_not_listed(self, client, db, joined, taking):
+        other = Patron(card_number="C9", surname="Roe")
+        db.add(other)
+        db.flush()
+        db.add(PurchaseSuggestion(patron_id=other.id, title="Not mine", suggested_at=now()))
+        db.commit()
+
+        assert client.get(SUGGESTIONS, headers=_session(client)).json() == {"suggestions": []}
+
+    def test_with_the_switch_off_both_routes_are_404_and_nothing_is_stored(self, client, db, joined):
+        headers = _session(client)
+
+        answers = (
+            client.get(SUGGESTIONS, headers=headers).status_code,
+            client.post(SUGGESTIONS, json={"title": "Middlemarch"}, headers=headers).status_code,
+        )
+
+        assert (answers, db.scalars(select(PurchaseSuggestion)).all()) == ((404, 404), [])
+
+    @pytest.mark.parametrize("title", ["   ", "x" * 501])
+    def test_a_blank_or_overlong_title_is_refused(self, client, db, joined, taking, title):
+        res = client.post(SUGGESTIONS, json={"title": title}, headers=_session(client))
+
+        assert (res.status_code, db.scalars(select(PurchaseSuggestion)).all()) == (422, [])
+
+    @pytest.mark.parametrize(("field", "size"), [("author", 501), ("note", 1001)])
+    def test_an_overlong_author_or_note_is_refused(self, client, db, joined, taking, field, size):
+        body = {"title": "Middlemarch", field: "x" * size}
+
+        res = client.post(SUGGESTIONS, json=body, headers=_session(client))
+
+        assert (res.status_code, db.scalars(select(PurchaseSuggestion)).all()) == (422, [])
+
+    def test_control_characters_leave_the_title_and_author_on_one_line_and_the_note_keeps_its_lines(
+        self, client, db, joined, taking
+    ):
+        body = {
+            "title": "Middle\x01march\nVol. 1",
+            "author": "George\x1b Eliot\r\n",
+            "note": "Two\x07\r\nlines",
+        }
+
+        res = client.post(SUGGESTIONS, json=body, headers=_session(client))
+
+        assert res.status_code == 201, res.text
+        columns = (PurchaseSuggestion.title, PurchaseSuggestion.author, PurchaseSuggestion.note)
+        assert db.execute(select(*columns)).all() == [("Middlemarch Vol. 1", "George Eliot", "Two\nlines")]
+
+    def test_both_routes_are_a_403_to_a_session_opened_at_a_lectern(self, client, admin, db, joined, taking):
+        hall = _lectern_token(client, admin)
+        headers = _bearer(_sign_in_at(client, hall)) | _at(hall)
+
+        answers = (
+            client.get(SUGGESTIONS, headers=headers).status_code,
+            client.post(SUGGESTIONS, json={"title": "Middlemarch"}, headers=headers).status_code,
+        )
+
+        assert (answers, db.scalars(select(PurchaseSuggestion)).all()) == ((403, 403), [])
+
+    def test_the_sixth_suggestion_in_an_hour_is_a_429(self, client, db, joined, taking):
+        headers = _session(client)
+        bodies = [{"title": f"Title {n}"} for n in range(6)]
+        sent = [client.post(SUGGESTIONS, json=body, headers=headers).status_code for body in bodies]
+
+        assert (sent, len(db.scalars(select(PurchaseSuggestion)).all())) == ([201] * 5 + [429], 5)
 
 
 FEES = "/api/patron/fees"
@@ -2594,6 +2732,77 @@ def _declare_lost(client, admin, loan_id: int, amount_minor: int | None = None) 
     body = None if amount_minor is None else {"amount_minor": amount_minor}
     res = client.post(f"/api/loans/{loan_id}/lost", json=body, headers=admin["headers"])
     assert res.status_code == 200, res.text
+
+
+GUARANTEED = "/api/patron/guaranteed"
+
+
+def _child_of(db, guarantor_id: int, client, admin) -> int:
+    """A patron with no account, Kim Kern, whom `guarantor_id` answers for (ticket 885); their id."""
+    kim = _patron(client, admin, db, "K1", "Kim Kern")
+    db.get(Patron, kim).guarantor_id = guarantor_id
+    db.commit()
+    return kim
+
+
+class TestWhatAGuarantorReads:
+    """The guarantor sees the child's loans and fees (owner, Q403), and nothing else of them."""
+
+    def test_the_guarantor_reads_the_childs_open_loan_and_fee_and_nobody_else_does(
+        self, client, admin, db, two, charging
+    ):
+        kim = _child_of(db, two[0], client, admin)
+        _lend(db, admin["user"]["id"], kim, "Out")
+        back = _returned_late(client, admin, db, kim, charging, "Back late")
+
+        theirs = client.get(GUARANTEED, headers=_session(client, "anna.k")).json()
+        others = client.get(GUARANTEED, headers=_session(client, "ben.o")).json()
+
+        (child,) = theirs["guaranteed"]
+        assert (child["name"], _titles(child, "loans")) == ("Kim", ["Out"])
+        assert [fee["title"] for fee in child["fees"]] == ["Back late"]
+        assert child["owed_minor"] == _fee_on(db, back).amount_minor
+        assert others["guaranteed"] == []
+
+    def test_a_fee_paid_off_is_not_shown_to_the_guarantor(self, client, admin, db, two, charging):
+        kim = _child_of(db, two[0], client, admin)
+        fee = _fee_on(db, _returned_late(client, admin, db, kim, charging, "Back late"))
+        _pay(db, admin, kim, fee.id, fee.amount_minor)
+
+        (child,) = client.get(GUARANTEED, headers=_session(client, "anna.k")).json()["guaranteed"]
+
+        assert (child["fees"], child["owed_minor"], child["loans"]) == ([], 0, [])
+
+    def test_the_guarantor_is_served_the_childs_name_loans_and_fees_and_no_patron_id(
+        self, client, admin, db, two
+    ):
+        _child_of(db, two[0], client, admin)
+
+        (child,) = client.get(GUARANTEED, headers=_session(client, "anna.k")).json()["guaranteed"]
+
+        assert set(child) == {"name", "loans", "fees", "owed_minor"}
+
+    def test_a_private_copy_lent_to_the_child_reads_to_the_guarantor_as_on_the_childs_card(
+        self, client, admin, member, db, two
+    ):
+        """Q405: the guarantor answers for the loan, so it is titled as the child reads it, never placed."""
+        kim = _child_of(db, two[0], client, admin)
+        _lend(db, member["user"]["id"], kim, "Kept close", is_private=True, location="Study, top shelf")
+
+        res = client.get(GUARANTEED, headers=_session(client, "anna.k"))
+
+        (child,) = res.json()["guaranteed"]
+        assert _titles(child, "loans") == ["Kept close"]
+        assert "Study" not in res.text
+
+    def test_a_session_opened_at_a_lectern_reads_nothing_of_the_child(self, client, admin, db, two):
+        """A Lectern stands in a public room, and the child's debt is not the room's to read."""
+        _child_of(db, two[0], client, admin)
+        hall = _lectern_token(client, admin)
+
+        res = client.get(GUARANTEED, headers=_bearer(_sign_in_at(client, hall)) | _at(hall))
+
+        assert (res.status_code, "Kim" in res.text) == (403, False)
 
 
 def _claim(client, admin, loan_id: int) -> None:

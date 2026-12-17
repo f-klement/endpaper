@@ -61,6 +61,7 @@ beforeEach(() => {
       default_locale: "en",
     },
   });
+  api.on("/api/news", { body: [] }, "GET");
   settings();
 });
 
@@ -576,5 +577,153 @@ describe("PublicCatalogueSettingsPage over any answer the schema permits", () =>
         },
       ),
     ).toBe(PROFILE.runs);
+  });
+});
+
+async function publish(title: string, body: string) {
+  await userEvent.type(
+    await screen.findByRole("textbox", { name: "Headline" }),
+    title,
+  );
+  await userEvent.type(screen.getByRole("textbox", { name: "Text" }), body);
+}
+
+const posted = () =>
+  api.calls.find(
+    (call) => call.method === "POST" && call.url.endsWith("/api/news"),
+  )?.body;
+
+describe("the library news", () => {
+  it("publishes an item for the public catalogue alone unless its box is ticked", async () => {
+    settings({ library_mode: true });
+    api.on("/api/news", { status: 201, body: {} }, "POST");
+    render();
+    await publish("Summer hours", "Closed Mondays.");
+    await userEvent.click(screen.getByRole("button", { name: "Post news" }));
+
+    expect(posted()).toEqual({
+      title: "Summer hours",
+      body: "Closed Mondays.",
+      on_lectern: false,
+    });
+  });
+
+  it("puts an item on the Lectern too when its box is ticked", async () => {
+    settings({ library_mode: true });
+    api.on("/api/news", { status: 201, body: {} }, "POST");
+    render();
+    await publish("Reading club", "Thursdays at six.");
+    await userEvent.click(
+      screen.getByRole("checkbox", { name: "Also on the Lectern" }),
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Post news" }));
+
+    expect(posted()).toMatchObject({ on_lectern: true });
+  });
+
+  it("edits an item whole under its own id, its Lectern box as stored", async () => {
+    settings({ library_mode: true });
+    api.on(
+      "/api/news",
+      {
+        body: [
+          {
+            id: 4,
+            title: "Reading club",
+            body: "Thursdays at six.",
+            on_lectern: true,
+            published_at: "2026-12-01T09:00:00Z",
+          },
+        ],
+      },
+      "GET",
+    );
+    api.on("/api/news/4", { body: {} }, "PUT");
+    render();
+    await userEvent.click(await screen.findByRole("button", { name: "Edit" }));
+    const text = screen.getByRole("textbox", { name: "Text" });
+    await userEvent.clear(text);
+    await userEvent.type(text, "Fridays at six.");
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+
+    const write = api.calls.find((call) => call.method === "PUT");
+    expect([write?.url, write?.body]).toEqual([
+      expect.stringMatching(/\/api\/news\/4$/),
+      { title: "Reading club", body: "Fridays at six.", on_lectern: true },
+    ]);
+  });
+
+  it("deletes an item under its own id", async () => {
+    settings({ library_mode: true });
+    api.on(
+      "/api/news",
+      {
+        body: [
+          {
+            id: 7,
+            title: "Summer hours",
+            body: "Closed Mondays.",
+            on_lectern: false,
+            published_at: "2026-12-01T21:00:00Z",
+          },
+        ],
+      },
+      "GET",
+    );
+    api.on("/api/news/7", { status: 204 }, "DELETE");
+    render();
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Delete" }),
+    );
+
+    const removal = api.calls.find((call) => call.method === "DELETE");
+    expect(removal?.url).toMatch(/\/api\/news\/7$/);
+  });
+
+  it("keeps the item in the form from being deleted under it", async () => {
+    settings({ library_mode: true });
+    api.on(
+      "/api/news",
+      {
+        body: [
+          {
+            id: 7,
+            title: "Summer hours",
+            body: "Closed Mondays.",
+            on_lectern: false,
+            published_at: "2026-12-01T21:00:00Z",
+          },
+        ],
+      },
+      "GET",
+    );
+    render();
+    await userEvent.click(await screen.findByRole("button", { name: "Edit" }));
+
+    expect(screen.getByRole("button", { name: "Delete" })).toBeDisabled();
+  });
+
+  it("says why the news did not load", async () => {
+    settings({ library_mode: true });
+    api.on(
+      "/api/news",
+      { status: 500, body: { detail: "News is down." } },
+      "GET",
+    );
+    render();
+
+    expect(await screen.findByText("News is down.")).toBeInTheDocument();
+  });
+
+  it("is not offered in a household, and asks nothing", async () => {
+    render();
+    await screen.findByRole("checkbox", {
+      name: "Catalogue this library as a library",
+    });
+
+    expect(screen.queryByRole("textbox", { name: "Headline" })).toBeNull();
+    expect(api.calls.some((call) => call.url.includes("/api/news"))).toBe(
+      false,
+    );
   });
 });

@@ -1,23 +1,28 @@
 import { useTranslation } from "../../../i18n";
+import { longMonthDate } from "../../../lib/date";
 
 interface AccessionNumberProps {
   accession: string | null | undefined;
   existingNumber?: string | null;
+  /** When a stocktake that saw this copy last closed (ticket 866). */
+  lastSeenAt?: string | null;
 }
 
 /**
  * The copy's accession number, large, so it can be pencilled inside the cover
  * before any label exists (owner, Q43), and beside it at normal size the
- * number the copy already carried, which a scan reads too (Q44). Drawn in
- * library mode only: a household reads both among the copy's details at
- * normal size (`CopyPanel`, Q46). Outside every section, because a folded
- * section would hide it from the person holding the book and the pencil.
+ * number the copy already carried, which a scan reads too (Q44), and when a
+ * stocktake last saw it (ticket 866). Drawn in library mode only: a household
+ * reads both numbers among the copy's details at normal size (`CopyPanel`,
+ * Q46). Outside every section, because a folded section would hide it from
+ * the person holding the book and the pencil.
  */
 export default function AccessionNumber({
   accession,
   existingNumber,
+  lastSeenAt,
 }: AccessionNumberProps) {
-  const { t } = useTranslation();
+  const { t, locale } = useTranslation();
   if (!accession && !existingNumber) return null;
   return (
     <section
@@ -46,6 +51,13 @@ export default function AccessionNumber({
             {existingNumber}
           </dd>
         </dl>
+      )}
+      {lastSeenAt && (
+        <p className="mt-1 text-sm text-paper-700 dark:text-paper-200">
+          {t("accession.lastSeen", {
+            date: longMonthDate(lastSeenAt, locale),
+          })}
+        </p>
       )}
     </section>
   );

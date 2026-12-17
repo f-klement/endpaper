@@ -1,6 +1,7 @@
 """Tests for backend/routers/stocktakes.py."""
 
 import json
+from datetime import datetime, timedelta
 
 import pytest
 from fastapi import HTTPException
@@ -9,6 +10,7 @@ from sqlalchemy import event, select
 import accession
 import models
 import settings_store
+import tallies
 from database import engine
 from enums import LIVE_PICKUP_STATES, BookFormat, OwnershipStatus, PrintRole, SettingKey
 from models import Book, Collection, PrintJob, PrintJobItem, Stocktake, StocktakeSighting
@@ -20,6 +22,9 @@ from tests.helpers import a_pickup, licensed
 SHELF = "Shelf A"
 ISBN = "9780306406157"
 HTTPS = {"X-Forwarded-Proto": "https"}
+#: Two instants a walk's clock is set to: a scan, then the close.
+SCANNED = datetime(2026, 11, 27, 10, 0)
+CLOSED = datetime(2026, 11, 27, 11, 0)
 
 
 def _shelved(make_book, account, db, **fields) -> tuple[int, str]:
@@ -740,6 +745,206 @@ class TestAClaimedCopySeenComesBack:
         db.expire_all()
         assert _ids(closed.json()["report"]["seen_while_out"]) == {claimed}
         assert db.get(models.Loan, lent.json()["id"]).returned_at is None
+
+    def test_a_claimed_loan_opened_during_the_walk_stays_open(self, client, admin, make_book, db):
+        """Scanned on its shelf, then lent and claimed: the sighting predates that loan."""
+        settings_store.set_value(db, SettingKey.LIBRARY_MODE, "true")
+        db.commit()
+        book_id, code = _shelved(make_book, admin, db)
+        stocktake_id = _start(client, admin["headers"])
+        # An hour back, so the loan cannot share the walk's second.
+        db.get(Stocktake, stocktake_id).started_at -= timedelta(hours=1)
+        db.commit()
+        _scan(client, admin["headers"], stocktake_id, code)
+        loan_id = _lent(client, admin, book_id)
+        claim = client.post(f"/api/loans/{loan_id}/claim", headers=admin["headers"])
+        assert claim.status_code == 200, claim.text
+        closed = client.post(f"/api/stocktakes/{stocktake_id}/close", headers=admin["headers"])
+        assert closed.status_code == 200, closed.text
+        db.expire_all()
+        assert db.get(models.Loan, loan_id).returned_at is None
+
+
+class TestTheLastSeenDate:
+    """A walk stamps each copy it saw last seen (ticket 866, owner Q399): a
+    label or a tick when it is scanned, a copy an ISBN accounted for at the
+    close, and never a copy recorded out that only an ISBN named (Q189)."""
+
+    @staticmethod
+    def _clock(monkeypatch, at: datetime) -> None:
+        monkeypatch.setattr(stocktakes, "_now", lambda: at)
+
+    @staticmethod
+    def _stamps(db, *book_ids: int) -> dict[int, datetime | None]:
+        db.expire_all()
+        return {book_id: db.get(Book, book_id).last_seen_at for book_id in book_ids}
+
+    def test_a_label_scan_stamps_its_copy_on_an_open_walk(self, client, member, make_book, db, monkeypatch):
+        book_id, code = _shelved(make_book, member, db)
+        self._clock(monkeypatch, SCANNED)
+        _scan(client, member["headers"], _start(client, member["headers"]), code)
+        assert self._stamps(db, book_id) == {book_id: SCANNED}
+
+    def test_a_tick_stamps_its_copy_on_an_open_walk(self, client, member, make_book, db, monkeypatch):
+        book_id = _unnumbered(make_book, member, db, location=SHELF)
+        self._clock(monkeypatch, SCANNED)
+        res = _tick(client, member["headers"], _start(client, member["headers"]), book_id)
+        assert res.status_code == 200, res.text
+        assert self._stamps(db, book_id) == {book_id: SCANNED}
+
+    def test_the_close_stamps_what_an_isbn_accounted_for_and_keeps_a_labels_scan_time(
+        self, client, member, make_book, db, monkeypatch
+    ):
+        labelled, code = _shelved(make_book, member, db)
+        by_isbn, _ = _shelved(make_book, member, db)
+        missing, _ = _shelved(make_book, member, db)
+        misfiled = make_book(member["headers"], location="Shelf B")["id"]
+        for book_id in (by_isbn, misfiled):
+            db.get(Book, book_id).isbn = ISBN
+        db.commit()
+        stocktake_id = _start(client, member["headers"])
+        self._clock(monkeypatch, SCANNED)
+        _scan(client, member["headers"], stocktake_id, code, ISBN, ISBN)
+        self._clock(monkeypatch, CLOSED)
+        closed = client.post(f"/api/stocktakes/{stocktake_id}/close", headers=member["headers"])
+        assert closed.status_code == 200, closed.text
+        assert self._stamps(db, labelled, by_isbn, missing, misfiled) == {
+            labelled: SCANNED,
+            by_isbn: CLOSED,
+            missing: None,
+            misfiled: CLOSED,
+        }
+
+    def test_a_copy_seen_out_by_its_label_is_stamped_and_its_loan_stays_open(
+        self, client, admin, make_book, db
+    ):
+        book_id, code = _shelved(make_book, admin, db)
+        loan_id = _lent(client, admin, book_id)
+        stocktake_id = _start(client, admin["headers"])
+        _scan(client, admin["headers"], stocktake_id, code)
+        closed = client.post(f"/api/stocktakes/{stocktake_id}/close", headers=admin["headers"]).json()
+        assert _ids(closed["report"]["seen_while_out"]) == {book_id}
+        assert self._stamps(db, book_id)[book_id] is not None
+        assert db.get(models.Loan, loan_id).returned_at is None
+
+    def test_a_copy_seen_out_only_by_isbn_is_not_stamped(self, client, admin, make_book, db):
+        """An ISBN names a title: the copy scanned may be a second one misfiled here."""
+        book_id, _ = _shelved(make_book, admin, db, isbn=ISBN)
+        _lent(client, admin, book_id)
+        stocktake_id = _start(client, admin["headers"])
+        _scan(client, admin["headers"], stocktake_id, ISBN)
+        closed = client.post(f"/api/stocktakes/{stocktake_id}/close", headers=admin["headers"]).json()
+        assert _ids(closed["report"]["seen_while_out"]) == {book_id}
+        assert self._stamps(db, book_id) == {book_id: None}
+
+    def test_a_stations_walk_leaves_a_members_private_copy_unstamped(self, client, admin, make_book, db):
+        """Scanned from the member's own session, whose Session carries no station mark."""
+        book_id, code = _shelved(make_book, admin, db, is_private=True)
+        station = _station_for(client, admin)
+        stocktake_id = _start(client, station)
+        _scan(client, admin["headers"], stocktake_id, code)
+        closed = client.post(f"/api/stocktakes/{stocktake_id}/close", headers=station)
+        assert closed.status_code == 200, closed.text
+        assert self._stamps(db, book_id) == {book_id: None}
+
+
+def _lent(client, account, book_id: int, borrower: str = "Kim") -> int:
+    lent = client.post(
+        "/api/loans", json={"book_id": book_id, "loaned_to_name": borrower}, headers=account["headers"]
+    )
+    assert lent.status_code == 201, lent.text
+    return lent.json()["id"]
+
+
+class TestReturnItNow:
+    """A copy seen while out carries the loan the walk saw it out on, and only
+    that loan is returned from the report (ticket 866, owner Q399)."""
+
+    @staticmethod
+    def _closed_over_a_loan(client, admin, make_book, db) -> tuple[int, int, int]:
+        """A copy lent, then seen by its label on a walk now closed: the copy, the loan, the walk."""
+        book_id, code = _shelved(make_book, admin, db)
+        loan_id = _lent(client, admin, book_id)
+        stocktake_id = _start(client, admin["headers"])
+        _scan(client, admin["headers"], stocktake_id, code)
+        closed = client.post(f"/api/stocktakes/{stocktake_id}/close", headers=admin["headers"])
+        assert closed.status_code == 200, closed.text
+        return book_id, loan_id, stocktake_id
+
+    @staticmethod
+    def _seen_out(client, headers, stocktake_id: int) -> list[dict]:
+        res = client.get(f"/api/stocktakes/{stocktake_id}", headers=headers)
+        assert res.status_code == 200, res.text
+        return res.json()["report"]["seen_while_out"]
+
+    @staticmethod
+    def _used_here(db) -> int:
+        db.expire_all()
+        used = models.TallyMonth.measure == tallies.Measure.USED_HERE.value
+        rows = db.query(models.TallyMonth).filter(used)
+        return sum(row.value for row in rows)
+
+    def test_a_closed_report_names_the_loan_the_walk_saw(self, client, admin, make_book, db):
+        book_id, loan_id, stocktake_id = self._closed_over_a_loan(client, admin, make_book, db)
+        (copy,) = self._seen_out(client, admin["headers"], stocktake_id)
+        assert (copy["book_id"], copy["loan_id"]) == (book_id, loan_id)
+
+    def test_the_loan_named_is_returned_by_its_id_and_leaves_the_report(self, client, admin, make_book, db):
+        _, loan_id, stocktake_id = self._closed_over_a_loan(client, admin, make_book, db)
+        back = client.put(f"/api/loans/{loan_id}/return", headers=admin["headers"])
+        assert back.status_code == 200, back.text
+        (copy,) = self._seen_out(client, admin["headers"], stocktake_id)
+        assert copy["loan_id"] is None
+
+    def test_a_loan_returned_since_is_refused_and_records_no_use(self, client, admin, make_book, db):
+        book_id, loan_id, stocktake_id = self._closed_over_a_loan(client, admin, make_book, db)
+        desk = client.post("/api/loans/desk/return", json={"book_id": book_id}, headers=admin["headers"])
+        assert desk.status_code == 200, desk.text
+        used = self._used_here(db)
+        (copy,) = self._seen_out(client, admin["headers"], stocktake_id)
+        again = client.put(f"/api/loans/{loan_id}/return", headers=admin["headers"])
+        assert (copy["loan_id"], again.status_code, self._used_here(db)) == (None, 400, used)
+
+    def test_another_patrons_later_loan_is_never_returned(self, client, admin, make_book, db):
+        book_id, loan_id, stocktake_id = self._closed_over_a_loan(client, admin, make_book, db)
+        back = client.put(f"/api/loans/{loan_id}/return", headers=admin["headers"])
+        assert back.status_code == 200, back.text
+        later = _lent(client, admin, book_id, borrower="Lee")
+        (copy,) = self._seen_out(client, admin["headers"], stocktake_id)
+        again = client.put(f"/api/loans/{loan_id}/return", headers=admin["headers"])
+        db.expire_all()
+        assert (copy["loan_id"], again.status_code) == (None, 400)
+        assert db.get(models.Loan, later).returned_at is None
+
+    def test_a_copy_an_isbn_named_carries_no_loan(self, client, admin, make_book, db):
+        book_id, _ = _shelved(make_book, admin, db, isbn=ISBN)
+        _lent(client, admin, book_id)
+        stocktake_id = _start(client, admin["headers"])
+        (copy,) = _scan(client, admin["headers"], stocktake_id, ISBN)["seen_while_out"]
+        assert (copy["book_id"], copy["loan_id"]) == (book_id, None)
+
+    def test_a_loan_opened_during_the_walk_is_not_offered(self, client, admin, make_book, db):
+        """Scanned on its shelf, then lent at the desk: the walk never saw that loan."""
+        book_id, code = _shelved(make_book, admin, db)
+        stocktake_id = _start(client, admin["headers"])
+        # An hour back, so the loan cannot share the walk's second.
+        db.get(Stocktake, stocktake_id).started_at -= timedelta(hours=1)
+        db.commit()
+        _scan(client, admin["headers"], stocktake_id, code)
+        _lent(client, admin, book_id)
+        closed = client.post(f"/api/stocktakes/{stocktake_id}/close", headers=admin["headers"])
+        assert closed.status_code == 200, closed.text
+        (copy,) = self._seen_out(client, admin["headers"], stocktake_id)
+        assert (copy["book_id"], copy["loan_id"]) == (book_id, None)
+
+    def test_a_station_returns_the_loan_its_walk_saw(self, client, admin, make_book, db):
+        book_id, code = _shelved(make_book, admin, db)
+        loan_id = _lent(client, admin, book_id)
+        station = _station_for(client, admin)
+        stocktake_id = _start(client, station)
+        (copy,) = _scan(client, station, stocktake_id, code)["seen_while_out"]
+        back = client.put(f"/api/loans/{copy['loan_id']}/return", headers=station)
+        assert (back.status_code, copy["loan_id"]) == (200, loan_id)
 
 
 def _a_collection(db, access: str = "open", name: str = "Reference") -> int:

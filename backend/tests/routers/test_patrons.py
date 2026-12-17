@@ -50,6 +50,7 @@ from models import (
     Pickup,
     PrintJob,
     PrintJobItem,
+    PurchaseSuggestion,
     RecordReport,
     RefusedRequest,
     TallyMonth,
@@ -91,6 +92,8 @@ ROUTES = [
     ("get", f"{URL}/1", None),
     ("patch", f"{URL}/1", {"surname": "Roe"}),
     ("post", f"{URL}/1/card", None),
+    ("put", f"{URL}/1/guarantor", {"card_number": "C2"}),
+    ("delete", f"{URL}/1/guarantor", None),
     ("post", f"{URL}/1/invite", {"delivery": "slip"}),
     ("post", f"{URL}/1/reset", {"delivery": "slip"}),
     ("delete", f"{URL}/1/account", None),
@@ -150,6 +153,8 @@ class TestOnlyAnAdminReachesIt:
             ("get", f"{URL}/{{patron_id}}"),
             ("patch", f"{URL}/{{patron_id}}"),
             ("post", f"{URL}/{{patron_id}}/card"),
+            ("put", f"{URL}/{{patron_id}}/guarantor"),
+            ("delete", f"{URL}/{{patron_id}}/guarantor"),
             ("delete", f"{URL}/{{patron_id}}"),
             ("post", f"{URL}/{{patron_id}}/invite"),
             ("post", f"{URL}/{{patron_id}}/reset"),
@@ -1004,6 +1009,114 @@ class TestTheRecordListsOpenLoans:
         assert [loan["title"] for loan in res.json()["open_loans"]] == ["Held"]
 
 
+def _guarantor(client, admin, child: dict, card: str):
+    return client.put(f"{URL}/{child['id']}/guarantor", json={"card_number": card}, headers=admin["headers"])
+
+
+class TestTheGuarantor:
+    """An admin names the patron who answers for a child (ticket 885, owner Q403)."""
+
+    def test_the_childs_record_names_the_guarantor_and_the_guarantors_lists_the_child(self, client, admin):
+        parent = _register(client, admin, card_number="P1", surname="Roe", email="roe@example.org")
+        child = _register(client, admin, card_number="K1", surname="Roe", given_names="Kim", email=None)
+
+        res = _guarantor(client, admin, child, "p1")
+        theirs = client.get(f"{URL}/{parent['id']}", headers=admin["headers"]).json()
+
+        assert res.status_code == 200
+        assert res.json()["guaranteed_by"] == {
+            "id": parent["id"],
+            "surname": "Roe",
+            "given_names": "Pat",
+            "card_number": "P1",
+        }
+        assert [kin["id"] for kin in theirs["guarantees"]] == [child["id"]]
+
+    def test_a_card_nobody_carries_is_refused(self, client, admin):
+        child = _register(client, admin)
+
+        res = _guarantor(client, admin, child, "NOBODY")
+
+        assert (res.status_code, res.json()["detail"]["code"]) == (409, "guarantor_unknown")
+
+    def test_a_card_scanned_with_the_wedges_noise_names_its_holder(self, client, admin):
+        parent = _register(client, admin, card_number="P1", email=None)
+        child = _register(client, admin, card_number="K1", email=None)
+
+        res = _guarantor(client, admin, child, "\x02p1\x03")
+
+        assert res.status_code == 200, res.text
+        assert res.json()["guaranteed_by"]["id"] == parent["id"]
+
+    def test_a_replaced_card_is_refused_as_withdrawn_and_not_as_nobodys(self, client, admin):
+        parent = _register(client, admin, card_number="P1", email=None)
+        child = _register(client, admin, card_number="K1", email=None)
+        client.post(f"{URL}/{parent['id']}/card", headers=admin["headers"])
+
+        res = _guarantor(client, admin, child, "P1")
+
+        assert (res.status_code, res.json()["detail"]["code"]) == (409, "card_withdrawn")
+
+    def test_a_search_finding_both_lists_the_child_under_the_guarantor_alone(self, client, admin):
+        parent = _register(client, admin, card_number="P1", surname="Roe", email=None)
+        child = _register(client, admin, card_number="K1", surname="Roe", given_names="Kim", email=None)
+        _guarantor(client, admin, child, "P1")
+
+        found = _search(client, admin, {"q": "Roe"}).json()
+
+        kin = {row["id"]: [them["id"] for them in row["guarantees"]] for row in found}
+        assert kin == {parent["id"]: [child["id"]], child["id"]: []}
+
+    def test_a_patron_cannot_answer_for_themselves(self, client, admin):
+        child = _register(client, admin)
+
+        res = _guarantor(client, admin, child, "C1")
+
+        assert (res.status_code, res.json()["detail"]["code"]) == (409, "own_guarantor")
+
+    def test_a_child_cannot_answer_for_another_child(self, client, admin):
+        """No chain: a grandparent would read loans the ruling never gave them."""
+        _register(client, admin, card_number="P1", email=None)
+        first = _register(client, admin, card_number="K1", email=None)
+        second = _register(client, admin, card_number="K2", email=None)
+        _guarantor(client, admin, first, "P1")
+
+        res = _guarantor(client, admin, second, "K1")
+
+        assert (res.status_code, res.json()["detail"]["code"]) == (409, "guarantor_has_a_guarantor")
+
+    def test_a_guarantor_cannot_be_given_a_guarantor(self, client, admin):
+        """No chain from below: whoever answered for the guarantor would read the child's loans too."""
+        parent = _register(client, admin, card_number="P1", email=None)
+        child = _register(client, admin, card_number="K1", email=None)
+        _register(client, admin, card_number="G1", email=None)
+        _guarantor(client, admin, child, "P1")
+
+        res = _guarantor(client, admin, parent, "G1")
+
+        assert (res.status_code, res.json()["detail"]["code"]) == (409, "child_guarantees_others")
+
+    def test_two_patrons_never_answer_for_each_other(self, client, admin):
+        """No cycle: a pair naming each other would send each one's notices to the other."""
+        parent = _register(client, admin, card_number="P1", email=None)
+        child = _register(client, admin, card_number="K1", email=None)
+        _guarantor(client, admin, child, "P1")
+
+        res = _guarantor(client, admin, parent, "K1")
+
+        assert res.status_code == 409
+
+    def test_clearing_the_guarantor_leaves_the_child_alone(self, client, admin):
+        parent = _register(client, admin, card_number="P1", email=None)
+        child = _register(client, admin, card_number="K1", email=None)
+        _guarantor(client, admin, child, "P1")
+
+        res = client.delete(f"{URL}/{child['id']}/guarantor", headers=admin["headers"])
+        theirs = client.get(f"{URL}/{parent['id']}", headers=admin["headers"]).json()
+
+        assert (res.status_code, res.json()["guaranteed_by"], theirs["guarantees"]) == (200, None, [])
+
+
 class TestDelete:
     def test_deleting_a_patron_anonymises_their_loans(self, client, db, admin, make_book):
         created = _register(client, admin)
@@ -1789,6 +1902,19 @@ class TestTheExport:
         )
         assert sorted(loan["title"] for loan in export["loans"]) == ["Back again", "Still out"]
 
+    def test_neither_party_of_a_guarantee_exports_the_others_card_number(self, client, admin, library):
+        """Each file names the other party, but a whole card lends at a self service station (ticket 885)."""
+        parent = _register(client, admin, card_number="P1", surname="Roe", email=None)
+        child = _register(client, admin, card_number="K1", surname="Roe", given_names="Kim", email=None)
+        _guarantor(client, admin, child, "P1")
+
+        childs = client.get(f"{RECORDS}/{child['id']}/export", headers=admin["headers"])
+        parents = client.get(f"{RECORDS}/{parent['id']}/export", headers=admin["headers"])
+
+        assert (childs.json()["record"]["guaranteed_by"]["surname"], "P1" in childs.text) == ("Roe", False)
+        kin = parents.json()["record"]["guarantees"]
+        assert ([them["given_names"] for them in kin], "K1" in parents.text) == (["Kim"], False)
+
     def test_the_export_saves_as_a_file_named_by_id_and_is_not_cached(self, client, admin, library):
         patron = _register(client, admin)
 
@@ -2124,6 +2250,19 @@ class TestTheExport:
         reports = _export(client, admin, patron["id"]).json()["record_reports"]
 
         assert [(row["book_id"], row["body"]) for row in reports] == [(book["id"], "Wrong year.")]
+
+    def test_the_export_carries_the_patrons_own_purchase_suggestions_with_their_state(
+        self, client, db, admin, library
+    ):
+        patron = _register(client, admin)
+        other = _register(client, admin, card_number="C2", surname="Roe")
+        for who, title in ((patron, "Middlemarch"), (other, "Not mine")):
+            db.add(PurchaseSuggestion(patron_id=who["id"], title=title, suggested_at=datetime(2026, 12, 1)))
+        db.commit()
+
+        listed = _export(client, admin, patron["id"]).json()["purchase_suggestions"]
+
+        assert [(row["title"], row["state"]) for row in listed] == [("Middlemarch", "suggested")]
 
     def test_the_export_says_in_the_file_what_it_leaves_out(self, client, admin, library):
         patron = _register(client, admin)

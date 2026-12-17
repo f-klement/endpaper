@@ -121,6 +121,7 @@ from enums import (
     SlipFormat,
     SlipLayout,
     StationKind,
+    SuggestionState,
     TagCategory,
     Transport,
     VisitSource,
@@ -2117,6 +2118,14 @@ class Book(Base):
     spine_label_printed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     item_label_printed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 
+    # When a stocktake last saw this copy, naive UTC, or null until one has
+    # (ticket 866, owner Q399, Koha's `datelastseen`). A label or a search tick
+    # stamps its copy when scanned; a copy an ISBN scan accounted for is stamped
+    # at the close, once the walk is reconciled, and never one recorded out
+    # (Q189). `routers/stocktakes.py` writes it; `book_columns.SIGHTED` says
+    # what a merge does with it.
+    last_seen_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
     added_by_user_id: Mapped[int | None] = mapped_column(
         Integer, ForeignKey("users.id"), nullable=True, index=True
     )
@@ -2822,14 +2831,24 @@ class Patron(Base):
     `card_number` is what a scanner reads and a person reads off a card, so it
     is human facing, unique and separate from the primary key, which is never
     shown and never reassigned. `expires_on` is when the registration lapses,
-    which is what a scheduled erasure would key on. **No guarantor**: it would
-    store a second person's data for a case nobody has asked for.
+    which is what a scheduled erasure would key on.
+
+    `guarantor_id` names another patron who answers for this one, a child
+    (ticket 885, owner Q403): the guarantor reads the child's open loans and
+    fees in their own account, pays them at the desk, and receives the child's
+    notices. **One level only**: a guarantor has no guarantor and a child
+    guarantees nobody (`patrons.guarantor_refusal`), so no chain and no cycle
+    can form; the CHECK refuses the one cycle a column can see, a patron as
+    their own guarantor.
     """
 
     __tablename__ = "patrons"
-    # Never reused: the OpenAthens pseudonym is a digest of the id, so a reused
-    # id would hand a new patron an erased one's account there (`f916c2a4e6b8`).
-    __table_args__ = ({"sqlite_autoincrement": True},)
+    __table_args__ = (
+        CheckConstraint("guarantor_id IS NULL OR guarantor_id <> id", name="ck_patrons_not_own_guarantor"),
+        # Never reused: the OpenAthens pseudonym is a digest of the id, so a reused
+        # id would hand a new patron an erased one's account there (`f916c2a4e6b8`).
+        {"sqlite_autoincrement": True},
+    )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
     card_number: Mapped[str] = mapped_column(
@@ -2889,6 +2908,13 @@ class Patron(Base):
         Boolean, nullable=False, default=True, server_default="1"
     )
     wants_expiry_mail: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, server_default="1")
+    # No `ondelete`, as `loans.loaned_to_patron_id`: `patrons.erase` clears it
+    # on the children first, so a delete that skipped the erasure is refused
+    # rather than leaving a child pointing at nobody.
+    guarantor_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("patrons.id", name="fk_patrons_guarantor_id"), nullable=True, index=True
+    )
+    guarantor: Mapped[Patron | None] = relationship("Patron", remote_side=[id], foreign_keys=[guarantor_id])
 
     @validates("surname")
     def _fold_the_surname(self, _key: str, surname: str) -> str:
@@ -3106,6 +3132,88 @@ class RecordReport(Base):
     body: Mapped[str] = mapped_column(String(RECORD_REPORT_MAX), nullable=False)
     # Naive UTC, as every timestamp here.
     reported_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+
+
+#: The longest headline of a news item: one line a reader takes in at a glance.
+NEWS_TITLE_MAX: Final = 120
+#: The longest text of a news item: a few short paragraphs.
+NEWS_BODY_MAX: Final = 2000
+
+
+class NewsItem(Base):
+    """One piece of library news an admin writes (ticket 884).
+
+    **Shown on the public catalogue, and on the Lectern only where
+    `on_lectern`** (owner, Q402 amended): off by default, so an item written
+    for the internet does not appear in the reading room unasked. The public
+    read is behind the catalogue's own publish gate and the Lectern's behind
+    library mode; neither reads any other table. No author column: the item
+    speaks for the library, not for the member who typed it, and an erased
+    member leaves nothing behind in it.
+    """
+
+    __tablename__ = "news_items"
+
+    __table_args__ = (
+        # Ids never reused, for `Pickup`'s reason.
+        {"sqlite_autoincrement": True},
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    title: Mapped[str] = mapped_column(String(NEWS_TITLE_MAX), nullable=False)
+    body: Mapped[str] = mapped_column(String(NEWS_BODY_MAX), nullable=False)
+    on_lectern: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="0")
+    # Naive UTC, as every timestamp here. Written once, at creation: the order
+    # the readers see, newest first, so an edit does not move an item.
+    published_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+
+
+#: The longest note on a purchase suggestion: why, or which edition, in a few
+#: sentences. Its author is bounded at `AUTHOR_LINE_MAX`, as a book's, since it
+#: may become one.
+SUGGESTION_NOTE_MAX: Final = 1000
+
+
+class PurchaseSuggestion(Base):
+    """A signed in patron's suggestion that the library buy a title (ticket 879, Q401).
+
+    **Its own table and never a `Book`**: a title the library does not hold
+    would otherwise be a NOT_OWNED book, which the public catalogue publishes.
+    So the row is the title and author as typed, a child of no catalogue
+    table, and a merge carries nothing. Staff read the undecided and accepted
+    ones and set the state; the patron reads their own with its state. No age
+    prune: it lives until the patron's erasure (`patrons.erase`), and the
+    admin's export of the patron carries it, as the patron's own words.
+    """
+
+    __tablename__ = "purchase_suggestions"
+
+    __table_args__ = (
+        CheckConstraint(_enum_check("state", SuggestionState), name="ck_purchase_suggestions_state"),
+        # Ids never reused, for `Pickup`'s reason.
+        {"sqlite_autoincrement": True},
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    patron_id: Mapped[int] = mapped_column(
+        Integer,
+        ForeignKey("patrons.id", name="fk_purchase_suggestions_patron_id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    title: Mapped[str] = mapped_column(String(TITLE_MAX), nullable=False)
+    author: Mapped[str | None] = mapped_column(String(AUTHOR_LINE_MAX), nullable=True)
+    note: Mapped[str | None] = mapped_column(String(SUGGESTION_NOTE_MAX), nullable=True)
+    state: Mapped[SuggestionState] = mapped_column(
+        String(20),
+        nullable=False,
+        default=SuggestionState.SUGGESTED,
+        server_default=SuggestionState.SUGGESTED.value,
+    )
+    # Naive UTC, as every timestamp here.
+    suggested_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    # When staff last set the state; null while nobody has.
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 
 
 class DeskHoldCode(Base):
@@ -3506,6 +3614,37 @@ class Loan(Base):
         "User", foreign_keys=[loaned_by_user_id], back_populates="loans_given"
     )
     loaned_to_patron: Mapped[Patron | None] = relationship("Patron")
+
+
+class LoanDueEdit(Base):
+    """One due date staff typed on an open loan (ticket 857, owner Q384 and
+    Q389): when, the date it had (null for a loan due never), the date typed,
+    and who typed it. **Every edit is a row**, so a second edit keeps the
+    first for the staff action log (ticket 890) to fold in. Written by
+    `lending.redate` alone. **A renewal or a closed day move writes none**:
+    `due_to` is what staff typed, not what the loan is due now.
+
+    **Cascade deleted with its loan**, by the database, so the retention
+    prune's and a purge's bulk DELETE take it with no step of their own. It
+    names no patron: a patron's erasure keeps the loan as the ledger and
+    this with it, and `by_user_id` names staff, as `loaned_by_user_id` does.
+    """
+
+    __tablename__ = "loan_due_edits"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    loan_id: Mapped[int] = mapped_column(
+        Integer,
+        ForeignKey("loans.id", name="fk_loan_due_edits_loan_id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    due_from: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    due_to: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    by_user_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("users.id", name="fk_loan_due_edits_by_user_id"), nullable=False
+    )
 
 
 #: The most days a loan period may run, and the most renewals a rule may allow:

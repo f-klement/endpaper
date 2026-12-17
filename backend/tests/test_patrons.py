@@ -31,6 +31,7 @@ from models import (
     PatronListEntry,
     PatronNote,
     Pickup,
+    PurchaseSuggestion,
     Receipt,
     RecordReport,
     TallyMonth,
@@ -101,6 +102,31 @@ class TestErase:
         db.commit()
 
         assert db.get(Patron, patron_id) is None
+
+    def test_erasing_a_guarantor_leaves_the_child_standing_alone_with_their_loan(self, db, lender):
+        parent, child = _patron(db, "C1", "Pat Lee"), _patron(db, "C2", "Kim Lee")
+        child.guarantor_id = parent.id
+        loan_id = _lend(db, lender, child, returned=None).id
+        parent_id, child_id = parent.id, child.id
+
+        patrons.erase(db, [parent_id], ERASED_AT)
+        db.commit()
+
+        kept = db.get(Patron, child_id)
+        assert (db.get(Patron, parent_id), kept.guarantor_id) == (None, None)
+        assert db.get(Loan, loan_id).loaned_to_patron_id == child_id
+
+    def test_erasing_a_child_leaves_their_guarantor(self, db, lender):
+        parent, child = _patron(db, "C1", "Pat Lee"), _patron(db, "C2", "Kim Lee")
+        child.guarantor_id = parent.id
+        db.commit()
+        parent_id = parent.id
+
+        patrons.erase(db, [child.id], ERASED_AT)
+        db.commit()
+
+        assert db.get(Patron, parent_id) is not None
+        assert patrons.children_of(db, parent_id) == []
 
     def test_the_years_they_borrowed_in_are_gone(self, db, lender):
         patron = _patron(db, "C1", "Pat Lee")
@@ -178,6 +204,18 @@ class TestErase:
         db.commit()
 
         assert db.scalars(select(RecordReport.patron_id)).all() == [staying.id]
+
+    def test_a_purchase_suggestion_goes_with_its_patron_alone(self, db, lender):
+        patron = _patron(db, "C1", "Pat Lee")
+        staying = _patron(db, "C2", "Sam Roe")
+        for who in (patron, staying):
+            db.add(PurchaseSuggestion(patron_id=who.id, title="Middlemarch", suggested_at=LENT))
+        db.commit()
+
+        patrons.erase(db, [patron.id], ERASED_AT)
+        db.commit()
+
+        assert db.scalars(select(PurchaseSuggestion.patron_id)).all() == [staying.id]
 
     def test_a_pickup_put_aside_for_the_patron_goes_with_them(self, db, lender):
         """A pickup names its borrower as a loan does, so a held copy would

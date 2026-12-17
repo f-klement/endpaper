@@ -9,6 +9,7 @@ import { useQueryClient } from "@tanstack/react-query";
 
 import { useListLocations } from "../../api/generated/endpoints/books/books";
 import { useListCollections } from "../../api/generated/endpoints/collections/collections";
+import { useReturnLoan } from "../../api/generated/endpoints/loans/loans";
 import {
   getGetStocktakeQueryKey,
   getListOpenStocktakesQueryKey,
@@ -24,6 +25,7 @@ import {
 import type {
   CollectionOut,
   LocationOut,
+  ReturnedLoanOut,
   StocktakeCandidateOut,
   StocktakeOut,
   StocktakeSightingIn,
@@ -207,6 +209,57 @@ export function useCopySearch(stocktakeId: number): UseCopySearchResult {
       : null,
     ticked,
     tickError: ticking.error,
+  };
+}
+
+export interface UseReturnNowResult {
+  /** Return the loan the walk saw this copy out on. */
+  returnNow: (copy: { book_id: number; loan_id: number }) => void;
+  /** The copy whose return is out; null when none is. */
+  returning: number | null;
+  /**
+   * The copies returned from this screen, by id, each true where the return
+   * put it aside for a hold, so the walker takes it to the hold desk.
+   */
+  returned: ReadonlyMap<number, boolean>;
+  error: unknown;
+}
+
+/**
+ * The one click beside a copy seen while out (ticket 866, owner Q399): the
+ * return of the very loan the walk saw, by its id, never the desk's return of
+ * whatever is open on the copy when it is pressed. A loan since returned, or
+ * replaced by another patron's, is refused rather than returned. `returned` is
+ * for a closed walk, whose frozen list keeps naming the copy; `onChanged`
+ * reads the walk again, which drops a closed loan's button.
+ */
+export function useReturnNow(onChanged: () => void): UseReturnNowResult {
+  const queryClient = useQueryClient();
+  const [returned, setReturned] = useState<ReadonlyMap<number, boolean>>(
+    new Map(),
+  );
+  const [returning, setReturning] = useState<number | null>(null);
+  const returnLoan = useReturnLoan({
+    mutation: {
+      onSuccess: (loan: ReturnedLoanOut) => {
+        setReturned((before) => new Map(before).set(loan.book_id, loan.held));
+        invalidateWith(queryClient).loans();
+        invalidateWith(queryClient).book(loan.book_id);
+      },
+      onSettled: () => {
+        setReturning(null);
+        onChanged();
+      },
+    },
+  });
+  return {
+    returnNow: (copy) => {
+      setReturning(copy.book_id);
+      returnLoan.mutate({ loanId: copy.loan_id });
+    },
+    returning,
+    returned,
+    error: returnLoan.error,
   };
 }
 

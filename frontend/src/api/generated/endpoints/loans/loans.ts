@@ -36,6 +36,7 @@ import type {
   DeskHoldOut,
   DeskResultOut,
   DeskScanIn,
+  DueDateIn,
   GetCirculationStatisticsParams,
   HTTPValidationError,
   HeldScanIn,
@@ -58,6 +59,7 @@ import type {
   Refusal,
   ReplacementOut,
   RetentionIn,
+  ReturnedLoanOut,
   ShelfTermsIn,
   ShelfTermsOut,
 } from "../../model";
@@ -2789,7 +2791,8 @@ export const getDeskCheckoutUrl = () => {
  * balance at the fee limit is a 409 `fees_due` until the same request comes
  * again with `acknowledge_fees_due`, as `_refuse_fees_due` says. A due date
  * past the patron's hard due date is shortened to it (`circulation.capped`),
- * and `at_hard_due_date` says so.
+ * and `at_hard_due_date` says so. A date the lender picked (`due_at`, ticket
+ * 857) takes the place of the terms' period, held to that date as `_desk_due` says.
  * @summary Desk Checkout
  */
 export const deskCheckout = async (
@@ -2872,7 +2875,8 @@ export type DeskCheckoutMutationVariables = { data: DeskCheckoutIn };
  * balance at the fee limit is a 409 `fees_due` until the same request comes
  * again with `acknowledge_fees_due`, as `_refuse_fees_due` says. A due date
  * past the patron's hard due date is shortened to it (`circulation.capped`),
- * and `at_hard_due_date` says so.
+ * and `at_hard_due_date` says so. A date the lender picked (`due_at`, ticket
+ * 857) takes the place of the terms' period, held to that date as `_desk_due` says.
  * @summary Desk Checkout
  */
 export const useDeskCheckout = <
@@ -5475,6 +5479,131 @@ export const useClaimReturned = <
 > => {
   return useMutation(getClaimReturnedMutationOptions(options), queryClient);
 };
+export const getEditDueDateUrl = (loanId: number) => {
+  return `/api/loans/${loanId}/due`;
+};
+
+/**
+ * Give an open loan the due date staff typed (ticket 857).
+ *
+ * **Whoever may lend at the desk** (`_desk_lender`; owner, Q384), for a loan
+ * of a copy they can see: 404 for any other. **A member edits only a loan
+ * made to them**, as the desk's renewal rules (`_refuse_another_members_loan`;
+ * owner, Q388): 403. **A day before today is refused** 422
+ * `due_in_the_past`, and **a date past the hard due date of the borrower's
+ * terms as they stand** 422 `past_hard_due_date`, read as a renewal reads
+ * it, while a date on that day is shortened to it (`_typed_due`). A reading
+ * room loan is refused 422 `reading_room_due`, as at the lend; a loan that
+ * came back, 409 `not_out`; one claimed returned, 409 `claimed_returned`,
+ * and one a patron waits for, 409 `wanted`, as a renewal is (Q388). The
+ * renewal count and the too soon window do not apply. The late days owed
+ * so far are frozen first, as before a renewal, so a later date forgives
+ * none of them. Every edit is kept (`lending.redate`).
+ * @summary Edit Due Date
+ */
+export const editDueDate = async (
+  loanId: number,
+  dueDateIn: DueDateIn,
+  options?: Parameters<typeof customFetch>[1],
+): Promise<LoanOut> => {
+  return customFetch<LoanOut>(getEditDueDateUrl(loanId), {
+    ...options,
+    method: "PUT",
+    headers: getHeaders(
+      { "Content-Type": "application/json" },
+      options?.headers,
+    ),
+    body: JSON.stringify(dueDateIn),
+  });
+};
+
+export const getEditDueDateMutationKey = () => ["editDueDate"] as const;
+
+export const getEditDueDateMutationOptions = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof editDueDate>>,
+    TError,
+    EditDueDateMutationVariables,
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof editDueDate>>,
+  TError,
+  EditDueDateMutationVariables,
+  TContext
+> => {
+  const mutationKey = getEditDueDateMutationKey();
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof editDueDate>>,
+    EditDueDateMutationVariables
+  > = (props) => {
+    const { loanId, data } = props ?? {};
+
+    return editDueDate(loanId, data, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type EditDueDateMutationResult = NonNullable<
+  Awaited<ReturnType<typeof editDueDate>>
+>;
+export type EditDueDateMutationBody = DueDateIn;
+export type EditDueDateMutationError = Refusal | HTTPValidationError;
+export type EditDueDateMutationVariables = { loanId: number; data: DueDateIn };
+
+/**
+ * Give an open loan the due date staff typed (ticket 857).
+ *
+ * **Whoever may lend at the desk** (`_desk_lender`; owner, Q384), for a loan
+ * of a copy they can see: 404 for any other. **A member edits only a loan
+ * made to them**, as the desk's renewal rules (`_refuse_another_members_loan`;
+ * owner, Q388): 403. **A day before today is refused** 422
+ * `due_in_the_past`, and **a date past the hard due date of the borrower's
+ * terms as they stand** 422 `past_hard_due_date`, read as a renewal reads
+ * it, while a date on that day is shortened to it (`_typed_due`). A reading
+ * room loan is refused 422 `reading_room_due`, as at the lend; a loan that
+ * came back, 409 `not_out`; one claimed returned, 409 `claimed_returned`,
+ * and one a patron waits for, 409 `wanted`, as a renewal is (Q388). The
+ * renewal count and the too soon window do not apply. The late days owed
+ * so far are frozen first, as before a renewal, so a later date forgives
+ * none of them. Every edit is kept (`lending.redate`).
+ * @summary Edit Due Date
+ */
+export const useEditDueDate = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(
+  options?: {
+    mutation?: UseMutationOptions<
+      Awaited<ReturnType<typeof editDueDate>>,
+      TError,
+      EditDueDateMutationVariables,
+      TContext
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseMutationResult<
+  Awaited<ReturnType<typeof editDueDate>>,
+  TError,
+  EditDueDateMutationVariables,
+  TContext
+> => {
+  return useMutation(getEditDueDateMutationOptions(options), queryClient);
+};
 export const getDeclareLostUrl = (loanId: number) => {
   return `/api/loans/${loanId}/lost`;
 };
@@ -5797,16 +5926,24 @@ export const getReturnLoanUrl = (loanId: number) => {
  * Recording a return is a shelf action, not an ownership one, so any member
  * may do it, for any book they can see.
  *
+ * **A station may**, for the stocktake's "Return it now" (ticket 866), which
+ * returns the very loan the walk saw rather than whatever is open on the copy
+ * when it is pressed. It grants a station nothing the desk return does not:
+ * that takes any copy it sees by id, and this only a loan over a copy its
+ * narrowed Shelf shows.
+ *
  * A copy a patron waits for is put aside for the first in its title's queue
- * (`lending.capture`, ticket 843). The answer is the loan's: the copy may
- * not be in this member's hand, so the pickup waits to be fetched.
+ * (`lending.capture`, ticket 843). The answer is the loan's and says
+ * `held`, so a stocktake walker holding the copy takes it to the hold desk
+ * rather than back to its shelf. It names nobody: the pickup waits to be
+ * fetched there.
  * @summary Return Loan
  */
 export const returnLoan = async (
   loanId: number,
   options?: Parameters<typeof customFetch>[1],
-): Promise<LoanOut> => {
-  return customFetch<LoanOut>(getReturnLoanUrl(loanId), {
+): Promise<ReturnedLoanOut> => {
+  return customFetch<ReturnedLoanOut>(getReturnLoanUrl(loanId), {
     ...options,
     method: "PUT",
   });
@@ -5863,9 +6000,17 @@ export type ReturnLoanMutationVariables = { loanId: number };
  * Recording a return is a shelf action, not an ownership one, so any member
  * may do it, for any book they can see.
  *
+ * **A station may**, for the stocktake's "Return it now" (ticket 866), which
+ * returns the very loan the walk saw rather than whatever is open on the copy
+ * when it is pressed. It grants a station nothing the desk return does not:
+ * that takes any copy it sees by id, and this only a loan over a copy its
+ * narrowed Shelf shows.
+ *
  * A copy a patron waits for is put aside for the first in its title's queue
- * (`lending.capture`, ticket 843). The answer is the loan's: the copy may
- * not be in this member's hand, so the pickup waits to be fetched.
+ * (`lending.capture`, ticket 843). The answer is the loan's and says
+ * `held`, so a stocktake walker holding the copy takes it to the hold desk
+ * rather than back to its shelf. It names nobody: the pickup waits to be
+ * fetched there.
  * @summary Return Loan
  */
 export const useReturnLoan = <

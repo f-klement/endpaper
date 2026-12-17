@@ -10,7 +10,7 @@
    table moves its Books whatever columns it sets.
 2. **Every record a harvester could have seen that it can no longer see answers
    as a deleted header** (`deletedRecord` is `persistent`, the owner's decision). A
-   Book that leaves `Shelf.seen_by_the_public` by any route gets an
+   Book that leaves `Shelf.seen_over(PublicDoor.OAI)` by any route gets an
    `OaiTombstone`, and one that comes back loses it and has its datestamp moved.
    **None is written before the provider first served a request**
    (`settings_store.oai_has_served`, the owner's decision): no harvester could
@@ -42,15 +42,16 @@ application tree for a text write to these tables, for driver SQL, and for a
 
 ## Leaving the public view is read off the Shelf, never restated
 
-Which Books a harvester sees is `Shelf.seen_by_the_public`, so the flush asks it
-for the ids before and after rather than reading `is_private` and `deleted_at`
-here: a second spelling of the rule would drift from the first. Which columns
-can move a Book is read off it too (`Shelf.public_columns`), a collection's
-mark among them, which moves every Book filed on it. The cost is two
-SELECTs by primary key per flush that deletes a Book or changes one of those
-columns; any other edit, and a flush that only creates Books, asks nothing,
-since a new id carries no tombstone (see `wholesale` for why that holds after a
-restore too).
+Which Books a harvester sees is `Shelf.seen_over(PublicDoor.OAI)`, the public
+shelf less the record sets closed to OAI, so the flush asks it for the ids
+before and after rather than reading `is_private` and `deleted_at` here: a
+second spelling of the rule would drift from the first. Which columns can move
+a Book is read off it too (`Shelf.public_columns`), a collection's mark and a
+record set's two switches among them, each of which moves every Book on it.
+The cost is two SELECTs by primary key per flush that deletes a Book or changes
+one of those columns; any other edit, and a flush that only creates Books, asks
+nothing, since a new id carries no tombstone (see `wholesale` for why that
+holds after a restore too).
 
 **A tombstone is written only for a Book that was public before the write.** One
 for a Book that never was would publish the id of a private Book.
@@ -69,11 +70,20 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime
 from functools import cache
+from itertools import batched
 from types import UnionType
 from typing import Any, Final, cast, get_args
 
 from sqlalchemy import Table, delete, event, func, insert, inspect, select, text, tuple_, update
-from sqlalchemy.orm import InstanceState, Mapper, ORMExecuteState, Session, UOWTransaction, class_mapper
+from sqlalchemy.orm import (
+    InstanceState,
+    Mapper,
+    ORMExecuteState,
+    Query,
+    Session,
+    UOWTransaction,
+    class_mapper,
+)
 from sqlalchemy.orm.util import identity_key
 from sqlalchemy.sql.dml import Insert, Update
 from sqlalchemy.sql.elements import BindParameter
@@ -81,7 +91,7 @@ from sqlalchemy.sql.elements import BindParameter
 import dialect
 from database import hold_instances
 from enums import SettingKey
-from models import Book, CirculationMonth, Instance, OaiTombstone, Setting, datestamp_now
+from models import Book, CirculationMonth, Instance, OaiTombstone, RecordSet, Setting, datestamp_now
 from models import Collection as CollectionRow
 
 #: `PublicBookOut` fields computed from a column rather than mapped to one.
@@ -99,6 +109,12 @@ _TOMBSTONES: Final = cast(Table, OaiTombstone.__table__)
 #: What a child row names: its Book, or the instance whose description it is
 #: part of (the headings, identifiers and links), whose every item it moves.
 _PARENTS: Final = (_BOOKS, _INSTANCES)
+
+#: Ids bound in one IN list. A record set's switch moves every Book of the set
+#: at once, up to 250,000 (Q329), and SQLite refuses more bound values than
+#: its variable limit and psycopg more than 65,535, so one unbatched list
+#: would answer 500 and leave a set impossible to take off the public view.
+_IDS_PER_STATEMENT: Final = 1000
 
 #: The names `Book` reads off its instance (`models._described`): a field naming
 #: one is watched on the `Instance` row, since a write to it lands there.
@@ -125,12 +141,15 @@ class _Watched:
     associations: dict[type, Table]
     #: Every table a bulk statement is followed on.
     tables: frozenset[str]
-    #: The attributes of `Book` the public shelf reads: only a change to one of
+    #: The attributes of `Book` the OAI shelf reads: only a change to one of
     #: them can move a Book in or out of what a harvester sees.
     public_attributes: frozenset[str]
-    #: The attributes of `models.Collection` the public shelf reads: a change to one
+    #: The attributes of `models.Collection` the OAI shelf reads: a change to one
     #: can move every Book filed there.
     shelving_attributes: frozenset[str]
+    #: The attributes of `models.RecordSet` the OAI shelf reads, its catalogue and
+    #: OAI switches: a change to one can move every Book of the set.
+    set_attributes: frozenset[str]
     #: The watched attributes held on the instance: a change to one moves every
     #: item of it.
     described: frozenset[str]
@@ -191,6 +210,7 @@ def watched() -> _Watched:
         frozenset(tables),
         _public_attributes(Book),
         _public_attributes(CollectionRow),
+        _public_attributes(RecordSet),
         frozenset(described),
         frozenset(cls for cls in children if _describes(_table_of(cls))),
     )
@@ -209,18 +229,22 @@ def _relationship_of(mapper: Mapper[Book], name: str, source: str) -> Any:
     return relationship
 
 
-def _public_attributes(cls: type[Book] | type[CollectionRow]) -> frozenset[str]:
-    """The attributes of `cls` the public shelf reads, off `Shelf.public_columns`,
-    never restated. A column of any table but these two raises here, at the
-    first call of `watched()`, rather than going unwatched: only these two have
-    a route below from a changed row to the Books it moves."""
+def _public_attributes(cls: type[Book] | type[CollectionRow] | type[RecordSet]) -> frozenset[str]:
+    """The attributes of `cls` the OAI shelf reads, off `Shelf.public_columns`,
+    never restated. A column of any table but these three raises here, at the
+    first call of `watched()`, rather than going unwatched: only these three
+    have a route below from a changed row to the Books it moves."""
     import shelf
 
-    columns = shelf.Shelf.public_columns()
-    stray = {column.table for column in columns} - {Book.__table__, CollectionRow.__table__}
+    columns = shelf.Shelf.public_columns(shelf.PublicDoor.OAI)
+    stray = {column.table for column in columns} - {
+        Book.__table__,
+        CollectionRow.__table__,
+        RecordSet.__table__,
+    }
     if stray:
         named = sorted(str(getattr(table, "name", table)) for table in stray)
-        raise RuntimeError(f"The public shelf reads {named}, which no flush here follows to its Books")
+        raise RuntimeError(f"The OAI shelf reads {named}, which no flush here follows to its Books")
     mapper = class_mapper(cls)
     return frozenset(
         mapper.get_property_by_column(column).key for column in columns if column.table is mapper.local_table
@@ -230,17 +254,23 @@ def _public_attributes(cls: type[Book] | type[CollectionRow]) -> frozenset[str]:
 # ── Reading the shelf and writing the two columns ────────────────────────────
 
 
-def _public_ids(session: Session, ids: Collection[int] | None) -> set[int]:
-    """Which of `ids` a harvester sees now, or every such id for None. Asked of
-    the Shelf, which is the rule's one home."""
-    if ids is not None and not ids:
-        return set()
+def _oai_shelf(session: Session) -> Query[Any]:
+    """The ids of what a harvester sees, asked of the Shelf, which is the
+    rule's one home: the public shelf less the record sets closed to OAI."""
     import shelf
 
-    query = shelf.Shelf.seen_by_the_public(session).select(Book.id)
-    if ids is not None:
-        query = query.filter(Book.id.in_(list(ids)))
-    return {row[0] for row in query.all()}
+    return shelf.Shelf.seen_over(session, shelf.PublicDoor.OAI).select(Book.id)
+
+
+def _public_ids(session: Session, ids: Collection[int] | None) -> set[int]:
+    """Which of `ids` a harvester sees now, or every such id for None."""
+    if ids is None:
+        return {row[0] for row in _oai_shelf(session).all()}
+    return {
+        row[0]
+        for chunk in batched(ids, _IDS_PER_STATEMENT, strict=False)
+        for row in _oai_shelf(session).filter(Book.id.in_(chunk)).all()
+    }
 
 
 def _public_ids_filed_in(session: Session, shelves: Collection[int]) -> set[int]:
@@ -249,10 +279,27 @@ def _public_ids_filed_in(session: Session, shelves: Collection[int]) -> set[int]
     restricted tombstones what it held, and one opened again restamps it."""
     if not shelves:
         return set()
-    import shelf
+    return {row[0] for row in _oai_shelf(session).filter(Book.collection_id.in_(list(shelves))).all()}
 
-    query = shelf.Shelf.seen_by_the_public(session).select(Book.id)
-    return {row[0] for row in query.filter(Book.collection_id.in_(list(shelves))).all()}
+
+def _public_ids_in_sets(session: Session, sets: Collection[int]) -> set[int]:
+    """Which Books of the record sets `sets` a harvester sees now. Asked
+    before a switch flips and again after, as `_public_ids_filed_in` is, so a
+    set unpublished or closed to OAI tombstones its Books and one opened
+    again restamps them (ticket 896)."""
+    if not sets:
+        return set()
+    return {row[0] for row in _oai_shelf(session).filter(Book.record_set_id.in_(list(sets))).all()}
+
+
+def _public_ids_moved(session: Session, pending: _Pending) -> set[int]:
+    """What a harvester sees now of everything this flush may move: the
+    Books noted, and every Book on a remarked shelf or a reswitched set."""
+    return (
+        _public_ids(session, pending.seen)
+        | _public_ids_filed_in(session, pending.shelves)
+        | _public_ids_in_sets(session, pending.sets)
+    )
 
 
 #: How a followed statement stamps what it touched: `_stamp` for Books, and
@@ -280,8 +327,13 @@ def _write_the_stamp(session: Session, ids: Collection[int], now: datetime) -> N
             held.oai_datestamp = now
         else:
             rest.append(book_id)
-    if rest:
-        session.connection().execute(update(_BOOKS).where(_BOOKS.c.id.in_(rest)).values(oai_datestamp=now))
+    _restamp(session, rest, now)
+
+
+def _restamp(session: Session, ids: Collection[int], now: datetime) -> None:
+    """Move the datestamp of every Book in `ids` in SQL, a bounded list at a time."""
+    for chunk in batched(ids, _IDS_PER_STATEMENT, strict=False):
+        session.connection().execute(update(_BOOKS).where(_BOOKS.c.id.in_(chunk)).values(oai_datestamp=now))
 
 
 def _has_served(session: Session) -> bool:
@@ -301,14 +353,15 @@ def _replace_tombstones(session: Session, ids: Collection[int], now: datetime) -
     rather than an upsert, which each engine spells its own way."""
     if not ids:
         return
-    connection = session.connection()
-    connection.execute(delete(_TOMBSTONES).where(_TOMBSTONES.c.book_id.in_(list(ids))))
-    connection.execute(insert(_TOMBSTONES), [{"book_id": book_id, "datestamp": now} for book_id in ids])
+    _clear_tombstones(session, ids)
+    session.connection().execute(
+        insert(_TOMBSTONES), [{"book_id": book_id, "datestamp": now} for book_id in ids]
+    )
 
 
 def _clear_tombstones(session: Session, ids: Collection[int]) -> None:
-    if ids:
-        session.connection().execute(delete(_TOMBSTONES).where(_TOMBSTONES.c.book_id.in_(list(ids))))
+    for chunk in batched(ids, _IDS_PER_STATEMENT, strict=False):
+        session.connection().execute(delete(_TOMBSTONES).where(_TOMBSTONES.c.book_id.in_(chunk)))
 
 
 def _settle(session: Session, before: set[int], after: set[int], now: datetime) -> None:
@@ -321,11 +374,7 @@ def _settle(session: Session, before: set[int], after: set[int], now: datetime) 
     _tombstone(session, before - after, now)
     returning = after - before
     _clear_tombstones(session, returning)
-    if not returning:
-        return
-    session.connection().execute(
-        update(_BOOKS).where(_BOOKS.c.id.in_(list(returning))).values(oai_datestamp=now)
-    )
+    _restamp(session, returning, now)
     for book_id in returning:
         held = session.identity_map.get(identity_key(Book, book_id))
         if held is not None:
@@ -345,6 +394,9 @@ class _Pending:
     #: The collections whose mark changed: every Book filed on one is asked
     #: about before the flush and again after it.
     shelves: set[int] = field(default_factory=set)
+    #: The record sets whose catalogue or OAI switch changed: every Book of one
+    #: is asked about before the flush and again after it.
+    sets: set[int] = field(default_factory=set)
     #: The instances a child row describing one joined or left: every item of
     #: each is stamped.
     instances: set[int] = field(default_factory=set)
@@ -469,7 +521,8 @@ def _before_flush(session: Session, _context: UOWTransaction, _instances: object
     _write_the_stamp(session, touched - _deleted_books(session), pending.now)
     pending.shelves = _remarked_shelves(session, watch)
     pending.seen |= _unfiled_by_a_deleted_shelf(session)
-    pending.before = _public_ids(session, pending.seen) | _public_ids_filed_in(session, pending.shelves)
+    pending.sets = _reswitched_sets(session, watch)
+    pending.before = _public_ids_moved(session, pending)
     session.info[_PENDING] = pending
 
 
@@ -518,6 +571,20 @@ def _remarked_shelves(session: Session, watch: _Watched) -> set[int]:
         _held_id(row)
         for row in session.dirty
         if isinstance(row, CollectionRow) and _changed(row, watch.shelving_attributes)
+    }
+
+
+def _reswitched_sets(session: Session, watch: _Watched) -> set[int]:
+    """The record sets whose switches the OAI shelf reads changed in this flush.
+
+    A set is deleted only once no Book names it (`fk_books_record_set_id` is
+    restricted), so a deleted one moves nothing. A bulk UPDATE of `record_sets`
+    is not followed, so none may be written: `test_harvest.py` refuses one.
+    """
+    return {
+        _held_id(row)
+        for row in session.dirty
+        if isinstance(row, RecordSet) and _changed(row, watch.set_attributes)
     }
 
 
@@ -637,7 +704,7 @@ def _after_flush(session: Session, _context: UOWTransaction) -> None:
     # A new Book is not asked about: its id was never issued before, a restore
     # included (`wholesale` raises the counter past every tombstone), so it
     # carries no tombstone to clear and has left nothing.
-    after = _public_ids(session, pending.seen) | _public_ids_filed_in(session, pending.shelves)
+    after = _public_ids_moved(session, pending)
     _settle(session, pending.before, after, pending.now)
 
 

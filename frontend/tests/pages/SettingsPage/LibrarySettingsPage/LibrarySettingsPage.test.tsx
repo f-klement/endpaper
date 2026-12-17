@@ -240,6 +240,40 @@ describe("LibrarySettingsPage", () => {
     ).not.toBeInTheDocument();
   });
 
+  it("switches purchase suggestions on from library mode, off until then", async () => {
+    stubLibraryMode(true);
+    api.on(/\/api\/settings$/, { body: SETTINGS }, "GET");
+    api.on(/\/api\/settings$/, { body: SETTINGS }, "PUT");
+    render();
+
+    const toggle = await screen.findByRole("checkbox", {
+      name: "Take purchase suggestions from patrons",
+    });
+    expect(toggle).not.toBeChecked();
+    fireEvent.click(toggle);
+
+    await waitFor(() =>
+      expect(api.lastCall(/\/api\/settings$/, "PUT")?.body).toEqual({
+        purchase_suggestions_enabled: true,
+      }),
+    );
+  });
+
+  it("does not offer the purchase suggestions switch to a household", async () => {
+    stubLibraryMode(false);
+    render();
+
+    await waitFor(() =>
+      expect(api.lastCall(/\/api\/settings$/, "GET")).toBeDefined(),
+    );
+    await screen.findByRole("heading", { name: "Bring a library across" });
+    expect(
+      screen.queryByRole("checkbox", {
+        name: "Take purchase suggestions from patrons",
+      }),
+    ).not.toBeInTheDocument();
+  });
+
   it("offers a harvest once the harvester is switched on", async () => {
     stubLibraryMode(true);
     api.on(/\/api\/settings$/, {

@@ -342,6 +342,27 @@ def card_holder(db: Session, card_number: str) -> int | None:
     return db.scalar(select(Patron.id).where(Patron.card_number == card_number).limit(1))
 
 
+#: The `detail.code` on a desk 409 for a card given up when it was replaced,
+#: whichever desk field read it: checkout's and the guarantor's.
+CARD_WITHDRAWN: Final = "card_withdrawn"
+
+
+def scanned_card_holder(db: Session, scanned: str) -> int | Literal["unknown", "withdrawn"]:
+    """The id of the patron a card scanned or typed at the desk names, or why nobody.
+
+    **Read as checkout reads a card**, so every desk field agrees: the wedge's
+    noise dropped and upper cased as the number was stored
+    (`schemas.patron.CardNumber`), so `a12` finds `A12`. A number given up when
+    its card was replaced is `withdrawn`, told apart from `unknown` because the
+    counter keeps a lost card rather than hands it back.
+    """
+    number = accession.without_wedge_noise(scanned).upper()
+    holder = card_holder(db, number)
+    if holder is not None:
+        return holder
+    return "withdrawn" if card_number_withdrawn(db, number) else "unknown"
+
+
 def named_on_loans(db: Session, viewer: User, loans: Iterable[Loan | LoanRequest]) -> dict[int, Patron]:
     """The patrons these loans went to, by id, for an admin; nobody for anyone else.
 
@@ -435,9 +456,47 @@ def erase(db: Session, patron_ids: Collection[int], now: datetime) -> int:
     forget_accounts(db, ids)
     # The years they borrowed in (Q215 B): the one statistic keyed by them.
     tallies.forget_borrowers(db, ids)
+    # A child whose guarantor goes stands alone again, keeping every loan and
+    # fee: the debt was always the child's, and their notices go back to them.
+    db.execute(
+        update(Patron)
+        .where(Patron.guarantor_id.in_(ids))
+        .values(guarantor_id=None)
+        .execution_options(synchronize_session=False)
+    )
     db.execute(delete(Patron).where(Patron.id.in_(ids)).execution_options(synchronize_session=False))
     db.expire_all()
     return anonymised.rowcount
+
+
+#: Why `guarantor_refusal` refuses a pair, each the `detail` of a 409.
+GuarantorRefusal = Literal["own_guarantor", "guarantor_has_a_guarantor", "child_guarantees_others"]
+
+
+def guarantor_refusal(db: Session, child: Patron, guarantor: Patron) -> GuarantorRefusal | None:
+    """Why `guarantor` cannot answer for `child`, or None where they can (ticket 885).
+
+    **One level, so no chain and no cycle**: a guarantor answers for nobody
+    else's guarantor and a child answers for nobody. Without it a child of a
+    child would show a grandparent loans the owner's ruling never gave them,
+    and a pair naming each other would send each one's notices to the other.
+    """
+    if child.id == guarantor.id:
+        return "own_guarantor"
+    if guarantor.guarantor_id is not None:
+        return "guarantor_has_a_guarantor"
+    if children_of(db, child.id):
+        return "child_guarantees_others"
+    return None
+
+
+def children_of(db: Session, guarantor_id: int) -> list[Patron]:
+    """The patrons this one answers for, by surname then id."""
+    return list(
+        db.scalars(
+            select(Patron).where(Patron.guarantor_id == guarantor_id).order_by(Patron.surname, Patron.id)
+        )
+    )
 
 
 def repoint_lists(db: Session, from_instance_ids: Collection[int], to_instance_id: int) -> None:

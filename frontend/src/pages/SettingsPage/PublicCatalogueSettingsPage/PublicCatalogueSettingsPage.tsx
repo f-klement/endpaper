@@ -9,6 +9,7 @@ import AdminSettings from "../components/AdminSettings";
 import SettingsSubPage from "../components/SettingsSubPage";
 import ToggleField from "../components/ToggleField";
 import { useSettings, type UseSettingsResult } from "../hooks";
+import NewsSection from "./components/NewsSection";
 
 /**
  * Library mode, and whether the catalogue is published.
@@ -62,6 +63,8 @@ export default function PublicCatalogueSettingsPage() {
             />
 
             <ProtocolsSection settings={settings} state={state} />
+
+            <NewsSection settings={settings} />
 
             {confirming !== null && (
               <PublishConfirmation

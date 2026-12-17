@@ -23,6 +23,8 @@ import type {
 
 import type {
   HTTPValidationError,
+  OwnSuggestionOut,
+  OwnSuggestionsOut,
   PatronCardLoanOut,
   PatronCardOut,
   PatronContactIn,
@@ -31,6 +33,7 @@ import type {
   PatronEmailChangeIn,
   PatronEmailCodeIn,
   PatronForgetting,
+  PatronGuaranteedListOut,
   PatronHoldDates,
   PatronHoldsOut,
   PatronJoin,
@@ -50,6 +53,7 @@ import type {
   PatronSignedInOut,
   RecordReportIn,
   Refusal,
+  SuggestionIn,
 } from "../../model";
 
 import { customFetch } from "../../../mutator.ts";
@@ -1441,6 +1445,215 @@ export const usePatronSetForgetting = <
     queryClient,
   );
 };
+export const getPatronGuaranteedUrl = () => {
+  return `/api/patron/guaranteed`;
+};
+
+/**
+ * Each patron the signed in patron answers for (ticket 885, owner Q403):
+ * their first name, their open loans and their open fees.
+ *
+ * **Only those whose `guarantor_id` names the session's patron**, read off
+ * the session and never the request, and nothing of them past the loans and
+ * the fees (`PatronGuaranteedOut`). Loans through `Loans.lent_to_patron` and
+ * fee titles through `Shelf.charged_to_patron`, each keyed by the child, as
+ * the child's own card reads them. The guarantor pays at the desk; nothing
+ * here writes. **At home only** (`_at_home`): a Lectern stands in a public
+ * room, and the child's debt is not the room's to read.
+ * @summary Patron Guaranteed
+ */
+export const patronGuaranteed = async (
+  options?: Parameters<typeof customFetch>[1],
+): Promise<PatronGuaranteedListOut> => {
+  return customFetch<PatronGuaranteedListOut>(getPatronGuaranteedUrl(), {
+    ...options,
+    method: "GET",
+  });
+};
+
+export const getPatronGuaranteedQueryKey = () => {
+  return [`/api/patron/guaranteed`] as const;
+};
+
+export const getPatronGuaranteedQueryOptions = <
+  TData = Awaited<ReturnType<typeof patronGuaranteed>>,
+  TError = Refusal,
+>(options?: {
+  query?: Partial<
+    UseQueryOptions<Awaited<ReturnType<typeof patronGuaranteed>>, TError, TData>
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}) => {
+  const { query: queryOptions, request: requestOptions } = options ?? {};
+
+  const queryKey = queryOptions?.queryKey ?? getPatronGuaranteedQueryKey();
+
+  const queryFn: QueryFunction<
+    Awaited<ReturnType<typeof patronGuaranteed>>
+  > = ({ signal }) => patronGuaranteed({ signal, ...requestOptions });
+
+  return { queryKey, queryFn, ...queryOptions } as UseQueryOptions<
+    Awaited<ReturnType<typeof patronGuaranteed>>,
+    TError,
+    TData
+  > & { queryKey: DataTag<QueryKey, TData, TError> };
+};
+
+export type PatronGuaranteedQueryResult = NonNullable<
+  Awaited<ReturnType<typeof patronGuaranteed>>
+>;
+export type PatronGuaranteedQueryError = Refusal;
+
+/**
+ * Each patron the signed in patron answers for (ticket 885, owner Q403):
+ * their first name, their open loans and their open fees.
+ *
+ * **Only those whose `guarantor_id` names the session's patron**, read off
+ * the session and never the request, and nothing of them past the loans and
+ * the fees (`PatronGuaranteedOut`). Loans through `Loans.lent_to_patron` and
+ * fee titles through `Shelf.charged_to_patron`, each keyed by the child, as
+ * the child's own card reads them. The guarantor pays at the desk; nothing
+ * here writes. **At home only** (`_at_home`): a Lectern stands in a public
+ * room, and the child's debt is not the room's to read.
+ * @summary Patron Guaranteed
+ */
+export function usePatronGuaranteed<
+  TData = Awaited<ReturnType<typeof patronGuaranteed>>,
+  TError = Refusal,
+>(
+  options: {
+    query: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof patronGuaranteed>>,
+        TError,
+        TData
+      >
+    > &
+      Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof patronGuaranteed>>,
+          TError,
+          Awaited<ReturnType<typeof patronGuaranteed>>
+        >,
+        "initialData"
+      >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): DefinedUseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * Each patron the signed in patron answers for (ticket 885, owner Q403):
+ * their first name, their open loans and their open fees.
+ *
+ * **Only those whose `guarantor_id` names the session's patron**, read off
+ * the session and never the request, and nothing of them past the loans and
+ * the fees (`PatronGuaranteedOut`). Loans through `Loans.lent_to_patron` and
+ * fee titles through `Shelf.charged_to_patron`, each keyed by the child, as
+ * the child's own card reads them. The guarantor pays at the desk; nothing
+ * here writes. **At home only** (`_at_home`): a Lectern stands in a public
+ * room, and the child's debt is not the room's to read.
+ * @summary Patron Guaranteed
+ */
+export function usePatronGuaranteed<
+  TData = Awaited<ReturnType<typeof patronGuaranteed>>,
+  TError = Refusal,
+>(
+  options?: {
+    query?: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof patronGuaranteed>>,
+        TError,
+        TData
+      >
+    > &
+      Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof patronGuaranteed>>,
+          TError,
+          Awaited<ReturnType<typeof patronGuaranteed>>
+        >,
+        "initialData"
+      >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * Each patron the signed in patron answers for (ticket 885, owner Q403):
+ * their first name, their open loans and their open fees.
+ *
+ * **Only those whose `guarantor_id` names the session's patron**, read off
+ * the session and never the request, and nothing of them past the loans and
+ * the fees (`PatronGuaranteedOut`). Loans through `Loans.lent_to_patron` and
+ * fee titles through `Shelf.charged_to_patron`, each keyed by the child, as
+ * the child's own card reads them. The guarantor pays at the desk; nothing
+ * here writes. **At home only** (`_at_home`): a Lectern stands in a public
+ * room, and the child's debt is not the room's to read.
+ * @summary Patron Guaranteed
+ */
+export function usePatronGuaranteed<
+  TData = Awaited<ReturnType<typeof patronGuaranteed>>,
+  TError = Refusal,
+>(
+  options?: {
+    query?: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof patronGuaranteed>>,
+        TError,
+        TData
+      >
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * Each patron the signed in patron answers for (ticket 885, owner Q403):
+ * their first name, their open loans and their open fees.
+ *
+ * **Only those whose `guarantor_id` names the session's patron**, read off
+ * the session and never the request, and nothing of them past the loans and
+ * the fees (`PatronGuaranteedOut`). Loans through `Loans.lent_to_patron` and
+ * fee titles through `Shelf.charged_to_patron`, each keyed by the child, as
+ * the child's own card reads them. The guarantor pays at the desk; nothing
+ * here writes. **At home only** (`_at_home`): a Lectern stands in a public
+ * room, and the child's debt is not the room's to read.
+ * @summary Patron Guaranteed
+ */
+export function usePatronGuaranteed<
+  TData = Awaited<ReturnType<typeof patronGuaranteed>>,
+  TError = Refusal,
+>(
+  options?: {
+    query?: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof patronGuaranteed>>,
+        TError,
+        TData
+      >
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+} {
+  const queryOptions = getPatronGuaranteedQueryOptions(options);
+
+  const query = useQuery(queryOptions, queryClient) as UseQueryResult<
+    TData,
+    TError
+  > & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
 export const getPatronHoldsUrl = () => {
   return `/api/patron/holds`;
 };
@@ -3944,4 +4157,282 @@ export const usePatronSignOut = <TError = Refusal, TContext = unknown>(
   TContext
 > => {
   return useMutation(getPatronSignOutMutationOptions(options), queryClient);
+};
+export const getPatronSuggestionsUrl = () => {
+  return `/api/patron/suggestions`;
+};
+
+/**
+ * The titles the signed in patron suggested the library buy, latest first, with their state (Q401).
+ * @summary Patron Suggestions
+ */
+export const patronSuggestions = async (
+  options?: Parameters<typeof customFetch>[1],
+): Promise<OwnSuggestionsOut> => {
+  return customFetch<OwnSuggestionsOut>(getPatronSuggestionsUrl(), {
+    ...options,
+    method: "GET",
+  });
+};
+
+export const getPatronSuggestionsQueryKey = () => {
+  return [`/api/patron/suggestions`] as const;
+};
+
+export const getPatronSuggestionsQueryOptions = <
+  TData = Awaited<ReturnType<typeof patronSuggestions>>,
+  TError = Refusal,
+>(options?: {
+  query?: Partial<
+    UseQueryOptions<
+      Awaited<ReturnType<typeof patronSuggestions>>,
+      TError,
+      TData
+    >
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}) => {
+  const { query: queryOptions, request: requestOptions } = options ?? {};
+
+  const queryKey = queryOptions?.queryKey ?? getPatronSuggestionsQueryKey();
+
+  const queryFn: QueryFunction<
+    Awaited<ReturnType<typeof patronSuggestions>>
+  > = ({ signal }) => patronSuggestions({ signal, ...requestOptions });
+
+  return { queryKey, queryFn, ...queryOptions } as UseQueryOptions<
+    Awaited<ReturnType<typeof patronSuggestions>>,
+    TError,
+    TData
+  > & { queryKey: DataTag<QueryKey, TData, TError> };
+};
+
+export type PatronSuggestionsQueryResult = NonNullable<
+  Awaited<ReturnType<typeof patronSuggestions>>
+>;
+export type PatronSuggestionsQueryError = Refusal;
+
+/**
+ * The titles the signed in patron suggested the library buy, latest first, with their state (Q401).
+ * @summary Patron Suggestions
+ */
+export function usePatronSuggestions<
+  TData = Awaited<ReturnType<typeof patronSuggestions>>,
+  TError = Refusal,
+>(
+  options: {
+    query: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof patronSuggestions>>,
+        TError,
+        TData
+      >
+    > &
+      Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof patronSuggestions>>,
+          TError,
+          Awaited<ReturnType<typeof patronSuggestions>>
+        >,
+        "initialData"
+      >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): DefinedUseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * The titles the signed in patron suggested the library buy, latest first, with their state (Q401).
+ * @summary Patron Suggestions
+ */
+export function usePatronSuggestions<
+  TData = Awaited<ReturnType<typeof patronSuggestions>>,
+  TError = Refusal,
+>(
+  options?: {
+    query?: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof patronSuggestions>>,
+        TError,
+        TData
+      >
+    > &
+      Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof patronSuggestions>>,
+          TError,
+          Awaited<ReturnType<typeof patronSuggestions>>
+        >,
+        "initialData"
+      >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * The titles the signed in patron suggested the library buy, latest first, with their state (Q401).
+ * @summary Patron Suggestions
+ */
+export function usePatronSuggestions<
+  TData = Awaited<ReturnType<typeof patronSuggestions>>,
+  TError = Refusal,
+>(
+  options?: {
+    query?: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof patronSuggestions>>,
+        TError,
+        TData
+      >
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * The titles the signed in patron suggested the library buy, latest first, with their state (Q401).
+ * @summary Patron Suggestions
+ */
+export function usePatronSuggestions<
+  TData = Awaited<ReturnType<typeof patronSuggestions>>,
+  TError = Refusal,
+>(
+  options?: {
+    query?: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof patronSuggestions>>,
+        TError,
+        TData
+      >
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+} {
+  const queryOptions = getPatronSuggestionsQueryOptions(options);
+
+  const query = useQuery(queryOptions, queryClient) as UseQueryResult<
+    TData,
+    TError
+  > & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+export const getPatronSuggestUrl = () => {
+  return `/api/patron/suggestions`;
+};
+
+/**
+ * Suggest a title for the library to buy (ticket 879), from home alone.
+ *
+ * **403 at a Lectern**, both routes: the page offers the form at home only,
+ * and a session left open in a public room must not send in the patron's
+ * name. **Stored as tidied text and never as a `Book`**, so nothing reaches
+ * the catalogue. Staff decide it under the Maintain page
+ * (`routers/purchase_suggestions.py`). 429 past `ratelimit.SUGGESTION_LIMIT`,
+ * counted first.
+ * @summary Patron Suggest
+ */
+export const patronSuggest = async (
+  suggestionIn: SuggestionIn,
+  options?: Parameters<typeof customFetch>[1],
+): Promise<OwnSuggestionOut> => {
+  return customFetch<OwnSuggestionOut>(getPatronSuggestUrl(), {
+    ...options,
+    method: "POST",
+    headers: getHeaders(
+      { "Content-Type": "application/json" },
+      options?.headers,
+    ),
+    body: JSON.stringify(suggestionIn),
+  });
+};
+
+export const getPatronSuggestMutationKey = () => ["patronSuggest"] as const;
+
+export const getPatronSuggestMutationOptions = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof patronSuggest>>,
+    TError,
+    PatronSuggestMutationVariables,
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof patronSuggest>>,
+  TError,
+  PatronSuggestMutationVariables,
+  TContext
+> => {
+  const mutationKey = getPatronSuggestMutationKey();
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof patronSuggest>>,
+    PatronSuggestMutationVariables
+  > = (props) => {
+    const { data } = props ?? {};
+
+    return patronSuggest(data, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type PatronSuggestMutationResult = NonNullable<
+  Awaited<ReturnType<typeof patronSuggest>>
+>;
+export type PatronSuggestMutationBody = SuggestionIn;
+export type PatronSuggestMutationError = Refusal | HTTPValidationError;
+export type PatronSuggestMutationVariables = { data: SuggestionIn };
+
+/**
+ * Suggest a title for the library to buy (ticket 879), from home alone.
+ *
+ * **403 at a Lectern**, both routes: the page offers the form at home only,
+ * and a session left open in a public room must not send in the patron's
+ * name. **Stored as tidied text and never as a `Book`**, so nothing reaches
+ * the catalogue. Staff decide it under the Maintain page
+ * (`routers/purchase_suggestions.py`). 429 past `ratelimit.SUGGESTION_LIMIT`,
+ * counted first.
+ * @summary Patron Suggest
+ */
+export const usePatronSuggest = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(
+  options?: {
+    mutation?: UseMutationOptions<
+      Awaited<ReturnType<typeof patronSuggest>>,
+      TError,
+      PatronSuggestMutationVariables,
+      TContext
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseMutationResult<
+  Awaited<ReturnType<typeof patronSuggest>>,
+  TError,
+  PatronSuggestMutationVariables,
+  TContext
+> => {
+  return useMutation(getPatronSuggestMutationOptions(options), queryClient);
 };

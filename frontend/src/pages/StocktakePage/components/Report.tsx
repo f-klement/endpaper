@@ -9,6 +9,7 @@ import {
 import { Button, ErrorState } from "../../../components";
 import { useTranslation, type MessageKey } from "../../../i18n";
 import type { UseCopyLossResult } from "../../hooks";
+import type { UseReturnNowResult } from "../hooks";
 
 /** The four lists of copies, in the order a librarian acts on them. */
 type ListKey = "missing" | "unexpected" | "seen_while_out" | "on_loan";
@@ -29,6 +30,8 @@ interface ReportProps {
   fileHere?: (copies: StocktakeCopyOut[]) => ReactNode;
   /** Mark lost on the missing list and Found on a lost copy seen; absent but for an admin. */
   loss?: UseCopyLossResult;
+  /** Return it now on each copy seen while out (ticket 866); absent where nothing returns. */
+  returnNow?: UseReturnNowResult;
 }
 
 /**
@@ -39,7 +42,12 @@ interface ReportProps {
  * misfiling can be seen before it is filed here. Codes no copy carries are
  * listed as scanned; nothing is created from them.
  */
-export default function Report({ report, fileHere, loss }: ReportProps) {
+export default function Report({
+  report,
+  fileHere,
+  loss,
+  returnNow,
+}: ReportProps) {
   const { t } = useTranslation();
   return (
     <div className="space-y-4">
@@ -53,6 +61,7 @@ export default function Report({ report, fileHere, loss }: ReportProps) {
             showShelf={key === "unexpected"}
             list={key}
             loss={loss}
+            returnNow={key === "seen_while_out" ? returnNow : undefined}
           >
             {key === "unexpected" && copies.length > 0 && fileHere?.(copies)}
           </CopyList>
@@ -61,21 +70,35 @@ export default function Report({ report, fileHere, loss }: ReportProps) {
       {loss?.error != null && (
         <ErrorState error={loss.error} fallback={t("copyLoss.failed")} />
       )}
-      <section aria-label={t("stocktake.list.unknown")} className="space-y-1">
-        <h2 className="text-lg font-medium">
-          {t("stocktake.list.unknown")} ({report.unknown.length})
-        </h2>
-        {report.unknown.length === 0 ? (
-          <p className="text-sm">{t("stocktake.none")}</p>
-        ) : (
-          <ul className="list-disc pl-5 font-mono text-sm">
-            {occurrences(report.unknown).map(([key, code]) => (
-              <li key={key}>{code}</li>
-            ))}
-          </ul>
-        )}
-      </section>
+      {returnNow?.error != null && (
+        <ErrorState
+          error={returnNow.error}
+          fallback={t("stocktake.returnNow.failed")}
+        />
+      )}
+      <UnknownList codes={report.unknown} />
     </div>
+  );
+}
+
+/** The codes no copy carries, listed as scanned, repeats included. */
+function UnknownList({ codes }: { codes: string[] }) {
+  const { t } = useTranslation();
+  return (
+    <section aria-label={t("stocktake.list.unknown")} className="space-y-1">
+      <h2 className="text-lg font-medium">
+        {t("stocktake.list.unknown")} ({codes.length})
+      </h2>
+      {codes.length === 0 ? (
+        <p className="text-sm">{t("stocktake.none")}</p>
+      ) : (
+        <ul className="list-disc pl-5 font-mono text-sm">
+          {occurrences(codes).map(([key, code]) => (
+            <li key={key}>{code}</li>
+          ))}
+        </ul>
+      )}
+    </section>
   );
 }
 
@@ -99,6 +122,7 @@ function CopyList({
   showShelf,
   list,
   loss,
+  returnNow,
   children,
 }: {
   heading: string;
@@ -107,6 +131,8 @@ function CopyList({
   list: ListKey;
   /** Mark lost and Found under each copy, where the screen offers them. */
   loss?: UseCopyLossResult;
+  /** Return it now under each copy, on the list of copies seen while out. */
+  returnNow?: UseReturnNowResult;
   children?: ReactNode;
 }) {
   const { t } = useTranslation();
@@ -126,6 +152,7 @@ function CopyList({
               showShelf={showShelf}
               list={list}
               loss={loss}
+              returnNow={returnNow}
             />
           ))}
         </ul>
@@ -140,11 +167,13 @@ function CopyLine({
   showShelf,
   list,
   loss,
+  returnNow,
 }: {
   copy: StocktakeCopyOut;
   showShelf: boolean;
   list: ListKey;
   loss?: UseCopyLossResult;
+  returnNow?: UseReturnNowResult;
 }) {
   const { t } = useTranslation();
   const code = copy.accession ?? copy.isbn;
@@ -165,7 +194,49 @@ function CopyLine({
         </p>
       )}
       {loss && <CopyVerb copy={copy} list={list} loss={loss} />}
+      {returnNow && <ReturnNow copy={copy} returnNow={returnNow} />}
     </li>
+  );
+}
+
+/**
+ * Return it now, beside a copy seen while recorded out (owner, Q399), on the
+ * loan the walk saw it out on, and only while that loan is still open. A copy
+ * an ISBN named may be another copy of the title (Q189), so it is offered no
+ * return, only the label to check. A closed walk's list is frozen and keeps
+ * naming the copy, so the line says it came back rather than offering it again.
+ */
+function ReturnNow({
+  copy,
+  returnNow,
+}: {
+  copy: StocktakeCopyOut;
+  returnNow: UseReturnNowResult;
+}) {
+  const { t } = useTranslation();
+  const held = returnNow.returned.get(copy.book_id);
+  if (held !== undefined)
+    return (
+      <p className="text-sm">
+        {t(held ? "stocktake.returnNow.held" : "stocktake.returnNow.done")}
+      </p>
+    );
+  if (copy.matched_by === StocktakeMatch.isbn)
+    return <p className="text-sm">{t("stocktake.returnNow.byIsbn")}</p>;
+  const loanId = copy.loan_id;
+  if (loanId == null) return null;
+  return (
+    <Button
+      size="sm"
+      variant="secondary"
+      className="mt-1"
+      disabled={returnNow.returning !== null}
+      onClick={() =>
+        returnNow.returnNow({ book_id: copy.book_id, loan_id: loanId })
+      }
+    >
+      {t("stocktake.returnNow.action")}
+    </Button>
   );
 }
 

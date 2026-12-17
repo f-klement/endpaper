@@ -17,6 +17,7 @@ import { useLibraryMode, useWaitingAtTheDesk } from "../../app/hooks";
 import { ApiError } from "../../api/mutator";
 import { Button, ConfirmDialog, errorText } from "../../components";
 import { useTranslation, type MessageKey } from "../../i18n";
+import { endOfDayInstant } from "../../lib/date";
 import { routeScan, type Destination } from "../../lib/scanRouting";
 import {
   BarcodeScanner,
@@ -67,7 +68,9 @@ const REFUSALS: Record<string, MessageKey> = {
  * them. A declared 403 carries a string `detail` and so no code. Renew alone
  * words one, because the renew route's only 403 is another member's loan; a
  * 403 on another mode, such as checkout refusing a member demoted mid session,
- * reads as the general error, since there it means something else.
+ * reads as the general error, since there it means something else. Checkout
+ * words a 422, the one a picked due date draws (ticket 857): past the
+ * patron's hard due date, or a reading room copy, which is lent for the day.
  */
 const SHARED_BY_STATUS: Record<number, MessageKey> = {
   400: "desk.refused.unreadable",
@@ -76,7 +79,7 @@ const SHARED_BY_STATUS: Record<number, MessageKey> = {
 const BY_STATUS: Record<DeskMode, Record<number, MessageKey>> = {
   return: SHARED_BY_STATUS,
   renew: { ...SHARED_BY_STATUS, 403: "desk.refused.notYours" },
-  checkout: SHARED_BY_STATUS,
+  checkout: { ...SHARED_BY_STATUS, 422: "desk.refused.dueDate" },
   lost: SHARED_BY_STATUS,
   use: SHARED_BY_STATUS,
 };
@@ -205,16 +208,17 @@ export default function DeskPage({
 
       <form onSubmit={submit} className="space-y-2">
         {mode === "checkout" && (
-          <>
-            <CardField
-              draft={draft}
-              card={held.card}
-              onChange={typeCard}
-              onBlur={commitDraft}
-              onEnter={() => codeField.current?.focus()}
-            />
-            <FeesMark card={held.card} cardRead={cardRead} />
-          </>
+          <CheckoutFields
+            draft={draft}
+            card={held.card}
+            onType={typeCard}
+            onCommit={commitDraft}
+            cardRead={cardRead}
+            holding={holding}
+            dueOn={scan.dueOn}
+            onDueOn={scan.setDueOn}
+            codeField={codeField}
+          />
         )}
         <TextField
           label={t("desk.code")}
@@ -334,14 +338,18 @@ function useDeskScans(
   const lastRead = useRef({ code: "", at: 0 });
   // A scan to declare lost waits here for its confirmation.
   const [asking, setAsking] = useState<AskedCopy | null>(null);
+  // The day picked for a check out (ticket 857), empty for the patron's terms.
+  const [dueOn, setDueOn] = useState("");
 
   // The desk holds one patron, however they came: a card scanned or typed,
   // or a hold code. Each lets go of the one before, a hold whose code is
   // still being spent included, so every lend reads the one patron held and
-  // none goes to a patron the screen no longer shows.
+  // none goes to a patron the screen no longer shows. The day picked goes
+  // with them, so the next patron is never lent to it unasked.
   function letGoOfPatron() {
     held.clear();
     holding.letGo();
+    setDueOn("");
   }
 
   // A card is checkout's alone: in return or renew it names no copy, and
@@ -372,7 +380,13 @@ function useDeskScans(
       lastRead.current = { code: "", at: 0 };
       setLocal("desk.refused.cardFirst");
     } else if (asksFirst(mode, target)) setAsking(target);
-    else desk.act({ mode, target, cardNumber: held.card });
+    else
+      desk.act({
+        mode,
+        target,
+        cardNumber: held.card,
+        dueAt: dueAtFor(mode, dueOn),
+      });
   }
 
   function declare(target: AskedCopy) {
@@ -384,11 +398,14 @@ function useDeskScans(
   // held. The card held before a code is let go of here rather than by
   // `letGoOfPatron`, whose Let go would forget the hold a repeat of its own
   // code must keep; kept, the card would outlive the hold, since every scan
-  // under it touches the card, and take the next copy after Let go.
+  // under it touches the card, and take the next copy after Let go. The day
+  // picked goes too: a held scan lends on the terms' date, and the field
+  // hides while the hold is open, so a date left showing would be ignored.
   function routed(destination: Destination) {
     if (destination.to === "hold") {
       setLocal(null);
       held.clear();
+      setDueOn("");
       return holding.take(destination.code);
     }
     if (destination.to === "card") return takeCard(destination.card);
@@ -418,7 +435,17 @@ function useDeskScans(
     asking,
     declare,
     dropAsking: () => setAsking(null),
+    dueOn,
+    setDueOn,
   };
+}
+
+/**
+ * The day picked goes as its last second here, as the book page's lend sends
+ * it (`endOfDayInstant`), and with a check out alone.
+ */
+function dueAtFor(mode: DeskMode, dueOn: string): string | null {
+  return mode === "checkout" ? endOfDayInstant(dueOn) : null;
 }
 
 /**
@@ -452,6 +479,49 @@ function isRepeat(
   now: number,
 ): boolean {
   return read === last.code && now - last.at < REPEAT_WINDOW_MS;
+}
+
+/**
+ * What a check out adds above the code field: the card, its fees mark, and
+ * the due date, which hides while a hold is open since a held scan lends on
+ * the patron's terms. Enter in the card field moves on to the code field.
+ */
+function CheckoutFields({
+  draft,
+  card,
+  onType,
+  onCommit,
+  cardRead,
+  holding,
+  dueOn,
+  onDueOn,
+  codeField,
+}: {
+  draft: string;
+  card: string;
+  onType: (value: string) => void;
+  onCommit: () => void;
+  cardRead: UseCardReadResult;
+  holding: UseDeskHoldResult;
+  dueOn: string;
+  onDueOn: (value: string) => void;
+  codeField: RefObject<HTMLInputElement | null>;
+}) {
+  return (
+    <>
+      <CardField
+        draft={draft}
+        card={card}
+        onChange={onType}
+        onBlur={onCommit}
+        onEnter={() => codeField.current?.focus()}
+      />
+      <FeesMark card={card} cardRead={cardRead} />
+      {holding.until === null && (
+        <DueField value={dueOn} onChange={onDueOn} next={codeField} />
+      )}
+    </>
+  );
 }
 
 /** The card field of a check out, and the card it holds. */
@@ -488,6 +558,102 @@ function CardField({
     </>
   );
 }
+
+/**
+ * The due date of a check out (ticket 857): left empty, the patron's terms
+ * set it; picked, the server holds it to their hard due date. Enter, a full
+ * date picked or pasted from a context menu, and a full date typed and left
+ * alone for `DUE_SETTLES_MS`, each hand focus to `next`: a keyboard wedge types into
+ * the field with focus, so a scan landing here would overwrite the date and
+ * lend nothing. Not on a typed full date at once:
+ * retyping one segment of a date already set makes a full date at its first
+ * digit, and the second would land in `next`. A year counts as full only at
+ * four digits and no leading zero.
+ */
+function DueField({
+  value,
+  onChange,
+  next,
+}: {
+  value: string;
+  onChange: (value: string) => void;
+  next: RefObject<HTMLInputElement | null>;
+}) {
+  const { t } = useTranslation();
+  const field = useRef<HTMLInputElement>(null);
+  // Set by a key; cleared by the change it makes, by its keyup, and by a blur,
+  // since Enter and Tab move the focus before their keyup. Left set, the next
+  // calendar pick would wait as if typed.
+  const typed = useRef(false);
+  // The wait for a typed date to settle, restarted by every key and change in
+  // the field, so a key restarts it. The date is read when it ends, so a
+  // segment still being retyped then moves nothing.
+  const wait = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const settle = () => {
+    clearTimeout(wait.current);
+    wait.current = setTimeout(() => {
+      moveOnOnceSettled(field.current, next);
+    }, DUE_SETTLES_MS);
+  };
+  useEffect(() => () => clearTimeout(wait.current), []);
+  return (
+    <label className="block">
+      <span className="text-sm">{t("desk.dueDate")}</span>
+      <input
+        ref={field}
+        type="date"
+        className="w-full rounded-lg border border-paper-300 p-2"
+        value={value}
+        onChange={(event) => {
+          const picked = !typed.current;
+          typed.current = false;
+          onChange(event.target.value);
+          settle();
+          // No key held since the last change: the calendar or a context menu
+          // paste (Ctrl+V sends keys, so it waits), so no segment is being
+          // retyped, and a scan may follow at once.
+          if (picked && FULL_DATE.test(event.target.value))
+            next.current?.focus();
+        }}
+        onKeyDown={(event) => {
+          typed.current = true;
+          settle();
+          if (event.key !== "Enter") return;
+          event.preventDefault();
+          next.current?.focus();
+        }}
+        onKeyUp={() => {
+          typed.current = false;
+        }}
+        onBlur={() => {
+          typed.current = false;
+        }}
+      />
+    </label>
+  );
+}
+
+/**
+ * The end of a typed date's wait: a full date in the field hands focus to
+ * `next`. Only from the field: a date set while the focus is elsewhere moves
+ * nothing. The field is read when the wait ends, not when it starts.
+ */
+function moveOnOnceSettled(
+  input: HTMLInputElement | null,
+  next: RefObject<HTMLInputElement | null>,
+) {
+  if (
+    input !== null &&
+    document.activeElement === input &&
+    FULL_DATE.test(input.value)
+  )
+    next.current?.focus();
+}
+
+const FULL_DATE = /^[1-9]\d{3}-\d{2}-\d{2}$/;
+
+/** How long a full due date waits without a key before the focus moves on. */
+const DUE_SETTLES_MS = 1000;
 
 /**
  * The held card's fees due mark, once the server has answered for this card.

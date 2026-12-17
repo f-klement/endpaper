@@ -33,6 +33,7 @@ from schemas.desk import DeskCopyOut, DeskLendIn
 from schemas.loan import HeldForOut, LoanRequestOut
 from schemas.patron import PatronOut
 from schemas.patron_card import PaidByAnotherOut, RefusedRequestOut
+from schemas.purchase_suggestion import OwnSuggestionOut
 from schemas.record_report import ExportRecordReportOut
 
 
@@ -432,6 +433,8 @@ LEFT_OUT: Final = (
     "the mailer's bookkeeping, so one notice goes once, and say only that a mail went out about a "
     "loan, a pickup or an end the file lists already.",
     "In `record`, `open_loans` lists only the copies the exporting admin may see; `loans` lists every loan.",
+    "In `record`, the guarantor in `guaranteed_by` and each patron in `guarantees` are named without "
+    "their card number: the card is theirs, and a whole number lends at a self service station.",
     "In `listed`, only the titles the public catalogue shows now, as the patron's own list does: an "
     "entry whose title it no longer shows, or every entry while it is unpublished, is kept but not named.",
 )
@@ -447,7 +450,8 @@ class PatronExportOut(BaseModel):
     refused; the account's sessions and codes, never a secret; the calendar
     years the patron borrowed in, which the statistics keep after the loans
     are gone; every mail sent to them (ticket 891); every report of a problem
-    with a record not yet marked done (ticket 887); and **every staff note**, which
+    with a record not yet marked done (ticket 887); every title they suggested
+    the library buy (ticket 879); and **every staff note**, which
     the patron never sees on a screen but may ask to read. A loan, a fee on
     one, a loan request, a pickup and a hold are titled even where the copy is
     another member's private book (Q234, Q238).
@@ -478,4 +482,7 @@ class PatronExportOut(BaseModel):
     #: Every problem with a record the patron reported that staff have not yet
     #: marked done, oldest first (ticket 887): the patron's own words.
     record_reports: list[ExportRecordReportOut]
+    #: Every title the patron suggested the library buy, with its state, the
+    #: latest first (ticket 879): the patron's own words.
+    purchase_suggestions: list[OwnSuggestionOut]
     left_out: list[str]

@@ -3817,12 +3817,18 @@ def list_duplicates(db: DbSession, current_user: CurrentUser) -> DuplicateReport
     # entity read it replaced are narrowed by the same object and cannot
     # diverge. `recognition.Index.build` scans on the same predicate the same
     # way.
+    #
+    # **A record set's Book is left out**, as `recognition.Index` leaves it:
+    # the merge refuses it (`folding.ASetBook`), so a group standing on one
+    # would offer a keep that folds nothing, and the vendor's ebook sharing a
+    # title with the library's paperback is two books, not an accident.
     rows = [
         _DuplicateRow(*row)
         for row in cast(
             "list[tuple[int, str, str | None, int, BookFormat | None, "
             "str | None, int | None, str | None, str | None, int | None]]",
             Shelf.seen_by(db, current_user.id)
+            .where(Book.record_set_id.is_(None))
             .select(
                 Book.id,
                 Book.title,
@@ -4010,6 +4016,9 @@ def merge_books(
     A survivor that would be claimed twice, put aside for two live pickups or
     for one while on loan, is refused with 409 carrying `code: held_twice`, and
     nothing is merged.
+
+    **A vendor's licensed ebook, a record set's Book, is never merged**, as
+    keeper or loser: 409 carrying `code: record_set_book`, and nothing moves.
     """
     keeper, losers = _merge_parties(payload, db, current_user)
     loser_ids = [loser.id for loser in losers]
@@ -4027,6 +4036,7 @@ def merge_books(
     # file written for the keeper goes with a rollback, and a losing one is
     # unlinked only after it.
     with (
+        _a_set_book_answers_409(),
         a_lost_race_answers_409(db, _MET_ANOTHER_CHANGE),
         _held_twice_answers_409(db),
         _a_loser_lent_meanwhile_answers_409(db, loser_ids),
@@ -5817,7 +5827,12 @@ def add_copy(
     nobody has read yet. Tags are copied: they describe the work, and
     re-picking six of them for a second paperback is exactly the friction this
     feature exists to remove.
+
+    **A vendor's licensed ebook, a record set's Book, takes no copy**: 409
+    carrying `code: record_set_book`. The vendor's update rewrites its
+    description, so the library's own copy is a book of its own.
     """
+    _refuse_a_copy_of_a_set_book(book)
     # A station never reaches a private Book here: its Shelf leaves one out
     # (`shelf.join_station`), so `book_for_write` answers 404. The copy would
     # inherit the privacy, a station may not create a private Book
@@ -8025,6 +8040,40 @@ def _a_copy_on_loan(message: str) -> HTTPException:
         status_code=status.HTTP_409_CONFLICT,
         detail={"message": message, "code": COPY_ON_LOAN},
     )
+
+
+#: The `code` on the 409 refusing to put a record set's Book on an instance
+#: with another: adding a copy of it, or merging it (owner, Q330, ticket 896).
+RECORD_SET_BOOK: Final = "record_set_book"
+
+
+def _a_set_book(message: str) -> HTTPException:
+    """The 409 with `RECORD_SET_BOOK`."""
+    return HTTPException(
+        status_code=status.HTTP_409_CONFLICT,
+        detail={"message": message, "code": RECORD_SET_BOOK},
+    )
+
+
+def _refuse_a_copy_of_a_set_book(book: Book) -> None:
+    """409 with `RECORD_SET_BOOK` where `book` is a record set's: a vendor
+    update rewrites its description, which a copy would share (Q327)."""
+    if book.record_set_id is not None:
+        raise _a_set_book(
+            "A vendor's licensed ebook takes no copy. Add the library's own copy as a book of its own."
+        )
+
+
+@contextmanager
+def _a_set_book_answers_409() -> Iterator[None]:
+    """Answer `folding.ASetBook` with the merge's `RECORD_SET_BOOK` 409.
+
+    Nothing to roll back: `fold` raises it before its first write.
+    """
+    try:
+        yield
+    except folding.ASetBook as refused:
+        raise _a_set_book("A vendor's licensed ebook is never merged with another book.") from refused
 
 
 @router.patch("/{book_id}/ownership", response_model=BookOut)

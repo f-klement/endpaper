@@ -19,5 +19,6 @@ export interface DeskCheckoutIn {
    * @maxLength 96
    */
   card_number: string;
+  due_at?: string | null;
   scanned?: string | null;
 }

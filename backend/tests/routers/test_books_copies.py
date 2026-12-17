@@ -6,6 +6,8 @@ two rows that merely name the same book are the second, and every test here is
 about keeping the app able to tell them apart.
 """
 
+from datetime import UTC, datetime
+
 import pytest
 import respx
 from sqlalchemy import func, select, text, update
@@ -17,7 +19,7 @@ from enums import SettingKey
 from models import Book, Classification, Instance, Note, OnlineLink, TallyMonth
 from routers.books import DESCRIPTION_SHARED, FILING_INTO_A_MARKED_COLLECTION, IN_TRASH
 from tallies import Measure
-from tests.helpers import DNB, JPEG_BYTES, silence_catalogues, sru_response
+from tests.helpers import DNB, JPEG_BYTES, licensed, silence_catalogues, sru_response
 from tests.routers.test_books_accession import both_labels, labels_queued
 from tests.routers.test_books_authors import DNB_RECORD_WITH_GND, GERMAN_ISBN, count_selects
 from tests.routers.test_books_collections import make_collection
@@ -1336,3 +1338,51 @@ class TestPurging:
         client.delete(f"/api/books/{third['id']}/permanent", headers=admin["headers"])
 
         assert _items_of(db, book["id"]) == sorted([book["id"], second["id"]])
+
+
+#: A print ISBN a vendor's ebook record lists in its `020`, and so holds as its own.
+PRINT_ISBN = "9780441013593"
+
+
+class TestAVendorsEbookSharesNoInstance:
+    """A record set's Book never shares an instance with the library's own copy
+    (owner, Q330): a vendor update rewrites its description."""
+
+    def test_a_copy_of_it_is_refused_and_nothing_is_added(self, client, admin, make_book, db):
+        book = make_book(admin["headers"], title="Dune")
+        licensed(db, book["id"])
+
+        res = add_copy(client, admin["headers"], book["id"])
+
+        assert (res.status_code, res.json()["detail"]["code"]) == (409, "record_set_book")
+        assert _items_of(db, book["id"]) == [book["id"]]
+
+    def test_scanning_a_print_isbn_it_lists_adds_the_paperback_as_its_own_book(
+        self, client, admin, make_book, db
+    ):
+        vendors = make_book(admin["headers"], title="Dune", isbn=PRINT_ISBN)
+        licensed(db, vendors["id"])
+
+        res = client.post(
+            "/api/books/scan", json={"title": "Dune", "isbn": PRINT_ISBN}, headers=admin["headers"]
+        )
+
+        assert res.status_code == 201, res.text
+        assert _items_of(db, res.json()["id"]) == [res.json()["id"]]
+        assert _items_of(db, vendors["id"]) == [vendors["id"]]
+
+    def test_a_withdrawn_one_holding_the_isbn_is_kept_for_its_reload(self, client, admin, make_book, db):
+        """The add purges the caller's trashed holders of an ISBN; a set Book in
+        the trash is the vendor's withdrawn record, which a reload restores by key."""
+        vendors = make_book(admin["headers"], title="Dune", isbn=PRINT_ISBN)
+        licensed(db, vendors["id"])
+        db.get(Book, vendors["id"]).deleted_at = datetime.now(UTC).replace(tzinfo=None)
+        db.commit()
+
+        res = client.post(
+            "/api/books/scan", json={"title": "Dune", "isbn": PRINT_ISBN}, headers=admin["headers"]
+        )
+
+        assert res.status_code == 201, res.text
+        db.expire_all()
+        assert db.get(Book, vendors["id"]) is not None

@@ -208,7 +208,7 @@ function RenewableFrom({ from }: { from: string }) {
  * When the loan is due: the date, or for a loan lent for the day in the
  * reading room the hour it is back by (ticket 848).
  */
-function DueLine({ loan }: { loan: PatronCardLoanOut }) {
+export function DueLine({ loan }: { loan: PatronCardLoanOut }) {
   const { t, locale } = useTranslation();
   return (
     <p className="text-sm text-paper-700 dark:text-paper-300">
