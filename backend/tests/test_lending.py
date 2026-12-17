@@ -22,7 +22,7 @@ from enums import BookFormat, LoanDoor, LoanRequestStatus, OwnershipStatus, Pick
 from models import Book, BorrowerYear, DigitalReference, Hold, Loan, LoanRequest, Patron, Pickup, TallyMonth
 from shelf import Shelf
 from tests.corpus import application_sources
-from tests.helpers import a_minute_ago, a_pickup, rendered_records
+from tests.helpers import a_minute_ago, a_pickup, licensed, rendered_records
 
 TREE_GUARDS = {
     "TestOnlyTheDeskBuildsAScope": ("application_sources",),
@@ -1319,6 +1319,15 @@ class TestAHoldIsOfferedAReadingRoomCopyLast:
         pickup = lending.capture(db, TestCapture._back(db, copies[0]), now(), library_today=now().date())
         assert pickup is not None
         assert pickup.book_id == copies[0]
+
+
+class TestALicensedEbookIsNotHoldable:
+    """Ticket 896: a vendor's licensed ebook is never lent, so a hold binds no copy of it."""
+
+    def test_a_title_whose_only_copy_is_licensed_has_no_holdable_copy(self, db, admin):
+        title, copies = _a_title(db, admin["user"]["id"])
+        licensed(db, copies[0])
+        assert lending.holdable_copies(db, title) == []
 
 
 class TestTheRequestLimit:

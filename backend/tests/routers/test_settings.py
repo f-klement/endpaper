@@ -180,6 +180,7 @@ class TestFeatureFlags:
             "public_catalogue_published",
             "public_availability_shown",
             "public_numbers_shown",
+            "public_new_arrivals_shown",
             "patron_accounts_offered",
         }
 
@@ -200,6 +201,16 @@ class TestFeatureFlags:
         settings_store.set_value(db, SettingKey.LIBRARY_MODE, "true")
         settings_store.set_value(db, SettingKey.PUBLIC_CATALOGUE_ENABLED, "true")
         assert client.get("/api/settings/features").json()["public_numbers_shown"] is True
+
+    def test_shows_new_on_the_shelf_on_a_published_catalogue_by_default(self, client, db):
+        """Unpublished, then published with the switch never written, then
+        switched off: the footer link follows the route's own answer."""
+        assert client.get("/api/settings/features").json()["public_new_arrivals_shown"] is False
+        settings_store.set_value(db, SettingKey.LIBRARY_MODE, "true")
+        settings_store.set_value(db, SettingKey.PUBLIC_CATALOGUE_ENABLED, "true")
+        assert client.get("/api/settings/features").json()["public_new_arrivals_shown"] is True
+        settings_store.set_value(db, SettingKey.PUBLIC_NEW_ARRIVALS_ENABLED, "false")
+        assert client.get("/api/settings/features").json()["public_new_arrivals_shown"] is False
 
     def test_carries_no_secrets(self, client, admin):
         client.put(
@@ -893,7 +904,7 @@ class TestEverySecretSettingIsMasked:
 
     def test_the_walk_covers_the_secrets_that_exist(self):
         """A guard that inspects nothing is worse than no guard. These are the
-        five the set holds; a sixth is what the walk above is for.
+        secrets the set holds; one more is what the walk above is for.
 
         It read "the two" until the mail password and the Telegram bot token
         joined them, which is the whole reason a comment claiming "there are
@@ -907,6 +918,8 @@ class TestEverySecretSettingIsMasked:
             SettingKey.MAIL_PASSWORD,
             SettingKey.TELEGRAM_BOT_TOKEN,
             SettingKey.LCP_CREDENTIAL,
+            SettingKey.OPENATHENS_API_KEY,
+            SettingKey.OPENATHENS_PSEUDONYM_KEY,
         }
 
     def test_a_secret_long_enough_to_be_partly_shown_still_is(self):

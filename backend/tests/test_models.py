@@ -68,6 +68,7 @@ from models import (
     Note,
     Patron,
     Quote,
+    RecordSet,
     Station,
     Tag,
     User,
@@ -508,6 +509,103 @@ class TestBook:
 
     def test_optional_metadata_starts_empty(self, db, book):
         assert (book.author, book.publisher, book.year, book.description) == (None, None, None, None)
+
+
+class TestARecordSetBook:
+    """A vendor's licensed ebook: licensed exactly when it names a set, keyed,
+    and nobody's (ticket 896). Each case breaks one constraint on a row that
+    the constraints otherwise store."""
+
+    @pytest.fixture
+    def record_set(self, db) -> RecordSet:
+        row = RecordSet(name="Ebook Central")
+        db.add(row)
+        db.commit()
+        return row
+
+    @staticmethod
+    def _set_book(record_set: RecordSet, **changed: Any) -> Book:
+        columns: dict[str, Any] = {
+            "title": "Dune",
+            "ownership": OwnershipStatus.LICENSED,
+            "record_set_id": record_set.id,
+            "record_set_key": "v1",
+        }
+        return Book(**(columns | changed))
+
+    def test_a_licensed_book_of_a_set_is_stored(self, db, record_set):
+        db.add(self._set_book(record_set))
+        db.commit()
+        assert db.scalars(select(Book.ownership)).all() == [OwnershipStatus.LICENSED]
+
+    @pytest.mark.parametrize(
+        "changed",
+        [
+            pytest.param({"record_set_key": None}, id="a set book with no key"),
+            pytest.param({"ownership": OwnershipStatus.OWNED}, id="an owned copy inside a set"),
+            pytest.param({"record_set_id": None, "record_set_key": None}, id="a licensed book outside a set"),
+            pytest.param({"is_private": True}, id="a private set book"),
+            pytest.param(
+                {"record_set_id": None, "ownership": OwnershipStatus.OWNED}, id="a key outside a set"
+            ),
+        ],
+    )
+    def test_a_set_book_breaking_one_rule_is_refused(self, db, record_set, changed):
+        db.add(self._set_book(record_set, **changed))
+        with pytest.raises(REFUSED_BY_THE_DATABASE):
+            db.commit()
+
+    def test_a_set_book_with_an_adder_is_refused(self, db, record_set, user):
+        db.add(self._set_book(record_set, added_by_user_id=user.id))
+        with pytest.raises(REFUSED_BY_THE_DATABASE):
+            db.commit()
+
+    def test_a_trashed_book_keeps_its_key_from_a_second_book_of_the_set(self, db, record_set):
+        db.add(self._set_book(record_set, deleted_at=datetime(2026, 12, 1)))
+        db.commit()
+        db.add(self._set_book(record_set))
+        with pytest.raises(IntegrityError):
+            db.commit()
+
+    def test_deleting_a_set_that_still_holds_a_book_is_refused(self):
+        """`RESTRICT`: a cascade would delete the set's Books, trash and all, with it.
+
+        On a database the models build, since the suite's is the migrations'
+        (`test_schema.py` holds the revision to the same).
+        """
+        fresh = create_engine("sqlite://")
+        event.listen(fresh, "connect", lambda connection, _: connection.execute("PRAGMA foreign_keys=ON"))
+        Base.metadata.create_all(fresh)
+        with Session(fresh) as session:
+            record_set = RecordSet(name="Ebook Central")
+            session.add(record_set)
+            session.flush()
+            session.add(self._set_book(record_set))
+            session.commit()
+            with pytest.raises(IntegrityError):
+                session.execute(delete(RecordSet))
+            session.rollback()
+            assert session.query(Book).count() == 1
+        fresh.dispose()
+
+    def test_two_sets_may_hold_the_same_key(self, db, record_set):
+        other = RecordSet(name="OverDrive")
+        db.add_all([self._set_book(record_set), other])
+        db.flush()
+        db.add(self._set_book(other))
+        db.commit()
+        assert db.query(Book).count() == 2
+
+    @pytest.mark.parametrize("door", ["sru", "oai"])
+    def test_a_machine_door_is_refused_on_while_the_set_is_unpublished(self, db, door):
+        db.add(RecordSet(name="Ebook Central", **{door: True}))
+        with pytest.raises(REFUSED_BY_THE_DATABASE):
+            db.commit()
+
+    def test_a_name_differing_only_in_case_is_refused(self, db, record_set):
+        db.add(RecordSet(name="EBOOK CENTRAL"))
+        with pytest.raises(IntegrityError):
+            db.commit()
 
 
 class TestCollection:

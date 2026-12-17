@@ -58,6 +58,19 @@ describe("OwnershipPicker", () => {
     ).not.toBeInTheDocument();
   });
 
+  it("does not offer licensed, which only a record set's load sets", () => {
+    renderLocalised(
+      <OwnershipPicker
+        value={OwnershipStatus.owned}
+        onChange={vi.fn<OnChange>()}
+      />,
+    );
+
+    expect(
+      screen.queryByRole("button", { name: "Licensed ebook" }),
+    ).not.toBeInTheDocument();
+  });
+
   it("marks the current state as pressed", () => {
     renderLocalised(
       <OwnershipPicker

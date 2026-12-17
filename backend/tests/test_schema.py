@@ -10992,3 +10992,222 @@ class TestAPickupFiledBeforeCodesGetsOne:
 
         assert len(set(codes)) == 2
         assert all(accession.is_pickup_code(code) for code in codes)
+
+
+class TestALicensedEbookBelongsToARecordSet:
+    """`f896b2c4d6e8`: record sets, their loads, and `licensed` (ticket 896).
+
+    The `books` rebuild swaps `ck_books_ownership` and adds three checks beside
+    it, so an existing copy must come through as it was; the downgrade refuses
+    while a set still holds a Book rather than rewriting the vendor's records.
+    """
+
+    PREVIOUS: Final = "a871c0e5d505"
+    REVISION: Final = "f896b2c4d6e8"
+
+    @classmethod
+    def _a_set_book(cls, connection: Connection) -> int:
+        """A set holding one Book keyed `v1`: the set's id."""
+        set_id = connection.execute(
+            text("INSERT INTO record_sets (name, name_folded) VALUES ('Ebooks', 'ebooks') RETURNING id")
+        ).scalar_one()
+        cls._a_book_in(connection, set_id, "v1")
+        return set_id
+
+    @staticmethod
+    def _a_book_in(connection: Connection, set_id: int, key: str) -> None:
+        instance = connection.execute(
+            text("INSERT INTO instances (title) VALUES ('Dune') RETURNING id")
+        ).scalar_one()
+        connection.execute(
+            text(
+                "INSERT INTO books (instance_id, is_private, ownership, record_set_id, record_set_key)"
+                " VALUES (:instance, FALSE, 'licensed', :set, :key)"
+            ),
+            {"instance": instance, "set": set_id, "key": key},
+        )
+
+    @staticmethod
+    def _a_book(connection: Connection, ownership: str) -> None:
+        instance = connection.execute(
+            text("INSERT INTO instances (title) VALUES ('Atlas') RETURNING id")
+        ).scalar_one()
+        connection.execute(
+            text("INSERT INTO books (instance_id, is_private, ownership) VALUES (:instance, FALSE, :owned)"),
+            {"instance": instance, "owned": ownership},
+        )
+
+    def test_the_upgrade_keeps_an_owned_copy_and_admits_a_set_book(self):
+        at_revision(self.PREVIOUS)
+        with engine.begin() as connection:
+            self._a_book(connection, "owned")
+
+        schema.upgrade_to(self.REVISION)
+        with engine.begin() as connection:
+            self._a_set_book(connection)
+
+        with engine.connect() as connection:
+            rows = connection.execute(text("SELECT ownership, record_set_key FROM books ORDER BY id")).all()
+        assert [tuple(row) for row in rows] == [("owned", None), ("licensed", "v1")]
+
+    def test_a_licensed_book_outside_a_set_is_refused(self):
+        at_revision(self.REVISION)
+        with engine.connect() as connection, pytest.raises(REFUSED_BY_THE_DATABASE):
+            self._a_book(connection, "licensed")
+
+    def test_a_second_book_under_a_key_its_set_already_holds_is_refused(self):
+        """The vendor's key names one record of its set, so a reload updates rather than duplicates."""
+        at_revision(self.REVISION)
+        with engine.begin() as connection:
+            set_id = self._a_set_book(connection)
+        with engine.connect() as connection, pytest.raises(REFUSED_BY_THE_DATABASE):
+            self._a_book_in(connection, set_id, "v1")
+
+    def test_deleting_a_set_that_still_holds_a_book_is_refused_and_keeps_the_book(self):
+        """`RESTRICT`: a cascade would delete the set's Books, trash and all, with it."""
+        at_revision(self.REVISION)
+        with engine.begin() as connection:
+            set_id = self._a_set_book(connection)
+        # The connection closes even when nothing is refused: left open, it holds SQLite's
+        # write lock, and the next test's migration waits on it until the run's bound.
+        with engine.connect() as connection, pytest.raises(REFUSED_BY_THE_DATABASE):
+            connection.execute(text("DELETE FROM record_sets WHERE id = :set"), {"set": set_id})
+        with engine.connect() as connection:
+            held = connection.execute(text("SELECT count(*) FROM books WHERE record_set_id IS NOT NULL"))
+            assert held.scalar_one() == 1
+
+    def test_the_downgrade_refuses_while_a_set_holds_a_book(self):
+        from alembic import command
+
+        at_revision(self.REVISION)
+        with engine.begin() as connection:
+            self._a_set_book(connection)
+
+        with pytest.raises(RuntimeError, match="Record sets still hold Books"):
+            command.downgrade(schema._alembic_config(), self.PREVIOUS)
+
+    def test_the_downgrade_with_no_set_book_drops_both_tables_and_both_columns(self):
+        from alembic import command
+
+        at_revision(self.REVISION)
+
+        command.downgrade(schema._alembic_config(), self.PREVIOUS)
+
+        columns = {column["name"] for column in inspect(engine).get_columns("books")}
+        tables = {"record_sets", "record_set_loads"} & table_names()
+        left = ({"record_set_id", "record_set_key"} & columns, tables)
+        assert left == (set(), set())
+
+
+class TestAnErasedPatronsIdIsNeverReused:
+    """`f916c2a4e6b8`, which rebuilds `patrons` with `AUTOINCREMENT` on SQLite
+    and leaves Postgres as it was. Run on whichever engine the suite points at."""
+
+    PREVIOUS: Final = "f896b2c4d6e8"
+    REVISION: Final = "f916c2a4e6b8"
+
+    @staticmethod
+    def _patron(card: str) -> int:
+        with engine.begin() as connection:
+            patron: int = connection.execute(
+                text(
+                    "INSERT INTO patrons (card_number, surname, surname_folded) "
+                    "VALUES (:card, 'Lee', 'lee') RETURNING id"
+                ),
+                {"card": card},
+            ).scalar_one()
+        return patron
+
+    @staticmethod
+    def _shape() -> dict[str, Any]:
+        """Every column, CHECK, index and foreign key on `patrons`, and the
+        `patrons` foreign keys of every other table. Indexes and CHECKs are read
+        off the database's own catalogue where reflection could agree with the
+        batch rebuild about something neither sees."""
+        inspector = inspect(engine)
+        shape: dict[str, Any] = {
+            "columns": [
+                (column["name"], str(column["type"]), column["nullable"], column.get("default"))
+                for column in inspector.get_columns("patrons")
+            ],
+            "checks": sorted(str(check["sqltext"]) for check in inspector.get_check_constraints("patrons")),
+            "foreign keys": sorted(str(key) for key in inspector.get_foreign_keys("patrons")),
+            "unique": sorted(
+                str(unique["column_names"]) for unique in inspector.get_unique_constraints("patrons")
+            ),
+            "indexes": sorted(
+                (index["name"], str(index["column_names"]), index["unique"])
+                for index in inspector.get_indexes("patrons")
+            ),
+            "referenced by": sorted(
+                f"{table}.{key['constrained_columns']} {key.get('options')}"
+                for table in inspector.get_table_names()
+                for key in inspector.get_foreign_keys(table)
+                if key["referred_table"] == "patrons"
+            ),
+        }
+        if engine.dialect.name == "sqlite":
+            with engine.connect() as connection:
+                table = connection.execute(
+                    text("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'patrons'")
+                ).scalar_one()
+                shape["sqlite indexes"] = sorted(
+                    connection.execute(
+                        text(
+                            "SELECT sql FROM sqlite_master "
+                            "WHERE type = 'index' AND tbl_name = 'patrons' AND sql IS NOT NULL"
+                        )
+                    ).scalars()
+                )
+            shape["CHECK keywords"] = table.upper().count("CHECK")
+        return shape
+
+    @pytest.mark.sqlite_only(reason="reads the DDL SQLite keeps in sqlite_master")
+    def test_the_model_and_the_migration_both_declare_autoincrement(self):
+        """The suite's schema is the migrations', so without this dropping the
+        keyword from `Patron` leaves every test green while a schema built from
+        the model reuses ids again."""
+        fresh = create_engine("sqlite://")
+        Base.metadata.create_all(fresh)
+        at_revision(self.PREVIOUS)
+        schema.upgrade_to(self.REVISION)
+        statement = "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'patrons'"
+
+        with fresh.connect() as built, engine.connect() as migrated:
+            assert "AUTOINCREMENT" in built.execute(text(statement)).scalar_one().upper()
+            assert "AUTOINCREMENT" in migrated.execute(text(statement)).scalar_one().upper()
+
+    def test_the_newest_patron_erased_after_the_upgrade_leaves_their_id_to_nobody(self):
+        at_revision(self.PREVIOUS)
+        schema.upgrade_to(self.REVISION)
+        erased = self._patron("C1")
+        with engine.begin() as connection:
+            connection.execute(text("DELETE FROM patrons WHERE id = :id"), {"id": erased})
+
+        assert self._patron("C2") > erased
+
+    def test_the_rebuild_keeps_every_patron_and_every_constraint(self):
+        at_revision(self.PREVIOUS)
+        first, second = self._patron("C1"), self._patron("C2")
+        before = self._shape()
+
+        schema.upgrade_to(self.REVISION)
+
+        with engine.connect() as connection:
+            kept = connection.execute(text("SELECT id, card_number FROM patrons ORDER BY id")).all()
+        assert [tuple(row) for row in kept] == [(first, "C1"), (second, "C2")]
+        assert self._shape() == before
+        # Matched, since a lost NOT NULL default raises IntegrityError as well.
+        with pytest.raises(IntegrityError, match=r"(?i)unique"):
+            self._patron("C1")
+
+    def test_the_downgrade_keeps_every_patron(self):
+        from alembic import command
+
+        at_revision(self.REVISION)
+        patron = self._patron("C1")
+
+        command.downgrade(schema._alembic_config(), self.PREVIOUS)
+
+        with engine.connect() as connection:
+            assert connection.execute(text("SELECT id FROM patrons")).scalars().all() == [patron]

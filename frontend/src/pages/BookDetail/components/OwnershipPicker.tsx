@@ -4,12 +4,14 @@ import { OWNERSHIP_LABELS, OWNERSHIP_ORDER } from "../../types";
 
 // From the shared tables, so an ownership the backend adds is offered here
 // or fails to compile there, rather than being one a copy can hold and this
-// picker cannot set back. Lost is the exception: the ownership edit refuses
-// it both ways, and only its own verbs set or clear it (ticket 844).
+// picker cannot set back. Lost and licensed are the exceptions: the ownership
+// edit refuses each both ways. Only its own verbs set or clear lost (ticket
+// 844), and only loading a record set sets licensed (ticket 896).
 const OPTIONS: { value: OwnershipStatus; label: MessageKey }[] =
-  OWNERSHIP_ORDER.filter((value) => value !== OwnershipStatus.lost).map(
-    (value) => ({ value, label: OWNERSHIP_LABELS[value] }),
-  );
+  OWNERSHIP_ORDER.filter(
+    (value) =>
+      value !== OwnershipStatus.lost && value !== OwnershipStatus.licensed,
+  ).map((value) => ({ value, label: OWNERSHIP_LABELS[value] }));
 
 interface OwnershipPickerProps {
   value: OwnershipStatus;

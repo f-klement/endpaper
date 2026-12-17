@@ -15,7 +15,7 @@ from models import Book, Collection, PrintJob, PrintJobItem, Stocktake, Stocktak
 from routers import stocktakes
 from routers.books import FILING_INTO_A_MARKED_COLLECTION
 from schemas import StocktakeSightingsIn
-from tests.helpers import a_pickup
+from tests.helpers import a_pickup, licensed
 
 SHELF = "Shelf A"
 ISBN = "9780306406157"
@@ -340,6 +340,18 @@ class TestTickingACopy:
         assert (res.status_code, res.json()["detail"]["code"], db.get(Book, book_id).accession) == (
             409,
             "not_owned",
+            None,
+        )
+
+    def test_a_licensed_ebook_is_refused_and_left_unnumbered(self, client, member, make_book, db):
+        """Ticket 896: a vendor's licensed ebook stands on no shelf, so the walk never ticks it."""
+        book_id = _unnumbered(make_book, member, db)
+        licensed(db, book_id)
+        res = _tick(client, member["headers"], _start(client, member["headers"]), book_id)
+        db.expire_all()
+        assert (res.status_code, res.json()["detail"]["code"], db.get(Book, book_id).accession) == (
+            409,
+            stocktakes.NOT_OWNED,
             None,
         )
 

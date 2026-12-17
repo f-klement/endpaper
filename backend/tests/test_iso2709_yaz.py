@@ -101,8 +101,9 @@ class TestTheConverterReadsWhatTheLibraryWrites:
         assert YazConverter()(RECORD, RecordCharset.UTF8) is None
 
     def test_the_library_is_handed_room_past_the_record_it_is_not_told_of(self, library):
-        # YAZ reads up to six bytes past a short last field; the room keeps those reads in
-        # this buffer. A plain Python callable, since a C prototype would cut at the first NUL.
+        # YAZ reads up to six bytes past a short last field, and seven at the ceiling of its
+        # steps if a field terminator alone were refused; the room keeps those reads in this
+        # buffer. A plain Python callable, since a C prototype would cut at the first NUL.
         handed: list[tuple[bytes, int]] = []
 
         def decode(handle: int, record: bytes, size: int, result: Any, length: Any) -> int:
@@ -114,7 +115,7 @@ class TestTheConverterReadsWhatTheLibraryWrites:
         [(record, size)] = handed
         assert size == len(RECORD)
         assert record[:size] == RECORD
-        assert len(record) - size >= 6
+        assert len(record) - size >= 7
         assert set(record[size:]) == {0}
 
 

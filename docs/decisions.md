@@ -6661,7 +6661,8 @@ the `added_at` **column** and not the order, which `id` already gives. The subse
 is still right, and the reason is the next member rather than this one: a
 `BookSort` over a price, a condition or a location would be publicly sortable the
 day it was added, and a sort returns the whole ordering of its column in one
-request.
+request. One fixed list ordered by `id` is published beside it since ticket 883, and the subset
+stays closed: see *"New on the shelf" lists the newest public titles by id*.
 
 ### `noindex` by default, because publishing and being crawled are two decisions
 
@@ -13376,7 +13377,7 @@ message names the fixed path, the file that sets it and the `--prefix` a source 
 missing entry point, the log line and the message),
 `TestTheLibraryPathIsWhereTheImagePutsIt` in `test_libyaz.py` (the recipe's `--prefix`, the
 runtime subset's copy and the Dockerfile's `COPY --from=yaz`, each read from executable
-lines), `TestTheImageCarriesTheClient` in `test_z3950_yaz.py` (the smoke test's load), and the
+lines), an internal check that the image smoke test still makes that load, and the
 image smoke test, which now builds `z3950_yaz.CtypesBindings()` in the finished image under `LD_BIND_NOW`, proving the
 path and every entry point `SIGNATURES` declares.
 
@@ -28659,6 +28660,12 @@ highest restored row and the highest serial a restored code carries, so a copy p
 was taken may have its number issued again. Ticket 145, which splits a copy out of its instance,
 must keep the `books` id sequence as the item id, or move minting to a counter of its own.
 
+**A patron's id is marked too** (lead's ruling, ticket 916). The archive's `highest_issued`
+carries the `patrons` counter, named in `backup._ID_LEAVES_THE_SERVER` rather than found by a
+column, because the OpenAthens pseudonym is a digest of the id and a reissued id hands an erased
+patron's account to a newcomer. An archive without the patrons entry restores with its counter
+past the highest restored row only.
+
 ## A copy's existing number (2026-11-28)
 
 Ticket 830 phase 2: a copy records the number it carried before this app, and every scan finds
@@ -32317,3 +32324,107 @@ Ticket 896, phase 1.
 - **The real library is exercised only by the image smoke test**, as the Z39.50 render types
   are, because the suite's pods carry no YAZ and a collected skip is refused. The suite drives
   the framing and the ctypes converter against a stand in.
+
+### Licensed ebooks arrive as vendor record sets, kept out of lending (2026-12-17)
+
+Ticket 896, phase 2: the schema and the `licensed` ownership. Nothing creates a set Book until
+the loading phase.
+
+- **A licensed ebook is a Book of a record set, a named vendor load** (owner, Q209): no copy is
+  held, so it is never lent, resolved by a desk scan, labelled, counted in stock or expected by
+  a stocktake, and its record is read at the vendor's link. A set is the Books' actor, as a
+  harvest is: a set Book has no adder, is not private, and belongs to no harvest and no import
+  batch, so undoing a file import never trashes a vendor's record (lead default).
+- **Its ownership is a new value, `licensed`** (owner, Q325), not `not_owned`, which means a wish
+  list row or a borrowed book. The database holds it: a Book is licensed exactly when it names a
+  set (`ck_books_licensed_is_a_sets`). Only a set's load makes one, so a new Book cannot arrive
+  licensed (422) and an ownership edit, one copy or a selection, refuses to set or clear it
+  (409 `licensed_by_load`). The book page, a pickup and a request's approval answer 409
+  `licensed`, as the file loan door does for one carrying a file; the off the shelf check runs
+  before the digital one, so a licensed ebook is named as such rather than as a digital copy. The word also names a held file's rights basis;
+  `GLOSSARY.md` keeps the two apart.
+- **A set's three switches are nested, all off** (owner, Q381): the public catalogue, SRU and
+  OAI, and SRU and OAI only while the catalogue switch is on (`ck_record_sets_doors_nested`),
+  because a record a machine door hands out while the library's own catalogue hides it is a
+  disclosure the library cannot see on its own screen.
+- **A record is one Book per set, over every row, trashed included**
+  (`uq_books_record_set_key`), so a record the vendor withdraws and licenses again restores its
+  old Book. **A set is deleted only once its Books are purged**: the foreign key restricts, and
+  the downgrade refuses while a set still holds a Book rather than rewriting the vendor's
+  records.
+- **A set's records count as imported** in the statistics' origin figures, not as catalogued.
+- **Read only** (owner, Q210): the sets' ISO 2709 files are read through libyaz, as phase 1
+  records. A load runs stepped, in chunks under a time budget and resumable, as a truncated
+  harvest does (owner, Q382), and set Books are hidden from Home's default listing behind an
+  admin switch (owner, Q383); both arrive with their phases.
+
+### "New on the shelf" lists the newest public titles by id, and `newest` stays out of the sort subset (2026-12-17)
+
+Owner's decision (Q385, ticket 883). A published library lists its latest titles at
+`/api/public/new` and `/catalogue/new`: 24 of them, one page of the public grid, newest id
+first, a title once, rows off `Shelf.seen_by_the_public` alone, so a private, trashed or
+restricted copy is never among them. **It orders by `Book.id`, never by `added_at`**, and the
+payload is the catalogue's own `LibraryBookOut`, which carries no date. `added_at` stays withheld.
+
+**It makes two accepted disclosures cheaper, recorded rather than buried.** The top row gives
+`max(id)` in one request, so the withheld count the "published id is the insert order" entry
+accepts (`max(id)` less a listing's `total`, which counts titles, so withheld rows plus extra
+copies) costs one request rather than a walk of the catalogue. And a visitor polling the list
+dates each arrival to the poll interval, which is what `added_at` holds, more cheaply than
+paging the catalogue. Both were reachable before; OAI datestamps already give the day while
+OAI is on (Q6).
+
+**What "new" means is the title's chosen row.** `one_per_title` picks a held copy first, so a
+later copy of an older title neither repeats nor lifts it; a wishlist title later acquired is
+listed at its held copy's id, and a title whose earlier held copies are all withdrawn moves up
+to its next held copy. A Book catalogued private and later made public keeps its old id and is
+never listed as new.
+
+**`PublicBookSort` stays closed.** Excluding `newest` withholds the `added_at` column, and the
+reason the subset exists is the next member, a sort over a price or a location; one fixed
+list ordered by a published column does not open the subset to either.
+
+**On by default, behind its own switch** (`public_new_arrivals_enabled`, read with the publish
+state by `settings_store.new_arrivals_are_published`), unlike availability and the numbers:
+it publishes no column the catalogue withholds, so an upgraded published library serves it at
+once, and the publish confirmation names no new line for it. Because it is the one public
+switch stored on, the admin toggle is enabled from library mode on, not from publishing, so it
+can be turned off before the first publish. Off answers the gate's own 404.
+
+**Bounded at 24 rather than paged**: a request costs one catalogue page, its discarded count
+included, whatever the shelf holds, and a reader wanting more searches the catalogue. No
+window by date: a window would read `added_at`.
+
+### OpenAthens sign in for library patrons (2026-12-17)
+
+Ticket 916. Library mode only, experimental.
+
+- **OpenAthens sign in uses its API connector, not OIDC or SAML.** The API connector needs no
+  identity provider of our own: the server asks OpenAthens for a session for a patron it has
+  already signed in and sends the patron on. OIDC would make Endpaper an OpenID Provider
+  (discovery, token and JWKS endpoints, signing keys, a client registry), and SAML an IdP with
+  signed assertions and an XML signature dependency, for the same result.
+- **OpenAthens is told a pseudonym and the patron's category, never the id, card or name**
+  (owner, Q380). The pseudonym is a keyed digest of the patron's id under a drawn key, sent as
+  identifier and display name, so it cannot be reversed or linked to another service's; the
+  category lets the library give categories different resources in OpenAthens.
+- **Because the pseudonym follows the id, a patron's id is never reused** (lead's ruling):
+  `patrons` has AUTOINCREMENT (`f916c2a4e6b8`), or erasing the newest patron would hand the
+  next one the erased patron's OpenAthens account, and a backup carries the patrons mark (*A
+  number is unique for life, across a restore*).
+- **The pseudonym key is kept when the API key changes.** A new API key is a rotation of a
+  credential, not a new organisation; a new pseudonym key would give every patron a new
+  OpenAthens account and lose their publisher side history. The key is drawn only when none is
+  readable, and the settings card warns before a save would draw one.
+- **The connection URI is pinned to `login.openathens.net` rather than admitted by
+  `Door.TYPED`.** The API key goes with every request to that URI, so an admin's typo or a look
+  alike host such as `login-openathens.net` would receive it; the connector's documented
+  session address is on that host.
+- **Both keys are secrets, masked on `/api/settings` as `LCP_CREDENTIAL` is** (lead's ruling):
+  encrypted at rest, with a `{key}_preview` of eight dots and the last four hex characters on an
+  admin only response. "Exactly as LCP" and "never a slice of the key" cannot both hold; the
+  first was followed, since keeping the key out of `SECRET_KEYS` would store it in plaintext.
+- **30 sessions an hour per patron** (lead's ruling), counted before OpenAthens is asked, so a
+  signed in patron cannot drive the server's outbound calls.
+- **An expired card is a bar; the fee block is not** (Q236). The route shares the validation
+  door's rule, `patron_access.card_expired`.

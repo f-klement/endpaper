@@ -1156,6 +1156,229 @@ export function useGetPublicAvailability<
   return withQueryKey(query, queryOptions.queryKey);
 }
 
+export const getListPublicNewArrivalsUrl = () => {
+  return `/api/public/new`;
+};
+
+/**
+ * The latest `NEW_ON_THE_SHELF` titles a stranger may read, newest first (owner, Q385).
+ *
+ * **Ordered by `Book.id`, never by `added_at`**: the published id is the
+ * insert order, which `docs/decisions.md` records as an accepted disclosure.
+ * The list makes two of its readings cheaper, both accepted there: the top
+ * row gives `max(id)` in one request, and polling dates each arrival to the
+ * poll interval. `added_at` stays withheld and `PublicBookSort` stays
+ * closed. No date is on the payload, which is the catalogue's own `LibraryBookOut`.
+ *
+ * A title once, by the row `one_per_title` chooses for it, as the listing
+ * has: a later copy of an older title neither repeats nor lifts it. A request
+ * costs one catalogue page, its discarded count included.
+ * @summary The titles most recently added to the published catalogue
+ */
+export const listPublicNewArrivals = async (
+  options?: Parameters<typeof customFetch>[1],
+): Promise<LibraryBookOut[]> => {
+  return customFetch<LibraryBookOut[]>(getListPublicNewArrivalsUrl(), {
+    ...options,
+    method: "GET",
+  });
+};
+
+export const getListPublicNewArrivalsQueryKey = () => {
+  return [`/api/public/new`] as const;
+};
+
+export const getListPublicNewArrivalsQueryOptions = <
+  TData = Awaited<ReturnType<typeof listPublicNewArrivals>>,
+  TError = Refusal,
+>(options?: {
+  query?: Partial<
+    UseQueryOptions<
+      Awaited<ReturnType<typeof listPublicNewArrivals>>,
+      TError,
+      TData
+    >
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}) => {
+  const { query: queryOptions, request: requestOptions } = options ?? {};
+
+  const queryKey = queryOptions?.queryKey ?? getListPublicNewArrivalsQueryKey();
+
+  const queryFn: QueryFunction<
+    Awaited<ReturnType<typeof listPublicNewArrivals>>
+  > = ({ signal }) => listPublicNewArrivals({ signal, ...requestOptions });
+
+  return { queryKey, queryFn, ...queryOptions } as UseQueryOptions<
+    Awaited<ReturnType<typeof listPublicNewArrivals>>,
+    TError,
+    TData
+  > & { queryKey: DataTag<QueryKey, TData, TError> };
+};
+
+export type ListPublicNewArrivalsQueryResult = NonNullable<
+  Awaited<ReturnType<typeof listPublicNewArrivals>>
+>;
+export type ListPublicNewArrivalsQueryError = Refusal;
+
+/**
+ * The latest `NEW_ON_THE_SHELF` titles a stranger may read, newest first (owner, Q385).
+ *
+ * **Ordered by `Book.id`, never by `added_at`**: the published id is the
+ * insert order, which `docs/decisions.md` records as an accepted disclosure.
+ * The list makes two of its readings cheaper, both accepted there: the top
+ * row gives `max(id)` in one request, and polling dates each arrival to the
+ * poll interval. `added_at` stays withheld and `PublicBookSort` stays
+ * closed. No date is on the payload, which is the catalogue's own `LibraryBookOut`.
+ *
+ * A title once, by the row `one_per_title` chooses for it, as the listing
+ * has: a later copy of an older title neither repeats nor lifts it. A request
+ * costs one catalogue page, its discarded count included.
+ * @summary The titles most recently added to the published catalogue
+ */
+export function useListPublicNewArrivals<
+  TData = Awaited<ReturnType<typeof listPublicNewArrivals>>,
+  TError = Refusal,
+>(
+  options: {
+    query: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof listPublicNewArrivals>>,
+        TError,
+        TData
+      >
+    > &
+      Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof listPublicNewArrivals>>,
+          TError,
+          Awaited<ReturnType<typeof listPublicNewArrivals>>
+        >,
+        "initialData"
+      >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): DefinedUseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * The latest `NEW_ON_THE_SHELF` titles a stranger may read, newest first (owner, Q385).
+ *
+ * **Ordered by `Book.id`, never by `added_at`**: the published id is the
+ * insert order, which `docs/decisions.md` records as an accepted disclosure.
+ * The list makes two of its readings cheaper, both accepted there: the top
+ * row gives `max(id)` in one request, and polling dates each arrival to the
+ * poll interval. `added_at` stays withheld and `PublicBookSort` stays
+ * closed. No date is on the payload, which is the catalogue's own `LibraryBookOut`.
+ *
+ * A title once, by the row `one_per_title` chooses for it, as the listing
+ * has: a later copy of an older title neither repeats nor lifts it. A request
+ * costs one catalogue page, its discarded count included.
+ * @summary The titles most recently added to the published catalogue
+ */
+export function useListPublicNewArrivals<
+  TData = Awaited<ReturnType<typeof listPublicNewArrivals>>,
+  TError = Refusal,
+>(
+  options?: {
+    query?: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof listPublicNewArrivals>>,
+        TError,
+        TData
+      >
+    > &
+      Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof listPublicNewArrivals>>,
+          TError,
+          Awaited<ReturnType<typeof listPublicNewArrivals>>
+        >,
+        "initialData"
+      >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * The latest `NEW_ON_THE_SHELF` titles a stranger may read, newest first (owner, Q385).
+ *
+ * **Ordered by `Book.id`, never by `added_at`**: the published id is the
+ * insert order, which `docs/decisions.md` records as an accepted disclosure.
+ * The list makes two of its readings cheaper, both accepted there: the top
+ * row gives `max(id)` in one request, and polling dates each arrival to the
+ * poll interval. `added_at` stays withheld and `PublicBookSort` stays
+ * closed. No date is on the payload, which is the catalogue's own `LibraryBookOut`.
+ *
+ * A title once, by the row `one_per_title` chooses for it, as the listing
+ * has: a later copy of an older title neither repeats nor lifts it. A request
+ * costs one catalogue page, its discarded count included.
+ * @summary The titles most recently added to the published catalogue
+ */
+export function useListPublicNewArrivals<
+  TData = Awaited<ReturnType<typeof listPublicNewArrivals>>,
+  TError = Refusal,
+>(
+  options?: {
+    query?: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof listPublicNewArrivals>>,
+        TError,
+        TData
+      >
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * The latest `NEW_ON_THE_SHELF` titles a stranger may read, newest first (owner, Q385).
+ *
+ * **Ordered by `Book.id`, never by `added_at`**: the published id is the
+ * insert order, which `docs/decisions.md` records as an accepted disclosure.
+ * The list makes two of its readings cheaper, both accepted there: the top
+ * row gives `max(id)` in one request, and polling dates each arrival to the
+ * poll interval. `added_at` stays withheld and `PublicBookSort` stays
+ * closed. No date is on the payload, which is the catalogue's own `LibraryBookOut`.
+ *
+ * A title once, by the row `one_per_title` chooses for it, as the listing
+ * has: a later copy of an older title neither repeats nor lifts it. A request
+ * costs one catalogue page, its discarded count included.
+ * @summary The titles most recently added to the published catalogue
+ */
+export function useListPublicNewArrivals<
+  TData = Awaited<ReturnType<typeof listPublicNewArrivals>>,
+  TError = Refusal,
+>(
+  options?: {
+    query?: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof listPublicNewArrivals>>,
+        TError,
+        TData
+      >
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+} {
+  const queryOptions = getListPublicNewArrivalsQueryOptions(options);
+
+  const query = useQuery(queryOptions, queryClient) as UseQueryResult<
+    TData,
+    TError
+  > & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
 export const getListPublicNumberYearsUrl = () => {
   return `/api/public/numbers`;
 };

@@ -414,6 +414,10 @@ class FeatureFlagsOut(BaseModel):
     #: `settings_store.numbers_are_published`, the answer the numbers routes
     #: give. False while nothing is published.
     public_numbers_shown: bool = False
+    #: Whether the published catalogue serves "new on the shelf":
+    #: `settings_store.new_arrivals_are_published`, the answer its route gives.
+    #: False while nothing is published.
+    public_new_arrivals_shown: bool = False
 
     # ── Patron accounts ──────────────────────────────────────────────────
     #: Whether a patron may hold an account here: library mode, HTTPS and not
@@ -514,6 +518,12 @@ class SettingsOut(BaseModel):
     #: secret to. The card itself is `GET /api/lcp/settings`.
     lcp_password_preview: str = ""
 
+    # ── OpenAthens ───────────────────────────────────────────────────────
+    #: Masked, for the reason the LCP password is. The card itself is
+    #: `GET /api/openathens/settings`, which sends neither.
+    openathens_api_key_preview: str = ""
+    openathens_pseudonym_key_preview: str = ""
+
     # ── In app ───────────────────────────────────────────────────────────
     #: One field, because the channel is the app: no destination, no
     #: credential, nothing to pin from the environment. **Defaults to true**,
@@ -613,6 +623,9 @@ class SettingsOut(BaseModel):
     #: Whether the public catalogue shows each closed year's totals, as stored.
     #: It also needs the catalogue published.
     public_numbers_enabled: bool = False
+    #: Whether the public catalogue lists its newest titles, as stored. On until
+    #: an admin turns it off (owner, Q385); it also needs the catalogue published.
+    public_new_arrivals_enabled: bool = True
     #: Whether a library card prints the patron's registration end date, when
     #: their record has one. Off until an admin turns it on (owner, Q57).
     card_shows_valid_until: bool = False
@@ -885,6 +898,9 @@ class SettingsUpdate(BaseModel):
     #: Whether the public catalogue shows each closed year's totals. Stored
     #: whatever the publish state.
     public_numbers_enabled: bool | None = None
+    #: Whether the public catalogue lists its newest titles. Stored whatever
+    #: the publish state.
+    public_new_arrivals_enabled: bool | None = None
     #: Whether a library card prints the patron's registration end date.
     card_shows_valid_until: bool | None = None
     #: The automatic print jobs. See `SettingsOut`.

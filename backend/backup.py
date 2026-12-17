@@ -152,6 +152,8 @@ from models import (
     ReadwiseBook,
     Receipt,
     RecordReport,
+    RecordSet,
+    RecordSetLoad,
     Refund,
     RefusedRequest,
     RegisterMonth,
@@ -232,6 +234,12 @@ _TABLES: tuple[tuple[str, Any, Table], ...] = tuple(
         # whom a batch names. Absent from `_REQUIRED_TABLES` for the harvests'
         # reason.
         ("import_batches", ImportBatch),
+        # Before books, which carry a foreign key into it, and after users,
+        # whom a set names; its loads right after it. Both absent from
+        # `_REQUIRED_TABLES` for the harvests' reason. The set's `name_folded`
+        # is derived again on the way in, by `_fold_name`, keyed on the column.
+        ("record_sets", RecordSet),
+        ("record_set_loads", RecordSetLoad),
         # The catalogue roster as rows. No foreign key of its own, and before
         # `instances`, whose `record_typed_catalogue` names a typed row (owner,
         # Q219): inserted after them, every instance naming one is refused.
@@ -2316,9 +2324,16 @@ _RAISE_AN_SQLITE_COUNTER: Final = (
     "UPDATE sqlite_sequence SET seq = MAX(seq, :highest) WHERE name = :table",
 )
 
-#: The manifest key holding, for each table whose rows carry an accession
-#: number, the highest id its counter had issued when the archive was taken.
+#: The manifest key holding, for each marked table (`_marked_tables`), the
+#: highest id its counter had issued when the archive was taken.
 _HIGHEST_ISSUED: Final = "highest_issued"
+
+#: The tables whose id leaves the server, named rather than found by a column:
+#: an id issued again there is an erased row's identity handed to a new one
+#: outside. A patron's id is digested into their OpenAthens pseudonym, so the
+#: newest patron erased before a backup would otherwise reach OpenAthens, after
+#: a restore onto a fresh database, as the next patron registered.
+_ID_LEAVES_THE_SERVER: Final = frozenset({"patrons"})
 
 #: The largest id a mark may name: Postgres's `integer`, the narrower engine's
 #: id. A mark past it would fail `setval` halfway through the restore. One at
@@ -2335,20 +2350,23 @@ _READ_A_COUNTER: Final = {
 }
 
 
-def _numbered_tables() -> Iterator[tuple[str, Table, Column[Any]]]:
-    """Each archived table whose rows carry an accession number, with its id."""
+def _marked_tables() -> Iterator[tuple[str, Table, Column[Any]]]:
+    """Each archived table whose id is never issued twice, across a restore
+    too, with its id: those whose rows carry an accession number, and those
+    in `_ID_LEAVES_THE_SERVER`."""
     for name, _model, table in _TABLES:
         column = table.autoincrement_column
-        if column is not None and "accession" in table.c:
+        if column is not None and ("accession" in table.c or name in _ID_LEAVES_THE_SERVER):
             yield name, table, column
 
 
 def _highest_issued(db: Session) -> dict[str, int]:
-    """Each numbered table's mark: its counter, or its highest row where that
-    is higher. The counter is what remembers a purged copy's id."""
+    """Each marked table's mark: its counter, or its highest row where that
+    is higher. The counter is what remembers a purged copy's or an erased
+    patron's id."""
     postgres = db.get_bind().dialect.name == "postgresql"
     marks = {}
-    for name, table, column in _numbered_tables():
+    for name, table, column in _marked_tables():
         if (issued := _issued(db, postgres, table, column)) is not None:
             marks[name] = issued
     return marks
@@ -2370,7 +2388,10 @@ def _issued_marks(manifest: dict[str, Any]) -> dict[str, int]:
     serial a restored code carries, and no further. Such an archive predates
     accession numbers, so it gives up only ids: a copy purged before it was
     taken left no trace in it, and after a restore onto a fresh database its id
-    may be issued again, but no label was ever printed with it.
+    may be issued again, but no label was ever printed with it. **A patron is
+    not so lucky**: an archive taken with OpenAthens in use and without the
+    `patrons` mark lets the newest patron erased before it reach OpenAthens as
+    the next one registered. A table missing from the marks is read as 0.
     """
     marks = manifest.get(_HIGHEST_ISSUED, {})
     if not isinstance(marks, dict) or not all(
@@ -2382,7 +2403,7 @@ def _issued_marks(manifest: dict[str, Any]) -> dict[str, int]:
 
 def _raise_the_id_counters(db: Session, marks: dict[str, int]) -> None:
     """Every restored table's id counter above its highest restored row, a
-    numbered table's above its mark.
+    marked table's above its mark.
 
     The rows arrive with their ids and no counter, and Postgres moves a sequence
     only when it issues the id, so on a fresh database the next insert into any
@@ -2394,13 +2415,15 @@ def _raise_the_id_counters(db: Session, marks: dict[str, int]) -> None:
     engines**, because an accession number is unique for life across a restore
     (owner, 2026-11-22). A purged copy's id is above every restored row when it
     was the last one added, and issued again it mints that copy's code for a new
-    one: a weeded copy's label would then scan as an unrelated Book.
+    one: a weeded copy's label would then scan as an unrelated Book. **So does
+    a table in `_ID_LEAVES_THE_SERVER`**, where an id issued again hands an
+    erased row's identity outside to a new one.
     """
     postgres = db.get_bind().dialect.name == "postgresql"
     if postgres:
         for _name, _model, table in _TABLES:
             _raise_one_id_counter(db, table)
-    for name, table, column in _numbered_tables():
+    for name, table, column in _marked_tables():
         _raise_on_either_engine(
             db, postgres, table, column, max(marks.get(name, 0), _highest_carried_serial(db, table))
         )

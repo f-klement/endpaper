@@ -59,6 +59,7 @@ _REFUSED: Final[dict[Refusal, str]] = {
     Refusal.NOT_LENDABLE: "This book has no file to lend.",
     Refusal.WITHDRAWN: "A withdrawn copy is not lent.",
     Refusal.LOST: "A lost copy is not lent.",
+    Refusal.LICENSED: "A licensed ebook is not lent: it is read at the vendor's link.",
     Refusal.RESTRICTED: "This copy is on a restricted shelf and is not lent.",
     Refusal.READING_ROOM: "This copy is read in the reading room and its file is not lent.",
     Refusal.ALREADY_BORROWED: "You already have this file on loan.",
@@ -160,8 +161,9 @@ def borrow_digital_copy(
 
     The answer carries the download link; where mail is set up and the
     account's address is verified, a mail points the borrower to the Book.
-    **409**, writing nothing, with the code `not_lendable`, `withdrawn`,
-    `restricted`, `already_borrowed`, `all_copies_out` or `cannot_be_marked`.
+    **409**, writing nothing, with the code `not_lendable`, `withdrawn`, `lost`,
+    `licensed`, `restricted`, `reading_room`, `already_borrowed`, `all_copies_out`
+    or `cannot_be_marked`.
     """
     now = _now()
     try:

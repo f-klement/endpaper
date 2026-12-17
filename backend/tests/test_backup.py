@@ -3597,6 +3597,49 @@ class TestAMoveRuleSurvives:
         assert kept["New"] == (30, db.query(Collection).filter_by(name="Fiction").one().id)
 
 
+class TestARecordSetSurvives:
+    """Ticket 896: a vendor's set comes back with its switches, its load and its
+    licensed Book still keyed to it."""
+
+    def test_a_round_trip_returns_the_set_its_load_and_its_book(self, client, admin, db):
+        from models import RecordSet, RecordSetLoad
+
+        record_set = RecordSet(name="Ebook Central", vendor="ProQuest", published=True, oai=True)
+        db.add(record_set)
+        db.flush()
+        db.add(
+            RecordSetLoad(
+                record_set_id=record_set.id,
+                kind="full",
+                serialisation="iso2709",
+                charset="marc8",
+                source="upload",
+                file_name="ebc.mrc",
+                file_sha256="0" * 64,
+                position=1,
+            )
+        )
+        db.add(Book(title="Dune", ownership="licensed", record_set_id=record_set.id, record_set_key="EBC1"))
+        db.commit()
+        data = client.get("/api/backup", headers=admin["headers"]).content
+
+        res = _restore(client, admin, data)
+
+        assert res.status_code == 200, res.text
+        db.expire_all()
+        restored = db.query(RecordSet).one()
+        book = db.query(Book).filter(Book.record_set_id.is_not(None)).one()
+        assert (
+            (restored.name_folded, restored.published, restored.sru, restored.oai),
+            [(load.kind, load.position) for load in db.query(RecordSetLoad)],
+            (book.ownership, book.record_set_id, book.record_set_key),
+        ) == (
+            ("ebook central", True, False, True),
+            [("full", 1)],
+            ("licensed", restored.id, "EBC1"),
+        )
+
+
 class TestTheLibrarysMailTextsSurvive:
     """Ticket 920: the library's wording of its mail comes back with who saved it,
     and an archive taken before the table existed restores with none."""
@@ -4874,6 +4917,28 @@ class TestARestoreOntoAFreshDatabaseIssuesFreshIds:
         db.commit()
 
         assert created.id > purged_id
+
+    def test_a_patron_registered_after_the_restore_never_takes_an_erased_patrons_id(self, client, admin, db):
+        """The OpenAthens pseudonym is a digest of the id, so the newest patron
+        erased before the backup, whose id no restored row carries, would reach
+        OpenAthens as the next patron registered."""
+        from models import Patron
+
+        db.add(Patron(card_number="C1", surname="Lee"))
+        erased = Patron(card_number="C2", surname="Ott")
+        db.add(erased)
+        db.commit()
+        erased_id = erased.id
+        db.delete(erased)
+        db.commit()
+        data = client.get("/api/backup", headers=admin["headers"]).content
+        _forget_every_id_counter(db)
+        backup.restore(db, data, _RESTORER)
+        created = Patron(card_number="C3", surname="Kay")
+        db.add(created)
+        db.commit()
+
+        assert created.id > erased_id
 
     def test_an_archive_without_the_mark_still_restores(self, client, admin, db, make_book):
         """An archive taken before the mark existed restores, its counter

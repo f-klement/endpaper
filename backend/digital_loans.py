@@ -89,6 +89,9 @@ class Refusal(StrEnum):
     NOT_LENDABLE = "not_lendable"
     WITHDRAWN = "withdrawn"
     LOST = "lost"
+    #: A vendor's licensed ebook (`OwnershipStatus.LICENSED`, ticket 896),
+    #: read at the vendor's link and never lent, whatever file it carries.
+    LICENSED = "licensed"
     RESTRICTED = "restricted"
     #: A reading room copy is lent for the day inside the building, which no
     #: file lent away can be (owner, Q195 of ticket 848).
@@ -97,6 +100,15 @@ class Refusal(StrEnum):
     ALL_COPIES_OUT = "all_copies_out"
     #: A file `marking` cannot mark: encrypted, malformed or past its bounds.
     CANNOT_BE_MARKED = "cannot_be_marked"
+
+
+#: What a copy off the shelf is refused a file loan with, as `routers/loans.py`
+#: refuses a physical one.
+_OFF_THE_SHELF: Final = {
+    OwnershipStatus.WITHDRAWN: Refusal.WITHDRAWN,
+    OwnershipStatus.LOST: Refusal.LOST,
+    OwnershipStatus.LICENSED: Refusal.LICENSED,
+}
 
 
 class Refused(Exception):
@@ -193,10 +205,11 @@ def _refuse_unlendable(book: Book) -> None:
         raise Refused(Refusal.NOT_LENDABLE)
     # The two refusals every lending door makes of a physical copy too
     # (`routers/loans.py`): off the shelf, or on the library's own shelf.
-    if book.ownership == OwnershipStatus.WITHDRAWN:
-        raise Refused(Refusal.WITHDRAWN)
-    if book.ownership == OwnershipStatus.LOST:
-        raise Refused(Refusal.LOST)
+    # Licensed by name rather than left to the set Book carrying no file, so
+    # this door holds whatever order the loading of ticket 896 lands in.
+    off_the_shelf = _OFF_THE_SHELF.get(book.ownership)
+    if off_the_shelf is not None:
+        raise Refused(off_the_shelf)
     _refuse_the_shelf(book)
 
 

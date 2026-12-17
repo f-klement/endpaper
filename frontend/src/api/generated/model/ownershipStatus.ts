@@ -30,6 +30,14 @@
  * return resolves it, since a lost copy may come back. Only `lending.lose`
  * and `lending.find` set or clear it, for the declare, mark and found verbs;
  * a plain ownership edit refuses it either way.
+ *
+ * LICENSED is a vendor's record the library licenses rather than holds: an
+ * ebook of a record set (ticket 896, owner Q209 and Q325). It is no copy, so
+ * it is never lent, counted, labelled or expected at a stocktake. A Book is
+ * licensed exactly when it belongs to a set (`ck_books_licensed_is_a_sets`),
+ * so only a set's load sets it, and every ownership edit refuses it both ways.
+ * Not `RightsBasis.LICENSED`, a file the library holds and may lend: the same
+ * word for the opposite answer (GLOSSARY.md, *Licensed ebook*).
  */
 export type OwnershipStatus =
   (typeof OwnershipStatus)[keyof typeof OwnershipStatus];
@@ -40,4 +48,5 @@ export const OwnershipStatus = {
   unknown: "unknown",
   withdrawn: "withdrawn",
   lost: "lost",
+  licensed: "licensed",
 } as const;

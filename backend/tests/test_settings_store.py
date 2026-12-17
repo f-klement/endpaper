@@ -354,6 +354,7 @@ class TestLibraryModeAndThePublicCatalogue:
                 SettingKey.SRU_SERVER_ENABLED,
                 SettingKey.PUBLIC_AVAILABILITY_ENABLED,
                 SettingKey.PUBLIC_NUMBERS_ENABLED,
+                SettingKey.PUBLIC_NEW_ARRIVALS_ENABLED,
             )
             if config.env_variable_name(key)
         ]

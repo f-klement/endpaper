@@ -1072,6 +1072,32 @@ def a_pickup(
     return row
 
 
+def licensed(db: Any, book_id: int, key: str = "v1") -> Any:
+    """Book `book_id` made a vendor's licensed ebook of a new record set, committed.
+
+    Written to the rows directly, as `ck_books_record_set_is_nobodys` and
+    `ck_books_licensed_is_a_sets` want it: no adder, public, licensed, an
+    ebook, and the set named with its key. No door creates a set Book until
+    the loading phase of ticket 896, which writes every one an ebook, and the
+    readers under test only read the row.
+    """
+    from enums import BookFormat, OwnershipStatus
+    from models import Book, RecordSet
+
+    record_set = RecordSet(name=f"Vendor {book_id}")
+    db.add(record_set)
+    db.flush()
+    book = db.get(Book, book_id)
+    book.added_by_user_id = None
+    book.is_private = False
+    book.format = BookFormat.EBOOK
+    book.ownership = OwnershipStatus.LICENSED
+    book.record_set_id = record_set.id
+    book.record_set_key = key
+    db.commit()
+    return book
+
+
 def a_minute_ago() -> dt.datetime:
     """Naive UTC a minute back: a `ready` pickup dated so has lapsed by its date alone."""
     return dt.datetime.now(dt.UTC).replace(tzinfo=None) - dt.timedelta(minutes=1)

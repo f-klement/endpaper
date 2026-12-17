@@ -2586,6 +2586,7 @@ def _bulk_set_ownership(
     # Before any copy is written, so a refused selection changes nothing.
     for book in books:
         _refuse_lost_by_verb(book, new_ownership)
+        _refuse_licensed_by_load(book, new_ownership)
 
     # A copy that is out stays as it is, counted unchanged, for `set_ownership`'s
     # reason; a 409 would refuse the whole selection over one copy.
@@ -8042,8 +8043,12 @@ def set_ownership(
     **Setting or clearing `lost` is a 409** carrying `code: lost_by_verb`,
     save withdrawing a lost copy: `_refuse_lost_by_verb` says why. An edit
     racing a declare, a mark or a find is the 409 `_edit_ownership` answers.
+
+    **Setting or clearing `licensed` is a 409** carrying `code:
+    licensed_by_load`: `_refuse_licensed_by_load` says why.
     """
     _refuse_lost_by_verb(book, payload.ownership)
+    _refuse_licensed_by_load(book, payload.ownership)
     if payload.ownership == OwnershipStatus.WITHDRAWN:
         _refuse_a_copy_on_loan(db, [book], "A copy on loan is returned before it is withdrawn.")
     now = datetime.now(UTC).replace(tzinfo=None)
@@ -8058,6 +8063,9 @@ def set_ownership(
 #: The `code` on the 409 an ownership edit or the bulk ownership verb answers
 #: when it would set or clear `lost` (ticket 844).
 LOST_BY_VERB: Final = "lost_by_verb"
+#: The `code` on the 409 an ownership edit or the bulk ownership verb answers
+#: when it would set or clear `licensed` (ticket 896).
+LICENSED_BY_LOAD: Final = "licensed_by_load"
 #: The `code` on the 409 marking a copy lost answers when it is not on the shelf.
 NOT_ON_THE_SHELF: Final = "not_on_the_shelf"
 #: The `code` on the 409 finding a copy answers when it is not lost.
@@ -8107,6 +8115,25 @@ def _refuse_lost_by_verb(book: Book, wanted: OwnershipStatus) -> None:
             detail={
                 "message": "A copy is marked lost or found by its own action, not by an ownership edit.",
                 "code": LOST_BY_VERB,
+            },
+        )
+
+
+def _refuse_licensed_by_load(book: Book, wanted: OwnershipStatus) -> None:
+    """409 `licensed_by_load` when an ownership edit would make this copy
+    licensed or make a licensed Book anything else.
+
+    **A Book is licensed exactly when it belongs to a record set** (owner Q325,
+    `models.LICENSED_IS_A_SETS_SQL`), so only a set's load sets it and only
+    withdrawing the set takes it away. Refused here rather than left to the
+    constraint, which would answer 500.
+    """
+    if OwnershipStatus.LICENSED in (wanted, book.ownership):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "message": "A licensed ebook belongs to its record set; its ownership is not edited.",
+                "code": LICENSED_BY_LOAD,
             },
         )
 

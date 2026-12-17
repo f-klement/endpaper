@@ -19,7 +19,7 @@ from database import engine
 from digital_loans import Refusal, Refused
 from enums import CollectionAccess, DigitalLoanStatus, Locale, OwnershipStatus, RightsBasis, SettingKey
 from models import Book, Collection, DigitalCopy, DigitalLoan, TallyMonth, User
-from tests.helpers import rendered_records
+from tests.helpers import licensed, rendered_records
 
 NOW = datetime(2026, 11, 29, 12, 0)
 
@@ -87,6 +87,12 @@ class TestTheRightsBasisSetsHowManyBorrow:
         db.get(Book, book_id).ownership = OwnershipStatus.LOST
         db.commit()
         assert refusal(db, book_id, member) is Refusal.LOST
+
+    def test_a_licensed_ebook_is_not_lent_even_carrying_a_file(self, db, lend, member):
+        """Ticket 896: a vendor's record is read at the vendor's link, whatever file it carries."""
+        book_id = lend(RightsBasis.PUBLIC_DOMAIN)
+        licensed(db, book_id)
+        assert refusal(db, book_id, member) is Refusal.LICENSED
 
     def test_a_reading_room_copy_is_not_lent(self, db, lend, member):
         book_id = lend(RightsBasis.PUBLIC_DOMAIN)

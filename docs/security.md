@@ -906,6 +906,52 @@ work one address costs rather than guessing, which is out of reach. Anything a m
 closes its connection and is logged by the exception's type alone, since a message from a query
 can carry the card number asked about.
 
+### OpenAthens learns a pseudonym and a category, and nothing else
+
+**Experimental: verified against OpenAthens' documentation only.** In library mode an admin
+may connect Endpaper to the library's OpenAthens account as an API connector. OpenAthens sends
+a patron without a session to `/patron/openathens`; the patron signs in there, and
+`POST /api/patron/openathens/session` asks OpenAthens for a session for the signed in patron
+alone and answers where to send the browser. The route takes no patron id.
+
+**What leaves** (owner, Q380): the connection's id, a pseudonym of the patron as both its
+identifier and its display name, the `returnData` OpenAthens sent, relayed unread, and the name
+of the patron's category as the one attribute, or none. Never a name, a card number, an email
+or the patron's id.
+
+**The pseudonym is an HMAC SHA 256 of the patron's id under a key Endpaper draws itself**, 256
+random bits, sealed at rest as every stored secret is and sent nowhere. So it holds across
+sessions, nobody holding OpenAthens' side can count through ids to reverse it, and two
+libraries' pseudonyms of the same id never match. **It is never derived from the API key**,
+which OpenAthens holds, and a new API key keeps it. **A patron's id is never reused**, since
+`patrons` takes `AUTOINCREMENT` and a backup carries the highest id issued, which a restore
+onto a fresh database raises the counter past: a reused id would hand a new patron an erased
+one's account at OpenAthens, with what publishers keep against it. Two gaps remain, each
+handing such an id out once more: a patron erased before the upgrade that added the keyword,
+whose id was above every surviving one, and the same patron after a restore onto a fresh
+database of an archive taken before backups carried the mark.
+
+**A lost encryption key changes every pseudonym.** A key that cannot be opened reads as
+unconfigured, so nothing is sent under it; the next API key saved draws a new pseudonym key,
+and every patron reaches OpenAthens as a new account. The settings card warns before that
+save.
+
+**The API key goes to OpenAthens' host alone.** The Connection URI must be
+`https://login.openathens.net/api/v1/<domain>/organisation/<id>/local-auth/session` exactly,
+checked at the save and again before every send, so a URI written some other way sends
+nothing. The request goes on a client pinned to public addresses, follows no redirect, waits
+10 seconds at most and reads 64 KiB at most. The key travels only as the `Authorization`
+header, bound to that origin, and no log line carries the key or the pseudonym. The answer's
+`sessionInitiatorUrl` must be https with a host, so the page never follows a `javascript:`
+address; it comes only from a verified TLS answer from that host.
+
+**An expired card is refused before anything is sent**, by the validation door's rule; fees
+at the desk's block are no bar, for the door's reason (owner, Q236). Each patron starts at
+most 30 sessions an hour ([Rate limiting](#rate-limiting)), counted before the outbound call.
+
+**Erasing a patron leaves their pseudonymous account at OpenAthens**, which nobody can link
+back to a person once the row and its id are gone here.
+
 ### A Readwise token leaves only for Readwise
 
 A member may save their own Readwise access token, so this server can pull their
@@ -1630,6 +1676,7 @@ without a row here is a failing test rather than a stale table.
 | `POST /api/patron/requests` | 20 / hour | patron | Every ask counts, filed or refused. Each filed ask takes a copy off the shelf, or a place in its queue ahead of everybody who asks later, until the desk or the patron closes it, so this bounds asking and withdrawing in a loop, which the live request limit alone does not. Four times the default terms' five live requests (copies put aside and places in a queue alike), so a patron filling that limit and meeting a refusal or two reads the limit's own words rather than a 429. The figure is fixed, not read off the terms: under a limit of twenty or more a patron meets the 429 first and fills the limit over more than an hour. Keyed `patron:<id>`, never the address, for the join row's reason. Withdrawing is not counted |
 | `POST /api/patron/list` | 120 / hour | patron | Every add counts, an idempotent one too. The list's bound of 500 titles caps what is stored, not how often, so this bounds keeping and removing in a loop, a commit each. Its own counter, not the request limit's: keeping a title takes nothing off the shelf, so a patron browsing may keep many more than twenty an hour without losing an ask. Keyed `patron:<id>`, never the address, for the join row's reason. Removing is not counted, since each removal needs an add first |
 | `POST /api/patron/reports` | 5 / hour | patron | A signed in patron reporting a problem with a record. **Every report counts, before any lookup.** Each stored one is a row staff read and clear by hand under the Maintain page, with no age prune, so this bounds how much one patron can put in that list; five an hour is a patron going through a shelf of mistakes. Keyed on the patron, so patrons sharing the proxy's one address never share a window |
+| `POST /api/patron/openathens/session` | 30 / hour | patron | A signed in patron starting an OpenAthens session. **Every ask counts, before the outbound call**, sent or refused. Each is one POST to OpenAthens under the library's own API key, and OpenAthens may throttle or suspend a key that is looped, which takes OpenAthens away from every patron. A session lasts hours and a patron reaches the page a few times a day, so thirty is generous. Keyed `patron:<id>`, never the address, for the join row's reason |
 | `POST /api/visit/requests` | 30 / 15 min | Lectern | A card number typed at a Lectern to ask for a title (Q131). **Every ask counts, before any lookup**, so the count says nothing about the card. Keyed on the device for the `/api/visit/*` row's reason: thirty in a quarter hour is a queue of visitors at one screen, not a script |
 | `POST /api/visit/requests`, per card | 5 / hour | the number typed, as a keyed digest | **Keyed on the number whether or not a patron carries it**, so a refusal here reads the same for a held card and an unheld one. It bounds what a stranger holding a known number can file in its holder's name. The holder is mailed every one where mail is set up and they have an address, and a refusal is kept on their record. A digest keyed with a secret made at start, never the number nor a bare hash of it, which eleven digits would let anybody invert; the table and the key live as long as the process |
 | `POST /api/visit/requests`, unknown numbers | 10 / hour | Lectern | **Every ask counts at the door, before any lookup, and is given back once a patron is found to carry the number**, so asks sent together count while in flight and the answer and its timing are one for every number. The tenth unknown number closes the typed door at that Lectern for one whole hour from that moment, clears the count and pages the admins once; while closed, every ask is answered one 429 with one `Retry-After`, whatever was typed and whenever. It bounds guessing: ten an hour at ten thousand cards among a billion minted numbers find one about once in ten thousand hours. It does not bound a dense legacy range, where guesses hit and count nothing here: the next row does |

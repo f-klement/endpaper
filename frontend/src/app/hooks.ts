@@ -141,6 +141,14 @@ export function usePublicNumbersShown(): boolean {
 }
 
 /**
+ * Whether the published catalogue serves "new on the shelf" (ticket 883):
+ * the server's conjunction, as `usePublicNumbersShown` reads its own.
+ */
+export function usePublicNewArrivalsShown(): boolean {
+  return useFeatureFlagsState().flags?.public_new_arrivals_shown ?? false;
+}
+
+/**
  * Whether this Library is run as a small archive rather than a household.
  *
  * The raw row, and unlike the reader above it there is nothing to conjoin: the

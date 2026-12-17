@@ -176,7 +176,7 @@ def _leader_refusal(record: bytes) -> str | None:
     if not (base.isascii() and base.isdigit()) or not 24 < int(base) < len(record):
         return "the base address is not inside the record"
     # The alignment is also implied by the entry checks, since a base off an entry boundary
-    # puts the directory's terminator at a tag; kept so this check stands without them.
+    # puts the directory's terminator inside an entry; kept so this check stands without them.
     if (int(base) - 25) % _ENTRY or record[int(base) - 1] != FIELD_TERMINATOR:
         return "the directory does not end where the base address says"
     return None

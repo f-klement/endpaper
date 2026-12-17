@@ -291,8 +291,9 @@ export const getBorrowDigitalCopyUrl = (bookId: number) => {
  *
  * The answer carries the download link; where mail is set up and the
  * account's address is verified, a mail points the borrower to the Book.
- * **409**, writing nothing, with the code `not_lendable`, `withdrawn`,
- * `restricted`, `already_borrowed`, `all_copies_out` or `cannot_be_marked`.
+ * **409**, writing nothing, with the code `not_lendable`, `withdrawn`, `lost`,
+ * `licensed`, `restricted`, `reading_room`, `already_borrowed`, `all_copies_out`
+ * or `cannot_be_marked`.
  * @summary Borrow Digital Copy
  */
 export const borrowDigitalCopy = async (
@@ -358,8 +359,9 @@ export type BorrowDigitalCopyMutationVariables = { bookId: number };
  *
  * The answer carries the download link; where mail is set up and the
  * account's address is verified, a mail points the borrower to the Book.
- * **409**, writing nothing, with the code `not_lendable`, `withdrawn`,
- * `restricted`, `already_borrowed`, `all_copies_out` or `cannot_be_marked`.
+ * **409**, writing nothing, with the code `not_lendable`, `withdrawn`, `lost`,
+ * `licensed`, `restricted`, `reading_room`, `already_borrowed`, `all_copies_out`
+ * or `cannot_be_marked`.
  * @summary Borrow Digital Copy
  */
 export const useBorrowDigitalCopy = <

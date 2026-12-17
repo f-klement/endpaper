@@ -275,7 +275,7 @@ repeat the argument.
 | Product | [No bookshop or retailer is a catalogue source](decisions.md#no-bookshop-or-retailer-is-a-catalogue-source) | 252 |
 |  | [Multi workstation is joined terminals, and the container stays the documented alternative](decisions.md#multi-workstation-is-joined-terminals-and-the-container-stays-the-documented-alternative) | 496 |
 |  | [VIAF is the wrong supplier for resolution and the right one for discovery](decisions.md#viaf-is-the-wrong-supplier-for-resolution-and-the-right-one-for-discovery) | 447 |
-|  | [An identifier two files disagree about is shown and never stored](decisions.md#an-identifier-two-files-disagree-about-is-shown-and-never-stored) | 18,432 |
+|  | [An identifier two files disagree about is shown and never stored](decisions.md#an-identifier-two-files-disagree-about-is-shown-and-never-stored) | 18,462 |
 | An identifier two files disagree about is shown and never stored | [VIAF was refused as a supplier and is used as an enrichment, and both are right](decisions.md#viaf-was-refused-as-a-supplier-and-is-used-as-an-enrichment-and-both-are-right) | 251 |
 | An identifier two files disagree about is shown and never stored | [A VIAF cluster is verified against the confirmed record, never trusted](decisions.md#a-viaf-cluster-is-verified-against-the-confirmed-record-never-trusted) | 300 |
 | An identifier two files disagree about is shown and never stored | [Storing an identifier and resolving one are different acts](decisions.md#storing-an-identifier-and-resolving-one-are-different-acts) | 205 |
@@ -302,7 +302,7 @@ repeat the argument.
 | An identifier two files disagree about is shown and never stored | [The public payload is a separate model, not `BookOut` with an exclusion list](decisions.md#the-public-payload-is-a-separate-model-not-bookout-with-an-exclusion-list) | 342 |
 | An identifier two files disagree about is shown and never stored | [The `X-Robots-Tag` belongs in the middleware, not on the routes](decisions.md#the-x-robots-tag-belongs-in-the-middleware-not-on-the-routes) | 162 |
 | An identifier two files disagree about is shown and never stored | [The public listing takes a subset of the filters, and a subset of the sorts](decisions.md#the-public-listing-takes-a-subset-of-the-filters-and-a-subset-of-the-sorts) | 173 |
-| An identifier two files disagree about is shown and never stored | [The published `id` is the insert order, and that disclosure is accepted](decisions.md#the-published-id-is-the-insert-order-and-that-disclosure-is-accepted) | 210 |
+| An identifier two files disagree about is shown and never stored | [The published `id` is the insert order, and that disclosure is accepted](decisions.md#the-published-id-is-the-insert-order-and-that-disclosure-is-accepted) | 240 |
 | An identifier two files disagree about is shown and never stored | [`noindex` by default, because publishing and being crawled are two decisions](decisions.md#noindex-by-default-because-publishing-and-being-crawled-are-two-decisions) | 46 |
 | An identifier two files disagree about is shown and never stored | [What "unreachable" was implemented as, and the two cases it deliberately excludes](decisions.md#what-unreachable-was-implemented-as-and-the-two-cases-it-deliberately-excludes) | 303 |
 | An identifier two files disagree about is shown and never stored | [What the fallback refuses to store, and why it is not `_claim`](decisions.md#what-the-fallback-refuses-to-store-and-why-it-is-not-_claim) | 183 |
@@ -567,7 +567,7 @@ repeat the argument.
 |  | [A row exclusion belongs to the generic mapping, not to a service's reader](decisions.md#a-row-exclusion-belongs-to-the-generic-mapping-not-to-a-services-reader) | 274 |
 |  | [A preview names the reader it used, including when it used the generic one](decisions.md#a-preview-names-the-reader-it-used-including-when-it-used-the-generic-one) | 112 |
 |  | [The catalogue that publishes its own login ships with it](decisions.md#the-catalogue-that-publishes-its-own-login-ships-with-it) | 241 |
-|  | [The Z39.50 client is the one already built, promoted rather than chosen](decisions.md#the-z3950-client-is-the-one-already-built-promoted-rather-than-chosen) | 660 |
+|  | [The Z39.50 client is the one already built, promoted rather than chosen](decisions.md#the-z3950-client-is-the-one-already-built-promoted-rather-than-chosen) | 665 |
 |  | [A shipped login is the bottom of one ladder, and the ladder is walked once](decisions.md#a-shipped-login-is-the-bottom-of-one-ladder-and-the-ladder-is-walked-once) | 160 |
 |  | [The pair lives on the target row, so the origin it is bound to is not stored twice](decisions.md#the-pair-lives-on-the-target-row-so-the-origin-it-is-bound-to-is-not-stored-twice) | 84 |
 |  | [The provenance is one field, because the levels are ordered and booleans are not](decisions.md#the-provenance-is-one-field-because-the-levels-are-ordered-and-booleans-are-not) | 77 |
@@ -1167,13 +1167,13 @@ repeat the argument.
 | A patron's own overdue notice names a private book the patron holds, and keeps its own reminder stamp (2026-11-22) | [A patron is reminded before a pickup lapses and before a loan falls due (2026-12-03)](decisions.md#a-patron-is-reminded-before-a-pickup-lapses-and-before-a-loan-falls-due-2026-12-03) | 198 |
 | A patron's own overdue notice names a private book the patron holds, and keeps its own reminder stamp (2026-11-22) | [Each patron notice has a health row and a tally (2026-12-03)](decisions.md#each-patron-notice-has-a-health-row-and-a-tally-2026-12-03) | 229 |
 |  | [Which file supplied an author identifier, and which checked it (2026-11-22)](decisions.md#which-file-supplied-an-author-identifier-and-which-checked-it-2026-11-22) | 360 |
-|  | [The accession number (2026-11-22)](decisions.md#the-accession-number-2026-11-22) | 681 |
+|  | [The accession number (2026-11-22)](decisions.md#the-accession-number-2026-11-22) | 745 |
 | The accession number (2026-11-22) | [Endpaper mints it, from the row](decisions.md#endpaper-mints-it-from-the-row) | 115 |
 | The accession number (2026-11-22) | [A label prints Code 128 or Code 39, as its stock says](decisions.md#a-label-prints-code-128-or-code-39-as-its-stock-says) | 40 |
 | The accession number (2026-11-22) | [Member only](decisions.md#member-only) | 60 |
 | The accession number (2026-11-22) | [Numbered when it comes to be owned](decisions.md#numbered-when-it-comes-to-be-owned) | 111 |
 | The accession number (2026-11-22) | [A merge that takes an owned copy's number makes the kept row owned](decisions.md#a-merge-that-takes-an-owned-copys-number-makes-the-kept-row-owned) | 135 |
-| The accession number (2026-11-22) | [A number is unique for life, across a restore](decisions.md#a-number-is-unique-for-life-across-a-restore) | 136 |
+| The accession number (2026-11-22) | [A number is unique for life, across a restore](decisions.md#a-number-is-unique-for-life-across-a-restore) | 200 |
 |  | [A copy's existing number (2026-11-28)](decisions.md#a-copys-existing-number-2026-11-28) | 427 |
 | A copy's existing number (2026-11-28) | [A second code, refused in the shape of a label, a card or an ISBN](decisions.md#a-second-code-refused-in-the-shape-of-a-label-a-card-or-an-isbn) | 171 |
 | A copy's existing number (2026-11-28) | [A merge keeps a dropped copy's number as the survivor's existing number](decisions.md#a-merge-keeps-a-dropped-copys-number-as-the-survivors-existing-number) | 143 |
@@ -1343,7 +1343,7 @@ repeat the argument.
 | A Book is an item; its description is an instance (2026-11-23) | [The revision and a restore version a cover by its bytes](decisions.md#the-revision-and-a-restore-version-a-cover-by-its-bytes) | 44 |
 | A Book is an item; its description is an instance (2026-11-23) | [The revision keeps a losing cover as an image; a merge sweeps it](decisions.md#the-revision-keeps-a-losing-cover-as-an-image-a-merge-sweeps-it) | 99 |
 | A Book is an item; its description is an instance (2026-11-23) | [Each revision commits on its own](decisions.md#each-revision-commits-on-its-own) | 64 |
-|  | [A library forks and types its own catalogue sources (2026-11-25)](decisions.md#a-library-forks-and-types-its-own-catalogue-sources-2026-11-25) | 12,661 |
+|  | [A library forks and types its own catalogue sources (2026-11-25)](decisions.md#a-library-forks-and-types-its-own-catalogue-sources-2026-11-25) | 13,931 |
 | A library forks and types its own catalogue sources (2026-11-25) | [A fork is an overlay that keeps the shipped door](decisions.md#a-fork-is-an-overlay-that-keeps-the-shipped-door) | 213 |
 | A library forks and types its own catalogue sources (2026-11-25) | [A fork edits the timeout alone, up to the existing ceiling](decisions.md#a-fork-edits-the-timeout-alone-up-to-the-existing-ceiling) | 191 |
 | A library forks and types its own catalogue sources (2026-11-25) | [A fork, a revert and a list reset exist in library mode only](decisions.md#a-fork-a-revert-and-a-list-reset-exist-in-library-mode-only) | 238 |
@@ -1401,4 +1401,7 @@ repeat the argument.
 | A library forks and types its own catalogue sources (2026-11-25) | [The merged gate runs in shards and stops at the first red (2026-12-14)](decisions.md#the-merged-gate-runs-in-shards-and-stops-at-the-first-red-2026-12-14) | 386 |
 | A library forks and types its own catalogue sources (2026-11-25) | [The library in numbers publishes the ISO 2789 core sheet of an ended year, and nothing else (2026-12-15)](decisions.md#the-library-in-numbers-publishes-the-iso-2789-core-sheet-of-an-ended-year-and-nothing-else-2026-12-15) | 339 |
 | A library forks and types its own catalogue sources (2026-11-25) | [ISO 2709 read through libyaz (2026-12-15)](decisions.md#iso-2709-read-through-libyaz-2026-12-15) | 221 |
+| A library forks and types its own catalogue sources (2026-11-25) | [Licensed ebooks arrive as vendor record sets, kept out of lending (2026-12-17)](decisions.md#licensed-ebooks-arrive-as-vendor-record-sets-kept-out-of-lending-2026-12-17) | 422 |
+| A library forks and types its own catalogue sources (2026-11-25) | ["New on the shelf" lists the newest public titles by id, and `newest` stays out of the sort subset (2026-12-17)](decisions.md#new-on-the-shelf-lists-the-newest-public-titles-by-id-and-newest-stays-out-of-the-sort-subset-2026-12-17) | 398 |
+| A library forks and types its own catalogue sources (2026-11-25) | [OpenAthens sign in for library patrons (2026-12-17)](decisions.md#openathens-sign-in-for-library-patrons-2026-12-17) | 408 |
 <!-- index: end -->

@@ -16,8 +16,8 @@ from sqlalchemy import CheckConstraint, String, Table, update
 
 import oai
 import settings_store
-from enums import CollectionAccess, RecordOrigin, SettingKey
-from models import BOOK_COLUMNS, Book, CatalogueTarget, Collection, Instance, OaiTombstone
+from enums import CollectionAccess, OwnershipStatus, RecordOrigin, SettingKey
+from models import BOOK_COLUMNS, Book, CatalogueTarget, Collection, Instance, OaiTombstone, RecordSet
 from schemas.common import MAX_ROW_ID
 from schemas.public import PublicBookOut
 
@@ -207,7 +207,7 @@ class TestTheRecordCarriesNoColumnThePublicPayloadWithholds:
         # Three characters: the narrowest withheld column, `purchase_currency`, holds no more.
         return {key: f"Zq{n}" for n, key in enumerate(sorted(textual))}
 
-    def test_no_withheld_value_appears_in_a_rendered_record(self, db, admin, typed_catalogue):
+    def test_no_withheld_value_appears_in_a_rendered_record(self, db, typed_catalogue):
         sentinels = self._sentinels(db)
         assert len(sentinels) >= 3, "the population this test reads has gone"
         # A text key of another table cannot take a sentinel, because the stored
@@ -220,9 +220,17 @@ class TestTheRecordCarriesNoColumnThePublicPayloadWithholds:
             if column.foreign_keys and isinstance(column.type, String)
         }
         assert keyed == {"record_typed_catalogue"}
+        # `record_set_key` takes a sentinel only beside a set (`ck_books_record_set_keyed`),
+        # so the Book is a set Book: licensed and nobody's, by the set's CHECKs. Without
+        # the set the key would have to go unsentinelled, and a leak of it would pass. Every
+        # door is on, so the Book stays in the harvest once `Shelf` reads the switches.
+        record_set = RecordSet(name="Ebook Central", published=True, sru=True, oai=True)
+        db.add(record_set)
+        db.flush()
         book = Book(
             title="Chartreuse Windmill",
-            added_by_user_id=admin["user"]["id"],
+            ownership=OwnershipStatus.LICENSED,
+            record_set_id=record_set.id,
             record_origin=RecordOrigin.TYPED_CATALOGUE,
             record_typed_catalogue=typed_catalogue,
             **sentinels,

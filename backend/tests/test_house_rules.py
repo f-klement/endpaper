@@ -2661,6 +2661,7 @@ class TestProvenanceColumnsAreNeverRead:
             ("created_by_user_id", "CardFeeRule"),
             ("created_by_user_id", "Collection"),
             ("created_by_user_id", "FeeRule"),
+            ("created_by_user_id", "RecordSet"),
         ]
 
         # **The half that decides every ALLOW, and nothing named a member of
@@ -8771,8 +8772,8 @@ class TestOneDoorParsesAResponseBody:
         address rules**, which it asks before a typed row is written; it fetches
         and parses nothing. **`z3950.py` is here for `fetch.Admitted`**, the
         address an association connects to; what it parses is a Z39.50 record,
-        never an HTTP response body. **`lcp.py` is here for `fetch.send`**, and
-        parses its answers through `fetch.Fetched.json`.
+        never an HTTP response body. **`lcp.py` and `openathens.py` are here for
+        `fetch.send`**, and each parses its answers through `fetch.Fetched.json`.
         """
         fetchers = {
             path.name for path in application_modules() if _imports_fetch(ast.parse(path.read_text()))
@@ -8793,6 +8794,7 @@ class TestOneDoorParsesAResponseBody:
             "z3950.py",
             "lcp.py",
             "open_access.py",
+            "openathens.py",
         }
 
 

@@ -295,3 +295,13 @@ class TestTheModuleRefusesToImport:
 
         with pytest.raises(RuntimeError, match=r"Not about a patron: \['books'\]"):
             patron_data.refuse_undeclared((*PATRON_TABLES, books), Base.metadata)
+
+    def test_a_record_set_and_its_loads_are_not_about_a_patron(self):
+        """They reach `users` alone (ticket 896), so an erasure has nothing of a patron's to take there."""
+        declared = tuple(
+            PatronTable(Base.metadata.tables[name], Kind.PERSONAL, lambda ids: Book.id.in_(ids), "record")
+            for name in ("record_sets", "record_set_loads")
+        )
+
+        with pytest.raises(RuntimeError, match=r"Not about a patron: \['record_set_loads', 'record_sets'\]"):
+            patron_data.refuse_undeclared((*PATRON_TABLES, *declared), Base.metadata)

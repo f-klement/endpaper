@@ -859,6 +859,7 @@ class TestEveryPublicRouteIsGated:
             (f"{PUBLIC_PREFIX}/books", ["GET"]),
             (f"{PUBLIC_PREFIX}/books/{{book_id}}", ["GET"]),
             (f"{PUBLIC_PREFIX}/books/{{book_id}}/availability", ["GET"]),
+            (f"{PUBLIC_PREFIX}/new", ["GET"]),
             (f"{PUBLIC_PREFIX}/numbers", ["GET"]),
             (f"{PUBLIC_PREFIX}/numbers/{{year}}", ["GET"]),
             (f"{PUBLIC_PREFIX}/visits", ["POST"]),
@@ -1359,3 +1360,79 @@ class TestTheLibraryInNumbers:
         lines = client.get(f"{PUBLIC_PREFIX}/numbers/2020").json()["lines"]
 
         assert {"key": "active_users", "value": 0, "complete": True, "fewer_than": 5} in lines
+
+
+class TestNewOnTheShelf:
+    """Ticket 883 (owner, Q385): the latest titles a stranger may read, newest
+    first, with no date, on by default and behind a switch of its own."""
+
+    @staticmethod
+    def _added(db, admin, title: str, **columns) -> int:
+        book = Book(title=title, added_by_user_id=admin["user"]["id"], **columns)
+        db.add(book)
+        db.commit()
+        return book.id
+
+    def test_a_published_catalogue_lists_its_public_titles_newest_first(self, client, db, admin, shelf):
+        """The private and trashed rows of `shelf`, and a newer title on a
+        restricted shelf, are all absent; only what the catalogue shows is listed."""
+        newer = self._added(db, admin, "Newer Book")
+        hidden = self._added(db, admin, "Restricted Book")
+        _shelve(db, hidden, "restricted")
+        _publish(db)
+
+        res = client.get(f"{PUBLIC_PREFIX}/new")
+
+        assert [row["id"] for row in res.json()] == [newer, shelf["public"]]
+
+    def test_no_date_the_title_came_in_leaves(self, client, db, admin):
+        self._added(db, admin, "Dated Book", added_at=datetime(2019, 3, 7, 11, 22, 33))
+        _publish(db)
+
+        res = client.get(f"{PUBLIC_PREFIX}/new")
+
+        assert [row["title"] for row in res.json()] == ["Dated Book"]
+        assert "added_at" not in res.json()[0]
+        assert "2019-03-07" not in res.text
+
+    def test_the_list_stops_at_one_page_of_the_grid(self, client, db, admin):
+        from routers.public import NEW_ON_THE_SHELF
+
+        ids = [self._added(db, admin, f"Book {n}") for n in range(NEW_ON_THE_SHELF + 1)]
+        _publish(db)
+
+        listed = [row["id"] for row in client.get(f"{PUBLIC_PREFIX}/new").json()]
+
+        assert listed == ids[:0:-1]
+
+    def test_a_record_entered_later_with_an_older_date_is_listed_first(self, client, db, admin):
+        """An imported or backdated record: its id is the newer, its
+        `added_at` the older, so ordering by the withheld date would put it last."""
+        earlier = self._added(db, admin, "Entered First")
+        later = self._added(db, admin, "Entered Later", added_at=datetime(2019, 3, 7))
+        _publish(db)
+
+        listed = [row["id"] for row in client.get(f"{PUBLIC_PREFIX}/new").json()]
+
+        assert listed == [later, earlier]
+
+    def test_a_new_copy_of_an_older_title_neither_repeats_it_nor_moves_it_up(self, client, db, admin):
+        older = self._added(db, admin, "Older Title")
+        newer = self._added(db, admin, "Newer Title")
+        _copy(db, admin, older)
+        _publish(db)
+
+        listed = [row["id"] for row in client.get(f"{PUBLIC_PREFIX}/new").json()]
+
+        assert listed == [newer, older]
+
+    def test_switched_off_it_is_not_found(self, client, db, shelf):
+        _publish(db)
+        settings_store.set_value(db, SettingKey.PUBLIC_NEW_ARRIVALS_ENABLED, "false")
+
+        assert client.get(f"{PUBLIC_PREFIX}/new").status_code == 404
+
+    def test_its_switch_alone_shows_nothing(self, client, db, shelf):
+        _publish(db, published=False)
+
+        assert client.get(f"{PUBLIC_PREFIX}/new").status_code == 404

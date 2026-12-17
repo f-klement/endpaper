@@ -68,7 +68,7 @@ from schemas import LoanCreate
 from schemas.fees import FeeTermsIn
 from schemas.printing import PrintTiming
 from tests.conftest import _make_account
-from tests.helpers import a_minute_ago, a_pickup, items, rendered_records, selects_for
+from tests.helpers import a_minute_ago, a_pickup, items, licensed, rendered_records, selects_for
 
 #: The module tree the `ast` guards in this file read.
 BACKEND = Path(__file__).resolve().parent.parent.parent
@@ -2555,6 +2555,40 @@ class TestAWithdrawnCopyIsNotLent:
         assert db.query(Loan).filter(Loan.book_id == book["id"]).count() == 0
 
 
+class TestALicensedEbookIsNotLent:
+    """Ticket 896, owner Q209: a vendor's licensed ebook is read at its link,
+    so the book page refuses its loan by code and the desk finds no copy."""
+
+    def test_the_book_page_refuses_it_with_a_code(self, client, admin, make_book, db):
+        book = make_book(admin["headers"])
+        licensed(db, book["id"])
+        res = client.post(
+            "/api/loans", json={"book_id": book["id"], "loaned_to_name": "Kim"}, headers=admin["headers"]
+        )
+        assert (res.status_code, res.json()["detail"]["code"]) == (409, loans_module.LICENSED)
+        assert db.query(Loan).filter(Loan.book_id == book["id"]).count() == 0
+
+    def test_the_desk_checkout_finds_no_copy(self, client, admin, make_book, db):
+        patron = _a_patron(client, admin)
+        book = make_book(admin["headers"])
+        licensed(db, book["id"])
+        res = client.post(
+            f"{DESK}/checkout",
+            json={"book_id": book["id"], "card_number": patron["card_number"]},
+            headers=admin["headers"],
+        )
+        assert (res.status_code, res.json()["detail"]) == (404, "Book not found")
+
+    def test_a_scan_on_a_patrons_record_finds_no_copy(self, client, admin, make_book, db):
+        library_mode(db)
+        db.commit()
+        patron = _register_patron(client, admin, card_number=accession.card_code(1))
+        book = make_book(admin["headers"])
+        licensed(db, book["id"])
+        res = _record_scan(client, admin["headers"], patron["id"], book_id=book["id"])
+        assert (res.status_code, res.json()["detail"]) == (404, "Book not found")
+
+
 def _station_for(client, account) -> dict[str, str]:
     """A joined station's headers, enrolled for `account` by that account, an admin."""
     https = {"X-Forwarded-Proto": "https"}
@@ -3562,6 +3596,15 @@ class TestARequestToLendAnApprovalCopy:
 
         assert (res.status_code, res.json()["detail"]["code"]) == (409, loans_module.WITHDRAWN)
         assert db.query(Pickup).one().state == PickupState.REQUESTED
+
+    def test_approving_a_copy_licensed_since_it_was_asked_for_is_refused(
+        self, client, admin, approval, asked, db
+    ):
+        licensed(db, approval["id"])
+
+        res = self._act(client, admin, asked["id"], "approve")
+
+        assert (res.status_code, res.json()["detail"]["code"]) == (409, loans_module.LICENSED)
 
     def test_collecting_with_no_due_date_asked_takes_the_loan_rules(
         self, client, admin, member, approval, asked, db

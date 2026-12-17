@@ -114,6 +114,7 @@ export const de: Messages = {
   "ownership.unknown": "Nicht bestätigt",
   "ownership.withdrawn": "Ausgesondert",
   "ownership.lost": "Verloren",
+  "ownership.licensed": "Lizenziertes E-Book",
   "ownership.label": "Besitz",
   "ownership.filterAll": "Beliebig",
   "ownership.explain":
@@ -1512,6 +1513,9 @@ export const de: Messages = {
   "settings.numbers.confirmShown":
     "Außerdem sichtbar: für jedes abgeschlossene Jahr die Summen der Jahresstatistik, nie ein Titel, eine Person oder Geld.",
   "settings.numbers.link": "Die Bibliothek in Zahlen öffnen",
+  "settings.newArrivals.label": "Neu im Regal zeigen",
+  "settings.newArrivals.hint":
+    "Eine öffentliche Seite listet ohne Datum die zuletzt aufgenommenen Titel, die neuesten zuerst. Darunter ist nur, was der Katalog ohnehin zeigt.",
   "settings.lending.title": "Ausleihe",
   "settings.lending.summary":
     "Erinnerungen an überfällige Bücher, und wohin sie gehen.",
@@ -4127,6 +4131,11 @@ export const de: Messages = {
   "public.backToCatalogue": "Zurück zum Katalog",
   "public.closedTitle": "Hier ist nichts",
   "public.closedHint": "Diese Bibliothek veröffentlicht ihren Katalog nicht.",
+  "public.newArrivals.link": "Neu im Regal",
+  "public.newArrivals.title": "Neu im Regal",
+  "public.newArrivals.nothing": "Noch ist nichts aufgenommen.",
+  "public.newArrivals.unpublished":
+    "Diese Bibliothek listet ihre neuen Titel nicht.",
   "public.numbers.link": "Die Bibliothek in Zahlen",
   "public.numbers.title": "Die Bibliothek in Zahlen, {year}",
   "public.numbers.years": "Jahre",
@@ -4204,6 +4213,7 @@ export const de: Messages = {
   "origin.label": "Herkunft der Aufnahme",
   "origin.unknown": "Unbekannt",
   "origin.manual": "Von Hand erfasst",
+  "origin.record_set": "Datensatzpaket eines Anbieters",
   "origin.file": "Aus der Datei des Buchs gelesen",
   "origin.csv_import": "Import einer Lesehistorie",
   "origin.marc_import": "MARC-Import",
@@ -4495,6 +4505,47 @@ export const de: Messages = {
   "lcp.outcome.unreachable": "Ein Server war nicht erreichbar.",
   "lcp.outcome.unexpected":
     "Ein Server hat etwas geantwortet, das Endpaper nicht lesen kann.",
+  "openathens.title": "OpenAthens",
+  "openathens.experimental":
+    "Experimentell: nur gegen die Dokumentation von OpenAthens geprüft, nicht gegen ein echtes Konto.",
+  "openathens.explain":
+    "Lässt Leserinnen und Leser sich mit dem Bibliothekskonto bei den Datenbanken anmelden, die die Bibliothek über OpenAthens lizenziert. In OpenAthens eine API-Verbindung anlegen und diese Rückrufadresse eintragen: {callback}",
+  "openathens.privacy":
+    "OpenAthens erfährt einen Code, der für die Person steht und bei jeder Anmeldung derselbe ist, und den Namen der Leserkategorie. Nie einen Namen, eine Ausweisnummer oder eine Adresse. Der Code wird mit einem Schlüssel berechnet, der hier bleibt, sodass OpenAthens ihn nicht auf die Person zurückführen kann.",
+  "openathens.pseudonymKeyUnreadable":
+    "Der Schlüssel, mit dem die Codes der Lesenden berechnet werden, lässt sich hier nicht öffnen, nach einem Umzug ohne den Verschlüsselungsschlüssel. Das Speichern eines API-Schlüssels erzeugt einen neuen, und jede lesende Person kommt dann als neues Konto zu OpenAthens; was Verlage zum bisherigen Konto aufbewahren, geht verloren. Wenn möglich zuerst den Verschlüsselungsschlüssel wiederherstellen.",
+  "openathens.connectionUri": "Connection URI",
+  "openathens.connectionUriHint":
+    "So, wie OpenAthens sie anzeigt: https://login.openathens.net/api/v1/.../local-auth/session.",
+  "openathens.connectionId": "Connection ID",
+  "openathens.apiKey": "API-Schlüssel",
+  "openathens.apiKeyStored":
+    "Ein API-Schlüssel ist gespeichert und wird nie angezeigt. Bleibt das Feld leer, wird er behalten.",
+  "openathens.apiKeyNone": "Kein API-Schlüssel gespeichert.",
+  "openathens.apiKeyPlaceholder": "API-Schlüssel eingeben",
+  "openathens.apiKeyShow": "OpenAthens-API-Schlüssel anzeigen",
+  "openathens.apiKeyHide": "OpenAthens-API-Schlüssel verbergen",
+  "openathens.apiKeySave": "API-Schlüssel speichern",
+  "openathens.apiKeyRemove": "Gespeicherten API-Schlüssel entfernen",
+  "openathens.save": "OpenAthens-Einstellungen speichern",
+  "openathens.configured":
+    "Eingerichtet: Leserinnen und Leser können sich über OpenAthens anmelden.",
+  "openathens.notConfigured":
+    "Nicht eingerichtet: OpenAthens bleibt aus, bis jede Einstellung ausgefüllt ist.",
+  "openathensSignIn.title": "Bei OpenAthens anmelden",
+  "openathensSignIn.explain":
+    "Mit dem Bibliothekskonto anmelden, um die Online-Angebote der Bibliothek zu erreichen.",
+  "openathensSignIn.privacy":
+    "OpenAthens erfährt einen Code, der für die angemeldete Person steht, und die Leserkategorie, nie den Namen oder die Ausweisnummer.",
+  "openathensSignIn.nothing":
+    "Hier gibt es nichts anzumelden. Bitte noch einmal bei dem gewünschten Online-Angebot beginnen.",
+  "openathensSignIn.sending": "Weiter zu OpenAthens…",
+  "openathensSignIn.expired":
+    "Der Bibliotheksausweis ist abgelaufen. Die Bibliothek kann ihn verlängern.",
+  "openathensSignIn.notOffered":
+    "Diese Bibliothek bietet keine Anmeldung über OpenAthens an.",
+  "openathensSignIn.notSent":
+    "OpenAthens hat die Anmeldung nicht angenommen. Bitte später noch einmal versuchen oder bei der Bibliothek nachfragen.",
   "lcpPassphrase.title": "LCP-Passphrase",
   "lcpPassphrase.hint":
     "Eine Lese-App wie Thorium fragt diese Passphrase für jedes ausgeliehene geschützte E-Book einmal ab und zeigt den Hinweis neben der Frage. Gespeichert wird nur ein Fingerabdruck davon, und wer eine der eigenen Lizenzdateien hat, kann damit Vermutungen prüfen. Darum eine wählen, die nirgends sonst verwendet wird.",

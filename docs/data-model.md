@@ -231,6 +231,17 @@ the book page or by a desk return scan. An ownership edit, one copy or a selecti
 labelled or counted available, writes no MARC holding, and is not expected by a stocktake;
 the public catalogue still lists it, as it lists a withdrawn one.
 
+**`licensed`** is a vendor's ebook record the library licenses rather than holds, a Book of a
+record set. `record_set_id` names the set and `record_set_key` the record's `001`, unique
+within the set over every row, trashed ones included, so a record licensed again restores
+its old Book. Three constraints hold the shape: both columns or neither
+(`ck_books_record_set_keyed`); a Book is licensed exactly when it names a set
+(`ck_books_licensed_is_a_sets`); and a set Book has no adder, is not private, and belongs to
+no harvest and no import batch (`ck_books_record_set_is_nobodys`). An ownership edit, one
+copy or a selection, answers 409 `licensed_by_load` to setting or clearing it, and a new Book
+cannot arrive licensed (422): only a set's load makes one. A licensed Book is never lent (409 `licensed` at every lending door), never
+resolved by a desk scan, labelled, counted in stock or expected by a stocktake.
+
 `lending` records whether the library will lend the copy: `happy`, `in_use` or `never`,
 and null while nobody has been asked. A third axis again, and not a fact about right now:
 see *Three axes, not one* below.
@@ -954,8 +965,11 @@ optional `given_names`, each with a stored fold (`surname_folded`, `given_names_
 `models.fold_patron_name`, case and accents, which the searches match, since SQLite folds
 ASCII alone in a query), optional contact
 details (email, phone, street, house number, postcode, city), an optional `expires_on` and
-`enrolled_at`. **The most sensitive table here**, a real person's contact details under the
-GDPR, so four rules bind on it:
+`enrolled_at`. Ids are never reused, since the OpenAthens pseudonym is a digest of the id:
+AUTOINCREMENT on SQLite, and a backup's `highest_issued` mark carries the counter across a
+restore. The exceptions are in `docs/security.md`: a patron erased before the upgrade that added
+the keyword, and an archive taken before backups carried the mark. **The most sensitive table
+here**, a real person's contact details under the GDPR, so four rules bind on it:
 
 | Rule | Where it is held |
 |---|---|
@@ -1554,6 +1568,22 @@ record that was here before the import. The row is written with the first Book c
 import that only matched leaves none. A merge keeps the survivor's stamp only when every Book folded
 into it shares it, and clears it otherwise, for the same reason. A copy made from a stamped Book
 does not inherit the stamp. A harvest is not a batch: its `harvests` row already is one. The archive holds them.
+
+**`record_sets`.** One row per vendor's named set of licensed ebook records (ticket 896): its
+`name`, unique case insensitively on a stored `name_folded` as a collection's is, the `vendor`
+as free text, a `public_note` the public record shows beside the links, who made it
+(`created_by_user_id`) and `created_at`. Three switches, each off by default: `published`
+shows the set's Books in the public catalogue, and `sru` and `oai` hand them out at those
+doors. `ck_record_sets_doors_nested` refuses either door on while `published` is off, so no
+machine door hands out a record the library's own catalogue hides. The set stands where an
+owner would on each of its Books, as a harvest run does.
+
+**`record_set_loads`.** One row per file read into a set: its `kind` (`full`, `delta` or
+`deletes`), its `serialisation` (`iso2709` or `marcxml`), the `charset` an ISO 2709 file is
+converted from, its `source` (`upload` or `folder`), `file_name` and `file_sha256`, who ran it,
+`started_at`, `finished_at` (null on a load cut short) and its counts. `position` is how many
+records it has applied: a load runs in steps, and the next step carries on from there once
+the file's digest matches. Deleted with its set. The archive holds both tables.
 
 **`settings`.** A small key/value store for things an admin changes at runtime rather than
 at deploy time: the Google Books toggle and API key, the Goodreads lookup toggle, the

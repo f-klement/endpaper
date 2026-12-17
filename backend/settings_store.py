@@ -167,6 +167,10 @@ DEFAULTS: Final[dict[SettingKey, str]] = {
     SettingKey.PUBLIC_AVAILABILITY_ENABLED: "false",
     # Off: a library publishes its yearly totals only once an admin says so.
     SettingKey.PUBLIC_NUMBERS_ENABLED: "false",
+    # On (owner, Q385): the list discloses no column the catalogue withholds, only
+    # the order the published id already gives, and it answers only where the
+    # catalogue is published, which needs library mode.
+    SettingKey.PUBLIC_NEW_ARRIVALS_ENABLED: "true",
     # None: members borrow under the default terms until an admin names one.
     SettingKey.MEMBER_LOAN_CATEGORY: "",
     # An empty JSON object: no sender has run yet. Not a preference, so it has
@@ -251,6 +255,12 @@ DEFAULTS: Final[dict[SettingKey, str]] = {
     SettingKey.LCP_USERNAME: "",
     SettingKey.LCP_CREDENTIAL: "",
     SettingKey.LCP_PROVIDER_URI: "",
+    # Unconfigured: no patron is sent to OpenAthens until an admin enters the
+    # connection, and the pseudonym key is drawn with the first API key.
+    SettingKey.OPENATHENS_CONNECTION_URI: "",
+    SettingKey.OPENATHENS_CONNECTION_ID: "",
+    SettingKey.OPENATHENS_API_KEY: "",
+    SettingKey.OPENATHENS_PSEUDONYM_KEY: "",
     # Off: telling a third party whether a patron is valid is a choice an
     # admin makes, with a caller named for it.
     SettingKey.PATRON_VALIDATION_ENABLED: "false",
@@ -272,6 +282,10 @@ SECRET_KEYS: Final[frozenset[SettingKey]] = frozenset(
         SettingKey.TELEGRAM_BOT_TOKEN,
         # The basic auth password both LCP servers take.
         SettingKey.LCP_CREDENTIAL,
+        # The key OpenAthens takes a patron session request with, and the key
+        # a patron's pseudonym is a digest under (`openathens.pseudonym`).
+        SettingKey.OPENATHENS_API_KEY,
+        SettingKey.OPENATHENS_PSEUDONYM_KEY,
     }
 )
 
@@ -1225,6 +1239,15 @@ def numbers_are_published(db: Session) -> bool:
     Its own switch **and** the publish state, for `availability_is_shown`'s reason.
     """
     return public_catalogue_is_published(db) and get_bool(db, SettingKey.PUBLIC_NUMBERS_ENABLED)
+
+
+def new_arrivals_are_published(db: Session) -> bool:
+    """Whether the public catalogue serves "new on the shelf" (ticket 883).
+
+    Its own switch **and** the publish state, for `availability_is_shown`'s
+    reason; the row defaults on, so the publish state is what keeps it off.
+    """
+    return public_catalogue_is_published(db) and get_bool(db, SettingKey.PUBLIC_NEW_ARRIVALS_ENABLED)
 
 
 def accounts_are_open_to_outsiders(db: Session) -> bool:

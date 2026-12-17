@@ -25,6 +25,7 @@ without a restart. A few of those settings can also be pinned from the environme
 - [Readium LCP](#readium-lcp)
 - [Behind a reverse proxy](#behind-a-reverse-proxy)
 - [Patron validation for EZproxy](#patron-validation-for-ezproxy)
+- [OpenAthens sign in](#openathens-sign-in)
 - [Logs](#logs)
 - [Data and backups](#data-and-backups)
 - [Upgrading](#upgrading)
@@ -660,6 +661,46 @@ address's next connections before their handshake until the minute has passed
 
 The certificate and key are read once, at startup: restart the app after renewing them, or
 vendors are refused once the old certificate expires.
+
+## OpenAthens sign in
+
+**Experimental: verified against OpenAthens' documentation only**, not against a live account.
+A library that subscribes to OpenAthens can let its patrons sign in there with their library
+account, so they reach the databases the library licenses through OpenAthens. Endpaper is an
+API connector in OpenAthens' terms: a patron without an OpenAthens session is sent to
+Endpaper, signs in, and Endpaper asks OpenAthens for a session for them.
+
+It exists only where patron accounts do: library mode, HTTPS, and not `AUTH_MODE=proxy`. A
+library needs an OpenAthens subscription that offers local directories: Compass does, and
+Connect offers only Entra and Google directories.
+
+In OpenAthens, add a connection of type API and enter as its callback address
+`https://<your Endpaper>/patron/openathens`; the settings card shows it in full. Then copy
+three values into **Settings**, **Lending**, **OpenAthens**:
+
+| Setting | Where OpenAthens shows it |
+|---|---|
+| Connection URI | The connection's details. It must be `https://login.openathens.net/api/v1/.../local-auth/session` exactly; any other address is refused, so the API key goes to OpenAthens alone |
+| Connection ID | The connection's details |
+| API key | Created under API keys with the Authentication API permission. Sealed with the [key](#the-key) and never shown again; left blank it keeps the stored one. Refused while the deployment has no key |
+
+**OpenAthens stays off until every setting is filled.** Until then the patron page says sign
+in is not offered.
+
+**OpenAthens is told a pseudonym of the patron and the name of their category, and nothing
+else**: never a name, card number or address. The first API key saved draws the key the
+pseudonyms are computed with; it stays here, so OpenAthens cannot turn a pseudonym back into
+the patron. Give categories their resources in OpenAthens by the `category` attribute. Name
+OpenAthens in the library's privacy notice, as a processor patrons' sign ins pass through.
+
+**Keep the encryption key with the backups.** Restored without it, the pseudonym key cannot be
+opened and OpenAthens reads as unconfigured; saving an API key then draws a new one, and every
+patron reaches OpenAthens as a new account, losing what publishers keep for them. The card
+warns before that save.
+
+A patron whose card has expired is refused. Fees do not change it, as for EZproxy. Each
+patron may start 30 sessions an hour
+([security](security.md#openathens-learns-a-pseudonym-and-a-category-and-nothing-else)).
 
 ## Logs
 

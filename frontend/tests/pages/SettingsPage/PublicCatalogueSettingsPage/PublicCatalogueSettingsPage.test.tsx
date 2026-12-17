@@ -469,6 +469,49 @@ describe("PublicCatalogueSettingsPage", () => {
     expect(write?.body).toEqual({ public_availability_enabled: true });
   });
 
+  it("switches new on the shelf off from its stored default", async () => {
+    settings({
+      library_mode: true,
+      public_catalogue_enabled: true,
+      public_catalogue_published: true,
+      public_new_arrivals_enabled: true,
+    });
+    render();
+    const toggle = await screen.findByRole("checkbox", {
+      name: "Show new on the shelf",
+    });
+    expect(toggle).toBeChecked();
+    await userEvent.click(toggle);
+
+    const write = api.calls.find((call) => call.method === "PUT");
+    expect(write?.body).toEqual({ public_new_arrivals_enabled: false });
+  });
+
+  it("switches new on the shelf off before the catalogue is published", async () => {
+    settings({
+      library_mode: true,
+      public_catalogue_enabled: false,
+      public_catalogue_published: false,
+      public_new_arrivals_enabled: true,
+    });
+    render();
+    const toggle = await screen.findByRole("checkbox", {
+      name: "Show new on the shelf",
+    });
+    expect(toggle).toBeEnabled();
+    await userEvent.click(toggle);
+
+    const write = api.calls.find((call) => call.method === "PUT");
+    expect(write?.body).toEqual({ public_new_arrivals_enabled: false });
+  });
+
+  it("cannot switch new on the shelf outside library mode", async () => {
+    render();
+    expect(
+      await screen.findByRole("checkbox", { name: "Show new on the shelf" }),
+    ).toBeDisabled();
+  });
+
   it("reads the stored rows, not the conjunction, for the switches", async () => {
     // A publish row stored true while library mode is off is treated as off by
     // the server. The screen still has to show it as stored, or an admin turns

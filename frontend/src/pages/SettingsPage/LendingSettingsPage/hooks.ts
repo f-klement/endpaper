@@ -4,9 +4,9 @@
  * Running the overdue digest by hand, the standing record of what each
  * channel last did, the circulation desk's policy and its statistics, the loan
  * terms each patron category borrows under and each collection lends under,
- * and the library's Readium LCP servers. The settings the cards read and
- * write are the shared admin record, which stays in the settings root's
- * `hooks.ts` because four routes need it.
+ * the library's Readium LCP servers and its OpenAthens connector. The
+ * settings the cards read and write are the shared admin record, which stays
+ * in the settings root's `hooks.ts` because four routes need it.
  */
 
 import { useState } from "react";
@@ -55,6 +55,11 @@ import {
   useSetLcpSettings,
   useTestLcpServers,
 } from "../../../api/generated/endpoints/lcp/lcp";
+import {
+  getGetOpenathensSettingsQueryKey,
+  useGetOpenathensSettings,
+  useSetOpenathensSettings,
+} from "../../../api/generated/endpoints/openathens/openathens";
 import { ApiError } from "../../../api/mutator";
 import type {
   CategoryTermsOut,
@@ -68,6 +73,8 @@ import type {
   LcpSettingsIn,
   LcpSettingsOut,
   LoanRuleIn,
+  OpenAthensSettingsIn,
+  OpenAthensSettingsOut,
   OverdueNotifyResult,
   PruneOut,
   OverdueSender,
@@ -731,4 +738,41 @@ export function useShelfKey({
       : getGetCellTermsQueryOptions(categoryId, collectionId, options),
   );
   return { answer: query.data, error: query.error };
+}
+
+export interface UseOpenAthensSettingsResult {
+  /** Undefined while it loads, outside library mode, and on a refusal, which `error` then carries. */
+  settings: OpenAthensSettingsOut | undefined;
+  save: (data: OpenAthensSettingsIn) => void;
+  isSaving: boolean;
+  /** The read's error, else the last save's. */
+  error: unknown;
+}
+
+/**
+ * The library's OpenAthens connector, read and written. Experimental.
+ *
+ * **Asked only in library mode**, for `useLcpSettings`'s reason. A save
+ * answers with the settings as stored, which replace the query's copy.
+ */
+export function useOpenAthensSettings(
+  libraryMode: boolean,
+): UseOpenAthensSettingsResult {
+  const queryClient = useQueryClient();
+  const query = useGetOpenathensSettings({
+    query: { enabled: libraryMode, retry: false },
+  });
+  const saving = useSetOpenathensSettings({
+    mutation: {
+      onSuccess: (stored: OpenAthensSettingsOut) =>
+        queryClient.setQueryData(getGetOpenathensSettingsQueryKey(), stored),
+    },
+  });
+
+  return {
+    settings: libraryMode ? query.data : undefined,
+    save: (data) => saving.mutate({ data }),
+    isSaving: saving.isPending,
+    error: (libraryMode ? query.error : null) ?? saving.error ?? null,
+  };
 }

@@ -217,13 +217,15 @@ export const OWNERSHIP_LABELS: Record<OwnershipStatus, MessageKey> = {
   [OwnershipStatus.unknown]: "ownership.unknown",
   [OwnershipStatus.withdrawn]: "ownership.withdrawn",
   [OwnershipStatus.lost]: "ownership.lost",
+  [OwnershipStatus.licensed]: "ownership.licensed",
 };
 
 /**
  * The order the ownerships are offered in on a book's own picker, for
- * `STATUS_ORDER`'s reason. Withdrawn and lost last: the answers a copy leaves the
- * shelf by. Lost is set and cleared only by its own verbs (ticket 844), so no
- * picker offers it.
+ * `STATUS_ORDER`'s reason. Withdrawn and lost after the shelf's answers: the
+ * ones a copy leaves the shelf by. Licensed last, as a copy that was never on
+ * it. Lost is set and cleared only by its own verbs (ticket 844), and licensed
+ * only by loading a record set (ticket 896), so no picker offers either.
  */
 export const OWNERSHIP_ORDER = everyOneOf<OwnershipStatus>()([
   OwnershipStatus.owned,
@@ -231,6 +233,7 @@ export const OWNERSHIP_ORDER = everyOneOf<OwnershipStatus>()([
   OwnershipStatus.unknown,
   OwnershipStatus.withdrawn,
   OwnershipStatus.lost,
+  OwnershipStatus.licensed,
 ]);
 
 /**
@@ -260,6 +263,7 @@ export const ORIGIN_LABELS: Record<RecordOrigin, MessageKey> = {
   [RecordOrigin.store_import]: "origin.store_import",
   [RecordOrigin.oai_harvest]: "origin.oai_harvest",
   [RecordOrigin.typed_catalogue]: "origin.typed_catalogue",
+  [RecordOrigin.record_set]: "origin.record_set",
 };
 
 /**

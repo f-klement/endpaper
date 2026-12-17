@@ -11,6 +11,7 @@ import LoginPage from "../pages/LoginPage";
 import PatronJoinPage from "../pages/PatronJoinPage";
 import PublicCataloguePage, {
   LegalPage,
+  NewArrivalsPage,
   NumbersPage,
   PublicBookPage,
 } from "../pages/PublicCataloguePage";
@@ -321,6 +322,7 @@ export default function AppRoutes({ user, mode, onSignIn }: AppRoutesProps) {
             everybody. */}
         <Route path="/catalogue" element={<PublicCataloguePage />} />
         <Route path="/catalogue/numbers" element={<NumbersPage />} />
+        <Route path="/catalogue/new" element={<NewArrivalsPage />} />
         <Route path="/catalogue/:id" element={<PublicBookPage />} />
         <Route path={`${LEGAL_PATH}/:page`} element={<LegalPage />} />
         {/* A signed in desk may open an invite or reset link to check it;

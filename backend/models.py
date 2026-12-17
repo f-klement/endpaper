@@ -110,6 +110,9 @@ from enums import (
     ReadwiseOutcome,
     RecordCharset,
     RecordOrigin,
+    RecordSetLoadKind,
+    RecordSetSerialisation,
+    RecordSetSource,
     RefusedRequestReason,
     ReplacementSource,
     RightsBasis,
@@ -1468,6 +1471,152 @@ class ImportBatch(Base):
     books_added: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
 
 
+#: A record set's name, as a collection's: a heading read down a list.
+RECORD_SET_NAME_MAX: Final = COLLECTION_NAME_MAX
+#: Room for `RecordSet.name_folded`, for `COLLECTION_KEY_MAX`'s reason.
+RECORD_SET_NAME_KEY_MAX: Final = RECORD_SET_NAME_MAX * 2
+#: Who ships the set, as free text: `OverDrive`, `Springer Nature`.
+RECORD_SET_VENDOR_MAX: Final = 120
+#: What the public record of a set Book says beside its links: who may use it and how.
+RECORD_SET_NOTE_MAX: Final = 1000
+#: A vendor's control number, `001` as the vendor wrote it (`books.record_set_key`).
+RECORD_SET_KEY_MAX: Final = 128
+#: A load file's name as it was sent or as it sits in the operator's folder.
+RECORD_SET_FILE_NAME_MAX: Final = 255
+#: A SHA-256 digest as lower case hex.
+SHA256_HEX: Final = 64
+
+#: **A Book is licensed exactly when it belongs to a set** (owner Q325), both
+#: ways, so no ownership edit and no restored archive makes a licensed Book
+#: outside a set or an owned copy inside one. `licensed` is a literal rather than
+#: an `_enum_check` list: one member, compared, not a list of them.
+LICENSED_IS_A_SETS_SQL: Final = f"(record_set_id IS NULL) = (ownership <> '{OwnershipStatus.LICENSED.value}')"
+
+#: **A set Book is nobody's, public, and of no harvest or file import**, as a
+#: harvested Book is (`HARVESTED_IS_NOBODYS_AND_PUBLIC_SQL`): the set is its
+#: actor. Kept apart from an import batch (lead default on ticket 896), so
+#: undoing a file import never trashes a vendor's record. Who may see it is the
+#: set's switches, read by `Shelf`, never `is_private`.
+RECORD_SET_IS_NOBODYS_SQL: Final = (
+    "record_set_id IS NULL OR (added_by_user_id IS NULL AND NOT is_private"
+    " AND harvest_id IS NULL AND import_batch_id IS NULL)"
+)
+
+
+class RecordSet(Base):
+    """A vendor's named set of licensed ebook records (ticket 896, owner Q209).
+
+    **The actor of its Books, as a harvest is of its own**: a set Book names
+    its set in `books.record_set_id` and has no adder. Each Book is matched by
+    `books.record_set_key`, the record's `001`, within its set only.
+
+    **Three switches, all off by default, and nested** (owner Q381): `published`
+    shows the set's Books in the public catalogue, and `sru` and `oai` each
+    hand them out at that door only while `published` is on
+    (`ck_record_sets_doors_nested`), so no machine door discloses a record the
+    library's own catalogue hides.
+
+    The name is unique case insensitively, on a stored fold, for
+    `Collection`'s reason; `fold_collection_name` is the one fold.
+    """
+
+    __tablename__ = "record_sets"
+    __table_args__ = (
+        Index("uq_record_sets_name_folded", "name_folded", unique=True),
+        CheckConstraint("published OR NOT (sru OR oai)", name="ck_record_sets_doors_nested"),
+        # A deleted set's id is never given to another, for `collections`'
+        # reason: a load row or an archive naming the old id would name the new set.
+        {"sqlite_autoincrement": True},
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    name: Mapped[str] = mapped_column(String(RECORD_SET_NAME_MAX), nullable=False)
+    name_folded: Mapped[str] = mapped_column(String(RECORD_SET_NAME_KEY_MAX), nullable=False)
+    vendor: Mapped[str | None] = mapped_column(String(RECORD_SET_VENDOR_MAX), nullable=True)
+    published: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="0")
+    sru: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="0")
+    oai: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="0")
+    public_note: Mapped[str | None] = mapped_column(String(RECORD_SET_NOTE_MAX), nullable=True)
+    # Provenance, like `Collection.created_by_user_id`, and read by nothing but
+    # the archive. Marked, so a read added later is refused by
+    # `TestProvenanceColumnsAreNeverRead` rather than cleared because the name
+    # is shared. Not indexed, for `harvests.run_by_user_id`'s reason: nothing
+    # queries by it.
+    created_by_user_id: Mapped[int | None] = mapped_column(
+        Integer,
+        ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
+        info={"provenance": "models.RecordSet"},
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
+
+    @validates("name")
+    def _fold_the_name(self, _key: str, name: str) -> str:
+        """Keep `name_folded` in step with every ORM write of `name`, as
+        `Collection._fold_the_name` does; `backup._fold_name` derives it for a
+        Core insert, keyed on the column."""
+        self.name_folded = fold_collection_name(name)
+        return name
+
+
+class RecordSetLoad(Base):
+    """One file read into a record set: its kind, where it came from, how far it got.
+
+    **`position` is the resume point** (owner Q382): a load is applied in
+    steps, each committing the records it reached, so a step cut short by its
+    time budget or a restart carries on from here. `file_sha256` is what a
+    continuation checks, so a changed file is never read on from a position
+    measured in another. `finished_at` is null on a load cut short, and such a
+    load withdraws nothing.
+
+    `run_by_user_id` is who pressed the button, an audit fact, as on `harvests`.
+    """
+
+    __tablename__ = "record_set_loads"
+    __table_args__ = (
+        CheckConstraint(_enum_check("kind", RecordSetLoadKind), name="ck_record_set_loads_kind"),
+        CheckConstraint(
+            _enum_check("serialisation", RecordSetSerialisation), name="ck_record_set_loads_serialisation"
+        ),
+        CheckConstraint(
+            _enum_check("charset", RecordCharset, nullable=True), name="ck_record_set_loads_charset"
+        ),
+        CheckConstraint(_enum_check("source", RecordSetSource), name="ck_record_set_loads_source"),
+        CheckConstraint(
+            "position >= 0 AND records_seen >= 0 AND added >= 0 AND updated >= 0"
+            " AND withdrawn >= 0 AND refused >= 0",
+            name="ck_record_set_loads_counts",
+        ),
+        {"sqlite_autoincrement": True},
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    # Indexed: "the loads of this set" is the set page's list, and the delete's cascade.
+    record_set_id: Mapped[int] = mapped_column(
+        Integer,
+        ForeignKey("record_sets.id", name="fk_record_set_loads_record_set_id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    kind: Mapped[RecordSetLoadKind] = mapped_column(String(10), nullable=False)
+    serialisation: Mapped[RecordSetSerialisation] = mapped_column(String(10), nullable=False)
+    # What an ISO 2709 file is converted from; null on MARCXML, whose text is
+    # already decoded, and where the leader is trusted.
+    charset: Mapped[RecordCharset | None] = mapped_column(String(10), nullable=True)
+    source: Mapped[RecordSetSource] = mapped_column(String(10), nullable=False)
+    file_name: Mapped[str] = mapped_column(String(RECORD_SET_FILE_NAME_MAX), nullable=False)
+    file_sha256: Mapped[str] = mapped_column(String(SHA256_HEX), nullable=False)
+    position: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    run_by_user_id: Mapped[int | None] = mapped_column(Integer, ForeignKey("users.id"), nullable=True)
+    started_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    records_seen: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    added: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    updated: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    withdrawn: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    refused: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+
+
 class Instance(Base):
     """What a Book is a copy of: the description every item of it shares.
 
@@ -1747,6 +1896,17 @@ class Book(Base):
         ),
         # `HARVESTED_IS_NOBODYS_AND_PUBLIC_SQL` says why.
         CheckConstraint(HARVESTED_IS_NOBODYS_AND_PUBLIC_SQL, name="ck_books_harvested_is_nobodys_and_public"),
+        # A set Book is matched by its key, so it carries one, and only a set Book does.
+        CheckConstraint(
+            "(record_set_id IS NULL) = (record_set_key IS NULL)", name="ck_books_record_set_keyed"
+        ),
+        # `LICENSED_IS_A_SETS_SQL` and `RECORD_SET_IS_NOBODYS_SQL` say why.
+        CheckConstraint(LICENSED_IS_A_SETS_SQL, name="ck_books_licensed_is_a_sets"),
+        CheckConstraint(RECORD_SET_IS_NOBODYS_SQL, name="ck_books_record_set_is_nobodys"),
+        # **One Book per record of a set, over every row, trashed included**, so
+        # a record the vendor withdrew and licenses again restores the Book it
+        # had rather than adding a second. Also the index a set's Books are read by.
+        Index("uq_books_record_set_key", "record_set_id", "record_set_key", unique=True),
         # **A deleted Book's id is never given to another Book.** Without it
         # SQLite gives an insert `max(rowid) + 1`, so a merge deleting the
         # highest id Book handed its id to the next Book created, and an import
@@ -1988,6 +2148,19 @@ class Book(Base):
     harvested_identifier: Mapped[str | None] = mapped_column(
         String(HARVESTED_IDENTIFIER_MAX), nullable=True, index=True
     )
+    # The vendor's record set this licensed ebook belongs to, and null on every
+    # other row (`RecordSet`). **Restricted on delete**: a set is deleted only
+    # once its Books are purged, so a delete never strands a licensed Book
+    # outside a set, which `ck_books_licensed_is_a_sets` would refuse anyway.
+    # Read through `uq_books_record_set_key`, whose leading column it is.
+    record_set_id: Mapped[int | None] = mapped_column(
+        Integer,
+        ForeignKey("record_sets.id", name="fk_books_record_set_id", ondelete="RESTRICT"),
+        nullable=True,
+    )
+    # The record's `001` as the vendor wrote it: what a load matches within the
+    # set, and only there, since two vendors' numbers can collide.
+    record_set_key: Mapped[str | None] = mapped_column(String(RECORD_SET_KEY_MAX), nullable=True)
 
     # When this book was moved to the trash, or null while it is on the shelf.
     #
@@ -2654,6 +2827,9 @@ class Patron(Base):
     """
 
     __tablename__ = "patrons"
+    # Never reused: the OpenAthens pseudonym is a digest of the id, so a reused
+    # id would hand a new patron an erased one's account there (`f916c2a4e6b8`).
+    __table_args__ = ({"sqlite_autoincrement": True},)
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
     card_number: Mapped[str] = mapped_column(

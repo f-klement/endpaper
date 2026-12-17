@@ -1,5 +1,5 @@
 """Tests for backend/routers/books.py: a copy marked lost or found on the book
-page, and the ownership edits that refuse lost (ticket 844)."""
+page, and the ownership edits that refuse lost (ticket 844) or licensed (ticket 896)."""
 
 from collections.abc import Callable, Iterator
 from typing import cast
@@ -14,6 +14,7 @@ from enums import OwnershipStatus
 from models import Book, TallyMonth, User
 from routers import books as books_module
 from schemas.book import OwnershipUpdate
+from tests.helpers import licensed
 from tests.routers.test_books_bulk import bulk
 from tests.routers.test_loans import library_mode
 
@@ -134,6 +135,49 @@ class TestAnOwnershipEditRefusesLost:
         assert (_ownership(db, shelved), _ownership(db, lost)) == (
             OwnershipStatus.OWNED,
             OwnershipStatus.LOST,
+        )
+
+
+class TestAnOwnershipEditRefusesLicensed:
+    """Ticket 896, owner Q325: a Book is licensed exactly when it belongs to a
+    record set, so no ownership edit sets or clears it."""
+
+    def _patch(self, client, admin, book: dict, wanted: str):
+        return client.patch(
+            f"/api/books/{book['id']}/ownership", json={"ownership": wanted}, headers=admin["headers"]
+        )
+
+    def test_the_book_page_does_not_set_licensed(self, client, admin, make_book, db):
+        book = make_book(admin["headers"])
+        res = self._patch(client, admin, book, "licensed")
+        assert (res.status_code, res.json()["detail"]["code"]) == (409, books_module.LICENSED_BY_LOAD)
+        assert _ownership(db, book) == OwnershipStatus.OWNED
+
+    @pytest.mark.parametrize("wanted", ["owned", "not_owned", "unknown", "withdrawn"])
+    def test_the_book_page_does_not_clear_licensed(self, client, admin, make_book, db, wanted):
+        book = make_book(admin["headers"])
+        licensed(db, book["id"])
+        res = self._patch(client, admin, book, wanted)
+        assert (res.status_code, res.json()["detail"]["code"]) == (409, books_module.LICENSED_BY_LOAD)
+        assert _ownership(db, book) == OwnershipStatus.LICENSED
+
+    def test_the_bulk_verb_does_not_set_licensed(self, client, admin, make_book, db):
+        book = make_book(admin["headers"])
+        res = bulk(client, admin["headers"], [book["id"]], "set_ownership", "licensed")
+        assert (res.status_code, res.json()["detail"]["code"]) == (409, books_module.LICENSED_BY_LOAD)
+        assert _ownership(db, book) == OwnershipStatus.OWNED
+
+    def test_the_bulk_verb_refuses_a_selection_holding_a_licensed_copy_and_writes_none(
+        self, client, admin, make_book, db
+    ):
+        shelved = make_book(admin["headers"])
+        vendors = make_book(admin["headers"])
+        licensed(db, vendors["id"])
+        res = bulk(client, admin["headers"], [shelved["id"], vendors["id"]], "set_ownership", "not_owned")
+        assert (res.status_code, res.json()["detail"]["code"]) == (409, books_module.LICENSED_BY_LOAD)
+        assert (_ownership(db, shelved), _ownership(db, vendors)) == (
+            OwnershipStatus.OWNED,
+            OwnershipStatus.LICENSED,
         )
 
 

@@ -62,4 +62,5 @@ export const RecordOrigin = {
   store_import: "store_import",
   oai_harvest: "oai_harvest",
   typed_catalogue: "typed_catalogue",
+  record_set: "record_set",
 } as const;

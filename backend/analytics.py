@@ -1777,6 +1777,7 @@ _ORIGIN_KINDS: Final[Mapping[RecordOrigin, str]] = MappingProxyType(
         RecordOrigin.STORE_IMPORT: "import",
         RecordOrigin.OAI_HARVEST: "harvest",
         RecordOrigin.TYPED_CATALOGUE: "typed_catalogue",
+        RecordOrigin.RECORD_SET: "import",
     }
 )
 

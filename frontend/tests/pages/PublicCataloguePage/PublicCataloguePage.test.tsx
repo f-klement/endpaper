@@ -715,6 +715,26 @@ describe("PublicCataloguePage", () => {
       ).toHaveAttribute("href", "/catalogue/numbers");
     });
 
+    it("links new on the shelf while the library publishes it", async () => {
+      api.on("/api/settings/features", {
+        body: {
+          default_locale: "en",
+          goodreads_lookup_enabled: false,
+          library_mode: true,
+          public_catalogue_published: true,
+          public_new_arrivals_shown: true,
+        },
+      });
+      renderWithProviders(
+        <SignedOutCatalogue>
+          <PublicCataloguePage />
+        </SignedOutCatalogue>,
+      );
+      expect(
+        await screen.findByRole("link", { name: "New on the shelf" }),
+      ).toHaveAttribute("href", "/catalogue/new");
+    });
+
     it("links no library in numbers while it is not published", async () => {
       renderWithProviders(
         <SignedOutCatalogue>
@@ -724,6 +744,27 @@ describe("PublicCataloguePage", () => {
       await screen.findByRole("link", { name: "Set up this device" });
       expect(
         screen.queryByRole("link", { name: "The library in numbers" }),
+      ).not.toBeInTheDocument();
+    });
+
+    it("links no new on the shelf while it is switched off", async () => {
+      api.on("/api/settings/features", {
+        body: {
+          default_locale: "en",
+          goodreads_lookup_enabled: false,
+          library_mode: true,
+          public_catalogue_published: true,
+          public_new_arrivals_shown: false,
+        },
+      });
+      renderWithProviders(
+        <SignedOutCatalogue>
+          <PublicCataloguePage />
+        </SignedOutCatalogue>,
+      );
+      await screen.findByRole("link", { name: "Set up this device" });
+      expect(
+        screen.queryByRole("link", { name: "New on the shelf" }),
       ).not.toBeInTheDocument();
     });
 

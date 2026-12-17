@@ -26,6 +26,7 @@ import {
   useGetPublicBook,
   useGetPublicNumbers,
   useListPublicBooksInfinite,
+  useListPublicNewArrivals,
   useListPublicNumberYears,
 } from "../../api/generated/endpoints/public/public";
 import {
@@ -267,6 +268,27 @@ export function usePublicNumbers(
     numbers: numbers.data,
     isMissing: isNotFound(years.error) || isNotFound(numbers.error),
   };
+}
+
+export interface UsePublicNewArrivalsResult {
+  /** The newest titles, newest first, once read. */
+  books: LibraryBookOut[] | undefined;
+  /** The route answered 404: the switch is off or nothing is published. */
+  isMissing: boolean;
+}
+
+/**
+ * "New on the shelf" (ticket 883): the latest titles the catalogue shows.
+ * Asks nothing while `shown` is false, which is the server's own
+ * `public_new_arrivals_shown`.
+ */
+export function usePublicNewArrivals(
+  shown: boolean,
+): UsePublicNewArrivalsResult {
+  const result = useListPublicNewArrivals({
+    query: { enabled: shown, retry: false, staleTime: 60_000 },
+  });
+  return { books: result.data, isMissing: isNotFound(result.error) };
 }
 
 /**

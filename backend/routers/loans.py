@@ -340,10 +340,15 @@ WITHDRAWN: Final = "withdrawn"
 #: the shelf, and a desk return finds it rather than a lend.
 LOST: Final = "lost"
 
+#: The same for a vendor's licensed ebook (`OwnershipStatus.LICENSED`, ticket
+#: 896): there is no copy to lend, only the vendor's link (owner Q209).
+LICENSED: Final = "licensed"
+
 #: What each copy off the shelf is refused a loan with, at every lending door.
 _OFF_THE_SHELF: Final = {
     OwnershipStatus.WITHDRAWN: ("A withdrawn copy is not lent.", WITHDRAWN),
     OwnershipStatus.LOST: ("A lost copy is not lent. Scan it back in at the desk once it is found.", LOST),
+    OwnershipStatus.LICENSED: ("A licensed ebook is not lent: it is read at the vendor's link.", LICENSED),
 }
 
 
@@ -532,6 +537,14 @@ def _refuse_to_lend(
     # First, as the desk always refused it: a borrower at the limit gets the
     # same answer whichever copy is scanned.
     passed = _refuse_past_the_limit(payload, terms, db, current_user)
+    # Before the digital check, since a licensed ebook is a file too and its
+    # holder is a vendor nobody can ask (ticket 896): without this order it
+    # reads `digital_copy`, "request it from its holder". A withdrawn or lost
+    # ebook reads its own code for the same reason. Before the willingness
+    # check, which would otherwise ask for an acknowledgement that cannot make
+    # the loan possible.
+    _refuse_off_the_shelf(book)
+
     # Refused outright, unlike `lending = never`: there is nothing to return,
     # so a loan would stay open for ever. Only a **new** loan is refused; one
     # recorded before this rule still closes through `return_loan`.
@@ -543,10 +556,6 @@ def _refuse_to_lend(
                 "code": DIGITAL_COPY,
             },
         )
-
-    # Before the willingness check, which would otherwise ask for an
-    # acknowledgement that cannot make the loan possible.
-    _refuse_off_the_shelf(book)
 
     # A copy on a restricted shelf: refused outright, by anybody and before
     # the once refusal, for `RESTRICTED`'s reason.
@@ -742,7 +751,7 @@ def _refuse_an_unknown_borrower(payload: LoanCreate, db: Session, current_user: 
 
 
 def _refuse_off_the_shelf(book: Book) -> None:
-    """A 409 for a withdrawn or a lost copy, each with its own code (`_OFF_THE_SHELF`)."""
+    """A 409 for a withdrawn, lost or licensed copy, each with its own code (`_OFF_THE_SHELF`)."""
     refused = _OFF_THE_SHELF.get(book.ownership)
     if refused is not None:
         message, code = refused

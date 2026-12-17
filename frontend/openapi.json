@@ -7200,6 +7200,11 @@
             "title": "Public Catalogue Published",
             "type": "boolean"
           },
+          "public_new_arrivals_shown": {
+            "default": false,
+            "title": "Public New Arrivals Shown",
+            "type": "boolean"
+          },
           "public_numbers_shown": {
             "default": false,
             "title": "Public Numbers Shown",
@@ -12812,6 +12817,106 @@
         "title": "OpenAccessRunOut",
         "type": "object"
       },
+      "OpenAthensSessionIn": {
+        "description": "The `returnData` OpenAthens sent the patron's page with, relayed unread.",
+        "properties": {
+          "return_data": {
+            "maxLength": 8192,
+            "minLength": 1,
+            "title": "Return Data",
+            "type": "string"
+          }
+        },
+        "required": [
+          "return_data"
+        ],
+        "title": "OpenAthensSessionIn",
+        "type": "object"
+      },
+      "OpenAthensSessionOut": {
+        "description": "Where the patron's browser goes next: OpenAthens' session initiator, an https address.",
+        "properties": {
+          "session_initiator_url": {
+            "title": "Session Initiator Url",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_initiator_url"
+        ],
+        "title": "OpenAthensSessionOut",
+        "type": "object"
+      },
+      "OpenAthensSettingsIn": {
+        "description": "The connector's settings, written whole but for the API key.\n\nExperimental: verified against OpenAthens' documentation only. An empty\nfield is a clear. `api_key` absent keeps the stored one, and \"\" clears it.\nThe Connection URI is refused unless it is OpenAthens' own session address.",
+        "properties": {
+          "api_key": {
+            "anyOf": [
+              {
+                "maxLength": 255,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Api Key"
+          },
+          "connection_id": {
+            "default": "",
+            "maxLength": 255,
+            "title": "Connection Id",
+            "type": "string"
+          },
+          "connection_uri": {
+            "default": "",
+            "maxLength": 2048,
+            "title": "Connection Uri",
+            "type": "string"
+          }
+        },
+        "title": "OpenAthensSettingsIn",
+        "type": "object"
+      },
+      "OpenAthensSettingsOut": {
+        "description": "The connector's settings as stored, without the API key, and whether it is configured.\n\nExperimental: verified against OpenAthens' documentation only.\n`configured` is `openathens.connection_in_force` answering: every field filled, in\nlibrary mode.",
+        "properties": {
+          "api_key_unreadable": {
+            "title": "Api Key Unreadable",
+            "type": "boolean"
+          },
+          "configured": {
+            "title": "Configured",
+            "type": "boolean"
+          },
+          "connection_id": {
+            "title": "Connection Id",
+            "type": "string"
+          },
+          "connection_uri": {
+            "title": "Connection Uri",
+            "type": "string"
+          },
+          "has_api_key": {
+            "title": "Has Api Key",
+            "type": "boolean"
+          },
+          "pseudonym_key_unreadable": {
+            "title": "Pseudonym Key Unreadable",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "connection_uri",
+          "connection_id",
+          "has_api_key",
+          "api_key_unreadable",
+          "pseudonym_key_unreadable",
+          "configured"
+        ],
+        "title": "OpenAthensSettingsOut",
+        "type": "object"
+      },
       "OpenCopyOut": {
         "description": "Where Unpaywall says the best free legal copy is, in its own words.\n\n`license`, `host_type` and `version` are Unpaywall's vocabulary, passed on\nso a member can judge the copy before accepting it: `cc-by`, `publisher`\nor `repository`, `publishedVersion` or an earlier one. Any may be None.",
         "properties": {
@@ -12995,13 +13100,14 @@
         "type": "string"
       },
       "OwnershipStatus": {
-        "description": "Whether a book is physically on the shelf.\n\nDeliberately separate from ReadStatus, which is about a person, not an\nobject. \"I have read this\" and \"we own a copy of this\" are independent\nclaims: a library borrowing is read but not owned, and an unread gift is\nowned but not read. Conflating them is what makes an imported reading\nhistory look like a catalogue of possessions.\n\nUNKNOWN exists because a Goodreads export cannot answer the question at\nall. Defaulting those rows to OWNED would assert something nobody checked;\ndefaulting them to NOT_OWNED would be an equally unfounded guess. So they\narrive unverified and wait to be confirmed.\n\nWITHDRAWN is a copy the library held and has taken out of stock. It is no\nlonger on the shelf, so it is not lent and not expected at a stocktake,\nbut unlike NOT_OWNED it was once here, and its record says so.\n\nLOST is a copy that left the shelf without the library choosing it: a loan\ndeclared lost, or a copy a stocktake could not find (ticket 844, owner\nQ182). Every reader of WITHDRAWN reads it the same way, except that a desk\nreturn resolves it, since a lost copy may come back. Only `lending.lose`\nand `lending.find` set or clear it, for the declare, mark and found verbs;\na plain ownership edit refuses it either way.",
+        "description": "Whether a book is physically on the shelf.\n\nDeliberately separate from ReadStatus, which is about a person, not an\nobject. \"I have read this\" and \"we own a copy of this\" are independent\nclaims: a library borrowing is read but not owned, and an unread gift is\nowned but not read. Conflating them is what makes an imported reading\nhistory look like a catalogue of possessions.\n\nUNKNOWN exists because a Goodreads export cannot answer the question at\nall. Defaulting those rows to OWNED would assert something nobody checked;\ndefaulting them to NOT_OWNED would be an equally unfounded guess. So they\narrive unverified and wait to be confirmed.\n\nWITHDRAWN is a copy the library held and has taken out of stock. It is no\nlonger on the shelf, so it is not lent and not expected at a stocktake,\nbut unlike NOT_OWNED it was once here, and its record says so.\n\nLOST is a copy that left the shelf without the library choosing it: a loan\ndeclared lost, or a copy a stocktake could not find (ticket 844, owner\nQ182). Every reader of WITHDRAWN reads it the same way, except that a desk\nreturn resolves it, since a lost copy may come back. Only `lending.lose`\nand `lending.find` set or clear it, for the declare, mark and found verbs;\na plain ownership edit refuses it either way.\n\nLICENSED is a vendor's record the library licenses rather than holds: an\nebook of a record set (ticket 896, owner Q209 and Q325). It is no copy, so\nit is never lent, counted, labelled or expected at a stocktake. A Book is\nlicensed exactly when it belongs to a set (`ck_books_licensed_is_a_sets`),\nso only a set's load sets it, and every ownership edit refuses it both ways.\nNot `RightsBasis.LICENSED`, a file the library holds and may lend: the same\nword for the opposite answer (GLOSSARY.md, *Licensed ebook*).",
         "enum": [
           "owned",
           "not_owned",
           "unknown",
           "withdrawn",
-          "lost"
+          "lost",
+          "licensed"
         ],
         "title": "OwnershipStatus",
         "type": "string"
@@ -19144,7 +19250,8 @@
           "calibre_import",
           "store_import",
           "oai_harvest",
-          "typed_catalogue"
+          "typed_catalogue",
+          "record_set"
         ],
         "title": "RecordOrigin",
         "type": "string"
@@ -20198,7 +20305,7 @@
         "type": "string"
       },
       "RightsBasis": {
-        "description": "Why a library may lend one file it holds: the four answers the law leaves.\n\nIn the EU a file has no first sale, so buying one gives no right to lend it,\nand Germany has no statutory e lending right. What remains is a work nobody\nholds rights in, one whose licence is open, the library's own work, and a\nfile whose licence permits lending. Each is attested by the admin who sets\nit; `digital_copies` derives how many may borrow at once from it.",
+        "description": "Why a library may lend one file it holds: the four answers the law leaves.\n\nIn the EU a file has no first sale, so buying one gives no right to lend it,\nand Germany has no statutory e lending right. What remains is a work nobody\nholds rights in, one whose licence is open, the library's own work, and a\nfile whose licence permits lending. Each is attested by the admin who sets\nit; `digital_copies` derives how many may borrow at once from it.\n\nLICENSED is not `OwnershipStatus.LICENSED`, a vendor's record that is never\nlent: the same word for the opposite answer (GLOSSARY.md, *Licensed ebook*).",
         "enum": [
           "public_domain",
           "open_licence",
@@ -20760,6 +20867,16 @@
             "title": "Open Access Email",
             "type": "string"
           },
+          "openathens_api_key_preview": {
+            "default": "",
+            "title": "Openathens Api Key Preview",
+            "type": "string"
+          },
+          "openathens_pseudonym_key_preview": {
+            "default": "",
+            "title": "Openathens Pseudonym Key Preview",
+            "type": "string"
+          },
           "overdue_in_app_enabled": {
             "default": true,
             "title": "Overdue In App Enabled",
@@ -20852,6 +20969,11 @@
           "public_catalogue_published": {
             "default": false,
             "title": "Public Catalogue Published",
+            "type": "boolean"
+          },
+          "public_new_arrivals_enabled": {
+            "default": true,
+            "title": "Public New Arrivals Enabled",
             "type": "boolean"
           },
           "public_numbers_enabled": {
@@ -21441,6 +21563,17 @@
               }
             ],
             "title": "Public Catalogue Indexing Enabled"
+          },
+          "public_new_arrivals_enabled": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Public New Arrivals Enabled"
           },
           "public_numbers_enabled": {
             "anyOf": [
@@ -32770,7 +32903,7 @@
     },
     "/api/books/{book_id}/ownership": {
       "patch": {
-        "description": "Say whether this copy is on the shelf.\n\n**Withdrawing a copy that is out is a 409** carrying `code: copy_on_loan`:\nthe desk reads only owned copies, so a withdrawn copy on loan could no\nlonger be scanned back in. Return it first.\n\n**Setting or clearing `lost` is a 409** carrying `code: lost_by_verb`,\nsave withdrawing a lost copy: `_refuse_lost_by_verb` says why. An edit\nracing a declare, a mark or a find is the 409 `_edit_ownership` answers.",
+        "description": "Say whether this copy is on the shelf.\n\n**Withdrawing a copy that is out is a 409** carrying `code: copy_on_loan`:\nthe desk reads only owned copies, so a withdrawn copy on loan could no\nlonger be scanned back in. Return it first.\n\n**Setting or clearing `lost` is a 409** carrying `code: lost_by_verb`,\nsave withdrawing a lost copy: `_refuse_lost_by_verb` says why. An edit\nracing a declare, a mark or a find is the 409 `_edit_ownership` answers.\n\n**Setting or clearing `licensed` is a 409** carrying `code:\nlicensed_by_load`: `_refuse_licensed_by_load` says why.",
         "operationId": "set_ownership",
         "parameters": [
           {
@@ -35593,7 +35726,7 @@
     },
     "/api/digital-loans/books/{book_id}": {
       "post": {
-        "description": "Borrow this Book's file until the loan period ends.\n\nThe answer carries the download link; where mail is set up and the\naccount's address is verified, a mail points the borrower to the Book.\n**409**, writing nothing, with the code `not_lendable`, `withdrawn`,\n`restricted`, `already_borrowed`, `all_copies_out` or `cannot_be_marked`.",
+        "description": "Borrow this Book's file until the loan period ends.\n\nThe answer carries the download link; where mail is set up and the\naccount's address is verified, a mail points the borrower to the Book.\n**409**, writing nothing, with the code `not_lendable`, `withdrawn`, `lost`,\n`licensed`, `restricted`, `reading_room`, `already_borrowed`, `all_copies_out`\nor `cannot_be_marked`.",
         "operationId": "borrow_digital_copy",
         "parameters": [
           {
@@ -44503,6 +44636,138 @@
         ]
       }
     },
+    "/api/openathens/settings": {
+      "get": {
+        "description": "The OpenAthens settings, without the API key.\n\nExperimental: verified against OpenAthens' documentation only.",
+        "operationId": "get_openathens_settings",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpenAthensSettingsOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Not Found"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "Get Openathens Settings",
+        "tags": [
+          "openathens"
+        ]
+      },
+      "put": {
+        "description": "Replace the OpenAthens settings, the API key only when sent, and answer them as stored.\n\nExperimental: verified against OpenAthens' documentation only. **422** for\na Connection URI that is not OpenAthens' own session address. **409** for\nan API key with no encryption key to seal it with, as every stored secret.\nThe first API key draws the pseudonym key; one already readable is kept, so\na patron's pseudonym stays the same while the API key changes.",
+        "operationId": "set_openathens_settings",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OpenAthensSettingsIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpenAthensSettingsOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "Set Openathens Settings",
+        "tags": [
+          "openathens"
+        ]
+      }
+    },
     "/api/patron-records/{patron_id}": {
       "get": {
         "description": "One patron's record for staff: the desk's fields, open loans, the loan\nhistory retention keeps, what is owed, and the staff notes.\n\n**No contact and the card's last four alone**, whoever asks (Q132): an\nadmin reads those on `GET /api/patrons/{patron_id}`. A loan over a copy the\nviewer may not see is listed with no title and no Book id, and a refused\ntyped card request under a title they may not see with no title.",
@@ -46735,6 +47000,83 @@
         "summary": "Patron Set Notices",
         "tags": [
           "patron"
+        ]
+      }
+    },
+    "/api/patron/openathens/session": {
+      "post": {
+        "description": "Sign the patron in to OpenAthens, and answer where to send the browser.\n\nExperimental: verified against OpenAthens' documentation only. Sends\nOpenAthens a pseudonym of the patron and the name of their category, and\nnothing else (owner, Q380). **404** while OpenAthens is not configured,\n**403** for an expired card, by the validation door's rule (the fee block\nis no bar), **502** when OpenAthens refuses or does not answer. **429**\npast `ratelimit.OPENATHENS_SESSION_LIMIT`, counted first, so a looped ask\ncannot spend the library's API key at OpenAthens.",
+        "operationId": "start_openathens_session",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OpenAthensSessionIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpenAthensSessionOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "Start Openathens Session",
+        "tags": [
+          "openathens"
         ]
       }
     },
@@ -50490,6 +50832,43 @@
           }
         },
         "summary": "Whether a published record is on the shelf or on loan",
+        "tags": [
+          "public",
+          "public"
+        ]
+      }
+    },
+    "/api/public/new": {
+      "get": {
+        "description": "The latest `NEW_ON_THE_SHELF` titles a stranger may read, newest first (owner, Q385).\n\n**Ordered by `Book.id`, never by `added_at`**: the published id is the\ninsert order, which `docs/decisions.md` records as an accepted disclosure.\nThe list makes two of its readings cheaper, both accepted there: the top\nrow gives `max(id)` in one request, and polling dates each arrival to the\npoll interval. `added_at` stays withheld and `PublicBookSort` stays\nclosed. No date is on the payload, which is the catalogue's own `LibraryBookOut`.\n\nA title once, by the row `one_per_title` chooses for it, as the listing\nhas: a later copy of an older title neither repeats nor lifts it. A request\ncosts one catalogue page, its discarded count included.",
+        "operationId": "list_public_new_arrivals",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/LibraryBookOut"
+                  },
+                  "title": "Response List Public New Arrivals",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Not Found"
+          }
+        },
+        "summary": "The titles most recently added to the published catalogue",
         "tags": [
           "public",
           "public"

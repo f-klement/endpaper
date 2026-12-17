@@ -39,6 +39,8 @@
 - A book can carry a contents note, read from a MARC record's 505 (or a UNIMARC 327) on import and lookup, shown on the book page and the public catalogue record, written back on MARC export, and filled by a metadata refresh, which never clears it. The search on the shelf, the public catalogue, the visit page, the stocktake and hold searches, and SRU's bare term also find a book by its contents note. A book's description on the member book page keeps its line breaks, as the public page's does. SRU: a bare term now costs 11 of a query's 64 units, so a query holds at most five bare terms where it held twenty one; a phrase under `=` is one term, `any` or `all` make each word one, and `explain` states the count.
 - In library mode, an opt in public page, the library in numbers, shows each ended year's totals from the yearly return: the ISO 2789 core figures, never a title, a patron or money, with fewer than five active users read as "fewer than 5". It has its own switch under the public catalogue settings, and a change to an ended year's figures shows there within five minutes.
 - The MARC import reads ISO 2709 (`.mrc`) files as well as MARCXML, converted through the YAZ library the image already ships, with a character set override for records whose leader says the wrong thing.
+- In library mode, a published catalogue gains a new on the shelf page listing the 24 titles added most recently, with no date, linked from the catalogue footer and on by default; an admin turns it off under the public catalogue settings.
+- Experimental OpenAthens sign in for library patrons, through OpenAthens' API connector: a patron signs in with their library account, and OpenAthens is told a pseudonym and the patron's category, nothing else.
 
 ## v0.23.0
 

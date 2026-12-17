@@ -124,6 +124,9 @@ _STORED_BOOL: Final[dict[str, SettingKey]] = {
     # Whether the public catalogue shows each closed year's totals. Stored
     # whatever the publish state: `settings_store.numbers_are_published` reads both.
     "public_numbers_enabled": SettingKey.PUBLIC_NUMBERS_ENABLED,
+    # Whether the public catalogue lists its newest titles. Stored whatever the
+    # publish state: `settings_store.new_arrivals_are_published` reads both.
+    "public_new_arrivals_enabled": SettingKey.PUBLIC_NEW_ARRIVALS_ENABLED,
     # The library page's vocabulary offer, put away for the installation.
     "vocabulary_offer_dismissed": SettingKey.VOCABULARY_OFFER_DISMISSED,
     # Whether a book's heading field offers headings from the local vocabulary
@@ -320,6 +323,10 @@ def _read_settings(db: DbSession) -> SettingsOut:
     mail_password = settings_store.in_force_if_readable(db, SettingKey.MAIL_PASSWORD, encryption_key)
     telegram_token = settings_store.in_force_if_readable(db, SettingKey.TELEGRAM_BOT_TOKEN, encryption_key)
     lcp_password = settings_store.in_force_if_readable(db, SettingKey.LCP_CREDENTIAL, encryption_key)
+    openathens_key = settings_store.in_force_if_readable(db, SettingKey.OPENATHENS_API_KEY, encryption_key)
+    pseudonym_key = settings_store.in_force_if_readable(
+        db, SettingKey.OPENATHENS_PSEUDONYM_KEY, encryption_key
+    )
     # The stored list with this library's forks over it, so each row shows the
     # bound in force and whether it is edited. `forks.with_forks` reads none
     # outside library mode.
@@ -366,6 +373,8 @@ def _read_settings(db: DbSession) -> SettingsOut:
         telegram_chat_id=settings_store.in_force(db, SettingKey.TELEGRAM_CHAT_ID),
         telegram_chat_id_from_env=settings_store.is_from_env(SettingKey.TELEGRAM_CHAT_ID),
         lcp_password_preview=settings_store.mask(lcp_password),
+        openathens_api_key_preview=settings_store.mask(openathens_key),
+        openathens_pseudonym_key_preview=settings_store.mask(pseudonym_key),
         overdue_in_app_enabled=settings_store.get_bool(db, SettingKey.OVERDUE_IN_APP_ENABLED),
         overdue_patron_mail_enabled=settings_store.get_bool(db, SettingKey.OVERDUE_PATRON_MAIL_ENABLED),
         pickup_patron_mail_enabled=settings_store.get_bool(db, SettingKey.PICKUP_PATRON_MAIL_ENABLED),
@@ -397,6 +406,7 @@ def _read_settings(db: DbSession) -> SettingsOut:
         link_resolver_url=settings_store.get_raw(db, SettingKey.LINK_RESOLVER_URL),
         public_availability_enabled=settings_store.get_bool(db, SettingKey.PUBLIC_AVAILABILITY_ENABLED),
         public_numbers_enabled=settings_store.get_bool(db, SettingKey.PUBLIC_NUMBERS_ENABLED),
+        public_new_arrivals_enabled=settings_store.get_bool(db, SettingKey.PUBLIC_NEW_ARRIVALS_ENABLED),
         card_shows_valid_until=settings_store.get_bool(db, SettingKey.CARD_SHOWS_VALID_UNTIL),
         print_labels_at_accession=settings_store.get_bool(db, SettingKey.PRINT_LABELS_AT_ACCESSION),
         print_card_at_issue=settings_store.get_bool(db, SettingKey.PRINT_CARD_AT_ISSUE),
@@ -450,6 +460,7 @@ def get_feature_flags(request: Request, db: DbSession) -> FeatureFlagsOut:
         public_catalogue_published=settings_store.public_catalogue_is_published(db),
         public_availability_shown=settings_store.availability_is_shown(db),
         public_numbers_shown=settings_store.numbers_are_published(db),
+        public_new_arrivals_shown=settings_store.new_arrivals_are_published(db),
         # The predicate every patron route gates on, so the desk offers an
         # invite exactly where one would be answered.
         patron_accounts_offered=patron_access.offered(db, secure=request_is_https(request)),

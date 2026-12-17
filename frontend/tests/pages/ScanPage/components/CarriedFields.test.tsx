@@ -47,6 +47,13 @@ describe("CarriedFields", () => {
     ).toBeInTheDocument();
   });
 
+  it("offers no licensed ownership, which creating a copy refuses", () => {
+    renderFields();
+    expect(
+      screen.queryByRole("option", { name: "Licensed ebook" }),
+    ).not.toBeInTheDocument();
+  });
+
   it("clears the collection to none", async () => {
     const { onChange } = renderFields();
     await userEvent.selectOptions(

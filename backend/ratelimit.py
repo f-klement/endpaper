@@ -157,6 +157,14 @@ PATRON_LIST_LIMIT = RateLimit(max_attempts=120, window_seconds=3600)
 # hour bounds how fast one session can fill the Maintain page's list.
 RECORD_REPORT_LIMIT = RateLimit(max_attempts=5, window_seconds=3600)
 
+# A signed in patron starting an OpenAthens session (ticket 916), every ask
+# counted before the outbound call, sent or refused. **Keyed on the patron**,
+# for the join's reason. Each ask is one POST to OpenAthens under the library's
+# own API key, and OpenAthens may throttle or suspend a key that is looped,
+# which takes OpenAthens away from every patron. Thirty an hour is generous: a
+# session lasts hours, and a patron reaches the page a few times a day.
+OPENATHENS_SESSION_LIMIT = RateLimit(max_attempts=30, window_seconds=3600)
+
 # A card number typed at a Lectern to ask for a title (Q131), every ask counted
 # before any lookup, so the count says nothing about the card. Four counters,
 # the three of section 6 of the third design of ticket 825 and the owner's cap
@@ -789,6 +797,8 @@ patron_request_limiter = SlidingWindowLimiter(PATRON_REQUEST_LIMIT)
 patron_list_limiter = SlidingWindowLimiter(PATRON_LIST_LIMIT)
 # A signed in patron's reports of a problem with a record, keyed `patron:<id>`.
 record_report_limiter = SlidingWindowLimiter(RECORD_REPORT_LIMIT)
+# A signed in patron's OpenAthens sessions, keyed `patron:<id>`.
+openathens_session_limiter = SlidingWindowLimiter(OPENATHENS_SESSION_LIMIT)
 # A Lectern's typed card asks, keyed `lectern:<id>`.
 lectern_request_limiter = SlidingWindowLimiter(LECTERN_REQUEST_LIMIT)
 # The same asks per number typed, keyed by `typed_card_key`.

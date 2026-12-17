@@ -10,6 +10,7 @@ import CirculationStatisticsSection from "./components/CirculationStatisticsSect
 import DaysField from "./components/DaysField";
 import LoanTermsSection from "./components/LoanTermsSection";
 import LcpSection from "./components/LcpSection";
+import OpenAthensSection from "./components/OpenAthensSection";
 import OverdueSection from "./components/OverdueSection";
 import ReminderSendersSection from "./components/ReminderSendersSection";
 import ShelfTermsSection from "./components/ShelfTermsSection";
@@ -18,6 +19,7 @@ import {
   useCirculationStatistics,
   useLoanTerms,
   useLcpSettings,
+  useOpenAthensSettings,
   useOverdueDigest,
   useSenderHealth,
   useShelfTerms,
@@ -34,7 +36,9 @@ import {
  * the loans those cards chase, then in library mode the terms each patron
  * category borrows under and each collection lends under, then what the loans
  * retention deleted left behind as monthly counts. In library mode, the Readium
- * LCP servers close the page, since a lent ebook's licence is issued through them.
+ * LCP servers follow, since a lent ebook's licence is issued through them, and
+ * the OpenAthens connector closes the page, which signs patrons in to what the
+ * library licenses online.
  *
  * Admin only, both, so the whole body sits inside `AdminSettings`.
  */
@@ -50,6 +54,7 @@ export default function LendingSettingsPage() {
   const statistics = useCirculationStatistics();
   const libraryMode = useLibraryMode();
   const lcp = useLcpSettings(libraryMode);
+  const openAthens = useOpenAthensSettings(libraryMode);
 
   return (
     <SettingsSubPage icon="handshake" title={t("settings.lending.title")}>
@@ -101,6 +106,8 @@ export default function LendingSettingsPage() {
             <CirculationStatisticsSection statistics={statistics} />
 
             <LcpSection lcp={lcp} />
+
+            <OpenAthensSection openAthens={openAthens} />
           </>
         )}
       </AdminSettings>

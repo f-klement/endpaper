@@ -19,6 +19,7 @@ import LoginPage from "../pages/LoginPage";
 import PatronJoinPage from "../pages/PatronJoinPage";
 import PublicCataloguePage, {
   LegalPage,
+  NewArrivalsPage,
   NumbersPage,
   PublicBookPage,
   SignedOutCatalogue,
@@ -88,6 +89,15 @@ const PatronResetPage = lazy(() => import("../pages/PatronResetPage"));
  */
 const PATRON_PATH = "/patron";
 
+/**
+ * Where OpenAthens sends a patron with no session of its own (ticket 916),
+ * loaded only when opened and drawn before the member session, as `/patron`.
+ */
+const PatronOpenAthensPage = lazy(
+  () => import("../pages/PatronOpenAthensPage"),
+);
+const PATRON_OPENATHENS_PATH = "/patron/openathens";
+
 interface AppProps {
   /** Injectable so tests can supply a client with retries disabled. */
   queryClient?: QueryClient;
@@ -135,6 +145,7 @@ export default function App({ queryClient }: AppProps) {
  *
  * **So is a patron's page, `/patron`**, after the Lectern: a joined Lectern
  * keeps its own screen, and a patron at home never meets the member login.
+ * So is `/patron/openathens`, where OpenAthens sends a patron to sign in.
  */
 function AppShell() {
   const lectern = usePreference(lecternPreference).value;
@@ -147,6 +158,13 @@ function AppShell() {
     );
   }
   if (lectern !== null) return <Navigate to={VISIT_PATH} replace />;
+  if (pathname.replace(/\/$/, "") === PATRON_OPENATHENS_PATH) {
+    return (
+      <PageBoundary>
+        <PatronOpenAthensPage />
+      </PageBoundary>
+    );
+  }
   if (pathname.replace(/\/$/, "") === PATRON_PATH) {
     return (
       <PageBoundary>
@@ -187,6 +205,7 @@ function SessionShell() {
               here leaks a signed in control to a reader with no account. */}
           <Route path="/catalogue" element={<PublicCataloguePage />} />
           <Route path="/catalogue/numbers" element={<NumbersPage />} />
+          <Route path="/catalogue/new" element={<NewArrivalsPage />} />
           <Route path="/catalogue/:id" element={<PublicBookPage />} />
           {/* A library's imprint, privacy notice and accessibility
               statement, which must be reachable without an account. */}

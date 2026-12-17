@@ -1,7 +1,11 @@
 import { createContext, useContext, type ReactNode } from "react";
 import { Link, useLocation } from "react-router-dom";
 
-import { useLibraryMode, usePublicNumbersShown } from "../../../app/hooks";
+import {
+  useLibraryMode,
+  usePublicNewArrivalsShown,
+  usePublicNumbersShown,
+} from "../../../app/hooks";
 import { Icon } from "../../../components";
 import { useTranslation } from "../../../i18n";
 import { DEVICE_PATH, signInFrom } from "../../../lib/signInDoor";
@@ -95,17 +99,26 @@ export default function PublicShell({ children }: PublicShellProps) {
 }
 
 /**
- * The library's address and legal pages, "the library in numbers" while it
- * is published, and "Set up this device". A
- * household has neither: it publishes no legal pages and has no doors to open.
+ * The library's address and legal pages, "new on the shelf" and "the library
+ * in numbers" while each is published, and "Set up this device". A household
+ * has neither: it publishes no legal pages and has no doors to open.
  */
 function SignedOutFooter() {
   const { t } = useTranslation();
+  const newArrivals = usePublicNewArrivalsShown();
   const numbers = usePublicNumbersShown();
   if (!useLibraryMode()) return null;
   return (
     <footer className="max-w-6xl mx-auto px-4 sm:px-6 py-6 space-y-3 text-sm">
       <LegalFooter />
+      {newArrivals && (
+        <Link
+          to="/catalogue/new"
+          className="block font-medium text-accent-700 dark:text-accent-300"
+        >
+          {t("public.newArrivals.link")}
+        </Link>
+      )}
       {numbers && (
         <Link
           to="/catalogue/numbers"

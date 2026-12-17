@@ -56,6 +56,8 @@ export interface SettingsOut {
   oai_harvest_enabled?: boolean;
   oai_provider_enabled?: boolean;
   open_access_email?: string;
+  openathens_api_key_preview?: string;
+  openathens_pseudonym_key_preview?: string;
   overdue_in_app_enabled?: boolean;
   overdue_mail_enabled?: boolean;
   overdue_mail_to?: string;
@@ -82,6 +84,7 @@ export interface SettingsOut {
   public_catalogue_enabled?: boolean;
   public_catalogue_indexing_enabled?: boolean;
   public_catalogue_published?: boolean;
+  public_new_arrivals_enabled?: boolean;
   public_numbers_enabled?: boolean;
   /**
    * @minimum 0

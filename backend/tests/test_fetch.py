@@ -1509,6 +1509,16 @@ class TestSendAnswersOneRequestOfAnyMethod:
         assert route.calls.last.request.content == b'{"id":"a"}'
 
     @respx.mock
+    async def test_a_media_type_named_replaces_application_json(self):
+        route = respx.post("https://oa.test/session").mock(return_value=httpx.Response(201))
+        async with fetch.admit(fetch.Door.SHIPPED) as client:
+            await fetch.send(
+                client, "POST", "https://oa.test/session", body={"a": 1}, media_type="application/x+json"
+            )
+        assert route.calls.last.request.headers["content-type"] == "application/x+json"
+        assert route.calls.last.request.content == b'{"a":1}'
+
+    @respx.mock
     async def test_the_credential_is_asked_for_the_one_url_there_is(self):
         route = respx.post("https://lcp.test/licenses").mock(return_value=httpx.Response(200, text="ok"))
         credential = TestACredentialGoesOnlyToTheOriginItWasSetFor._Credential("https://lcp.test")

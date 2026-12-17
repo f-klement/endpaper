@@ -93,13 +93,16 @@ _CLOSED = {"message": "This stocktake is closed.", "code": CLOSED}
 
 #: Which of a code's copies is likeliest on a shelf, for an ISBN scan to take
 #: first. Without it a member's older reading history row under the ISBN, a
-#: library borrowing, outranks the owned copy misfiled here.
+#: library borrowing, outranks the owned copy misfiled here. A licensed ebook
+#: is last, since it is on no shelf at all: a print ISBN its record lists names
+#: the paperback first.
 _ON_A_SHELF: Final = {
     OwnershipStatus.OWNED: 0,
     OwnershipStatus.LOST: 1,
     OwnershipStatus.WITHDRAWN: 2,
     OwnershipStatus.UNKNOWN: 3,
     OwnershipStatus.NOT_OWNED: 4,
+    OwnershipStatus.LICENSED: 5,
 }
 
 
@@ -465,12 +468,7 @@ def _tick(db: Session, row: Stocktake, payload: StocktakeTickIn) -> StocktakeSig
     )
     if db.scalar(had) is not None:
         return StocktakeSightingsOut(id=row.id, sightings=held, added=0)
-    copy = next(iter(_physical(_shelf(db, row).where(Book.id == payload.book_id))), None)
-    if copy is None:
-        raise HTTPException(status_code=404, detail="Book not found")
-    if copy.ownership != OwnershipStatus.OWNED:
-        detail = {"message": "Only a copy the library owns can be ticked.", "code": NOT_OWNED}
-        raise HTTPException(status_code=409, detail=detail)
+    copy = _tickable(db, row, payload.book_id)
     if held >= SIGHTINGS_MAX:
         raise HTTPException(
             status_code=409,
@@ -494,6 +492,24 @@ def _tick(db: Session, row: Stocktake, payload: StocktakeTickIn) -> StocktakeSig
     )
     db.commit()
     return StocktakeSightingsOut(id=row.id, sightings=held + 1, added=1)
+
+
+def _tickable(db: Session, row: Stocktake, book_id: int) -> Book:
+    """The copy a tick names: 404 for one this stocktake cannot see or a file,
+    409 `not_owned` for one the library does not own.
+
+    **A licensed ebook answers the 409 although it is a file** (ticket 896): it
+    is refused for what it is, as at every lending door, rather than hidden
+    the way a member's own file is.
+    """
+    copy = _shelf(db, row).where(Book.id == book_id).first(load=Loading.PHYSICAL)
+    licensed = copy is not None and copy.ownership == OwnershipStatus.LICENSED
+    if copy is None or (lending.is_requested_not_lent(copy) and not licensed):
+        raise HTTPException(status_code=404, detail="Book not found")
+    if copy.ownership != OwnershipStatus.OWNED:
+        detail = {"message": "Only a copy the library owns can be ticked.", "code": NOT_OWNED}
+        raise HTTPException(status_code=409, detail=detail)
+    return copy
 
 
 def _refuse_a_taken_number(db: Session) -> None:

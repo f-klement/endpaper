@@ -87,6 +87,7 @@ from routers import (
     mail_texts,
     oai,
     opds,
+    openathens,
     patron,
     patron_validation,
     patrons,
@@ -585,6 +586,8 @@ app.include_router(fees.receipt_router)
 app.include_router(fees.refund_router)
 app.include_router(labels.router)
 app.include_router(lcp.router)
+app.include_router(openathens.router)
+app.include_router(openathens.patron_router)
 # One read here answers without a session: the library's name and hours, in
 # library mode alone. See `routers/library.py`.
 app.include_router(library.router)

@@ -15053,6 +15053,9 @@ export const getSetOwnershipUrl = (bookId: number) => {
  * **Setting or clearing `lost` is a 409** carrying `code: lost_by_verb`,
  * save withdrawing a lost copy: `_refuse_lost_by_verb` says why. An edit
  * racing a declare, a mark or a find is the 409 `_edit_ownership` answers.
+ *
+ * **Setting or clearing `licensed` is a 409** carrying `code:
+ * licensed_by_load`: `_refuse_licensed_by_load` says why.
  * @summary Set Ownership
  */
 export const setOwnership = async (
@@ -15131,6 +15134,9 @@ export type SetOwnershipMutationVariables = {
  * **Setting or clearing `lost` is a 409** carrying `code: lost_by_verb`,
  * save withdrawing a lost copy: `_refuse_lost_by_verb` says why. An edit
  * racing a declare, a mark or a find is the 409 `_edit_ownership` answers.
+ *
+ * **Setting or clearing `licensed` is a 409** carrying `code:
+ * licensed_by_load`: `_refuse_licensed_by_load` says why.
  * @summary Set Ownership
  */
 export const useSetOwnership = <

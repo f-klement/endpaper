@@ -16,13 +16,20 @@ import type { PendingBook } from "../types";
 /**
  * In the picker's order, which puts owned, the default, first. Withdrawn and
  * lost are left out: a copy arriving is not one the library has lost or taken
- * out of stock.
+ * out of stock. Licensed is left out because creating a book refuses it: only
+ * loading a record set makes a licensed copy.
  */
+const LEFT_OUT: ReadonlySet<OwnershipStatus> = new Set([
+  OwnershipStatus.withdrawn,
+  OwnershipStatus.lost,
+  OwnershipStatus.licensed,
+]);
+
 const OWNERSHIPS: { value: OwnershipStatus; label: MessageKey }[] =
-  OWNERSHIP_ORDER.filter(
-    (value) =>
-      value !== OwnershipStatus.withdrawn && value !== OwnershipStatus.lost,
-  ).map((value) => ({ value, label: OWNERSHIP_LABELS[value] }));
+  OWNERSHIP_ORDER.filter((value) => !LEFT_OUT.has(value)).map((value) => ({
+    value,
+    label: OWNERSHIP_LABELS[value],
+  }));
 
 const CONDITIONS: { value: BookCondition; label: MessageKey }[] =
   CONDITION_ORDER.map((value) => ({ value, label: CONDITION_LABELS[value] }));

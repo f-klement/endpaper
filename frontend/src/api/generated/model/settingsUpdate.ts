@@ -61,6 +61,7 @@ export interface SettingsUpdate {
   public_availability_enabled?: boolean | null;
   public_catalogue_enabled?: boolean | null;
   public_catalogue_indexing_enabled?: boolean | null;
+  public_new_arrivals_enabled?: boolean | null;
   public_numbers_enabled?: boolean | null;
   reshelving_hours?: number | null;
   sru_server_enabled?: boolean | null;

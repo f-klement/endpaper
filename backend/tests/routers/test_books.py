@@ -527,8 +527,8 @@ class TestAddBook:
         res = client.patch(f"/api/books/{book['id']}", json=damaged, headers=admin["headers"])
         assert (res.status_code, res.json()["condition"]) == (200, "damaged")
 
-    @pytest.mark.parametrize("ownership", ["withdrawn", "lost"])
-    def test_a_new_copy_cannot_arrive_withdrawn_or_lost(self, client, admin, ownership):
+    @pytest.mark.parametrize("ownership", ["withdrawn", "lost", "licensed"])
+    def test_a_new_copy_cannot_arrive_withdrawn_lost_or_licensed(self, client, admin, ownership):
         gone = {"title": "T", "ownership": ownership}
         res = client.post("/api/books", json=gone, headers=admin["headers"])
         assert res.status_code == 422

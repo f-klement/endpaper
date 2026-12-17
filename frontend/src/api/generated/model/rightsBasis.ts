@@ -14,6 +14,9 @@
  * holds rights in, one whose licence is open, the library's own work, and a
  * file whose licence permits lending. Each is attested by the admin who sets
  * it; `digital_copies` derives how many may borrow at once from it.
+ *
+ * LICENSED is not `OwnershipStatus.LICENSED`, a vendor's record that is never
+ * lent: the same word for the opposite answer (GLOSSARY.md, *Licensed ebook*).
  */
 export type RightsBasis = (typeof RightsBasis)[keyof typeof RightsBasis];
 

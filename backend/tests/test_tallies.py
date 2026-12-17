@@ -39,6 +39,7 @@ from models import (
 )
 from tallies import Dims, Measure
 from tests.corpus import BACKEND, application_modules
+from tests.helpers import licensed
 
 TREE_GUARDS = {
     "TestEveryOwnershipWriteIsCounted": ("application_modules",),
@@ -323,6 +324,14 @@ class TestACopyComingAndGoing:
 
     def test_a_new_row_not_held_counts_nothing(self, db, lender):
         book = _copy(db, lender, ownership=OwnershipStatus.UNKNOWN)
+
+        tallies.count_holding(db, book, None, AT)
+
+        assert _months(db) == []
+
+    def test_a_licensed_ebook_arriving_counts_nothing(self, db, lender):
+        """Ticket 896: a vendor's licensed ebook is never stock, so its arrival adds none."""
+        book = licensed(db, _copy(db, lender, record_origin=RecordOrigin.MANUAL).id)
 
         tallies.count_holding(db, book, None, AT)
 

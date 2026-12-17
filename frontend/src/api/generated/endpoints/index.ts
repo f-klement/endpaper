@@ -16,6 +16,7 @@ export * from "./loans/loans.ts";
 export * from "./mail-texts/mail-texts.ts";
 export * from "./opds/opds.ts";
 export * from "./open-access/open-access.ts";
+export * from "./openathens/openathens.ts";
 export * from "./patron/patron.ts";
 export * from "./patron-validation/patron-validation.ts";
 export * from "./patrons/patrons.ts";

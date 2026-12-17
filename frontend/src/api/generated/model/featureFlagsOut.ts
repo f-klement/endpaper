@@ -37,5 +37,6 @@ export interface FeatureFlagsOut {
   patron_accounts_offered?: boolean;
   public_availability_shown?: boolean;
   public_catalogue_published?: boolean;
+  public_new_arrivals_shown?: boolean;
   public_numbers_shown?: boolean;
 }

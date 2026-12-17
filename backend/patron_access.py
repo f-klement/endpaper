@@ -1752,7 +1752,7 @@ def validate(db: Session, caller: ValidationCaller, user: str, password: str, no
         return _door_failed(db, caller, now)
     db.execute(delete(PatronSignInFailure).where(PatronSignInFailure.key == key))
     db.commit()
-    if _expired(db, account.patron_id, now):
+    if card_expired(db, account.patron_id, now):
         return _door_refused(caller, "expired")
     return DoorAnswer(valid=True)
 
@@ -1798,7 +1798,7 @@ def _door_account(db: Session, name: str) -> PatronAccount | None:
     return db.scalars(select(PatronAccount).where(PatronAccount.username == name.lower())).one_or_none()
 
 
-def _expired(db: Session, patron_id: int, now: datetime) -> bool:
+def card_expired(db: Session, patron_id: int, now: datetime) -> bool:
     """Whether the patron's card has expired, on the library's date. A patron gone is expired.
 
     **Expiry is a bar here though it is none at the desk** (`routers/loans.py`):

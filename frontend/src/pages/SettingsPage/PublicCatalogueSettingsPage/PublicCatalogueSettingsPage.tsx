@@ -180,6 +180,7 @@ function PublishSection({ settings, state, onConfirm }: SectionProps) {
 
       <IndexingField settings={settings} state={state} />
       <AvailabilityField settings={settings} state={state} />
+      <NewArrivalsField settings={settings} state={state} />
       <NumbersField settings={settings} state={state} />
     </SettingsSection>
   );
@@ -234,6 +235,40 @@ function AvailabilityField({
         disabled={state.isSaving || !settings.public_catalogue_published}
         onChange={(checked) =>
           state.save({ public_availability_enabled: checked })
+        }
+      />
+    </div>
+  );
+}
+
+/**
+ * Whether the catalogue serves "new on the shelf" (ticket 883): its latest
+ * titles, undated. On until an admin turns it off (owner, Q385). Enabled from
+ * library mode on, not from publishing as the default off switches are: it is
+ * the one switch stored on, so an admin must be able to turn it off before the
+ * first publish serves it. The server stores the row whatever the publish
+ * state and answers only once live (`settings_store.new_arrivals_are_published`).
+ * No line in the publish confirmation: it lists rows the catalogue already
+ * shows, in the order their published ids already give.
+ */
+function NewArrivalsField({
+  settings,
+  state,
+}: {
+  settings: SettingsOut;
+  state: UseSettingsResult;
+}) {
+  const { t } = useTranslation();
+
+  return (
+    <div className="mt-4">
+      <ToggleField
+        label={t("settings.newArrivals.label")}
+        hint={t("settings.newArrivals.hint")}
+        checked={settings.public_new_arrivals_enabled ?? true}
+        disabled={state.isSaving || !settings.library_mode}
+        onChange={(checked) =>
+          state.save({ public_new_arrivals_enabled: checked })
         }
       />
     </div>

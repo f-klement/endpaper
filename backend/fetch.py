@@ -1466,19 +1466,25 @@ async def send(
     credential: Credential | None = None,
     limit: int | None = None,
     deadline: float | None = None,
+    media_type: str | None = None,
 ) -> Fetched:
     """One request of any method, `body` sent as JSON, bounded as `get` bounds a GET.
 
-    For a door that writes as well as reads, `lcp.py`'s. **A redirect is
-    answered as it came, never followed**: following would repeat a write, and
-    the request carries a login. Its status is the caller's to refuse.
-    `credential` is asked for the one hop there is, as `_walk_hops` asks it.
+    For a door that writes as well as reads, `lcp.py`'s and `openathens.py`'s.
+    **A redirect is answered as it came, never followed**: following would
+    repeat a write, and the request carries a login. Its status is the
+    caller's to refuse. `credential` is asked for the one hop there is, as
+    `_walk_hops` asks it. `media_type` replaces `application/json` as the
+    body's `Content-Type`, for a server that names its own JSON type.
     """
     cap = MAX_RESPONSE_BYTES if limit is None else limit
     remaining = left(in_(TIMEOUT_SECONDS) if deadline is None else deadline)
     if remaining <= 0:
         raise DeadlineExceeded(f"{_shown(url)} ran out of time before answering")
     headers = credential.header_for(url) if credential is not None else {}
+    if media_type is not None:
+        # httpx sets `application/json` for `json=` only where no Content-Type is given.
+        headers = headers | {"Content-Type": media_type}
     try:
         async with (
             asyncio.timeout(remaining),

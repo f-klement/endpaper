@@ -75,6 +75,8 @@ const LOADERS: Record<string, () => Promise<unknown>> = {
   "pages/LoansPage/index.ts": () => import("../src/pages/LoansPage"),
   "pages/MaintainPage/index.ts": () => import("../src/pages/MaintainPage"),
   "pages/OverduePage/index.ts": () => import("../src/pages/OverduePage"),
+  "pages/PatronOpenAthensPage/index.ts": () =>
+    import("../src/pages/PatronOpenAthensPage"),
   "pages/PatronPage/index.ts": () => import("../src/pages/PatronPage"),
   "pages/PatronResetPage/index.ts": () =>
     import("../src/pages/PatronResetPage"),

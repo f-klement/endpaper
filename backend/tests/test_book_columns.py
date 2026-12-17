@@ -450,11 +450,15 @@ class TestEachCellIsDerivableFromSomethingThatIsNotItself:
         are no one's second copy, so it names the work and stays outside: the
         `where` clause is what tells the two apart, not the column's name. Each
         engine's is read: an index partial on either engine is not unique over
-        every row on both, so it names no object."""
+        every row on both, so it names no object. An index over two columns
+        makes only the pair unique, so neither column alone names an object:
+        `uq_books_record_set_key` names a vendor's record within its set, a
+        tie to the record kept in `ROW_KEEPING`."""
         unconditional = {
             column.name
             for index in _books_table().indexes
             if index.unique
+            and len(index.columns) == 1
             and index.dialect_kwargs.get("sqlite_where") is None
             and index.dialect_kwargs.get("postgresql_where") is None
             for column in index.columns

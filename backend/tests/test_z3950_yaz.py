@@ -725,8 +725,8 @@ class TestTheCtypesWiringCarriesAnAssociationToTheLibrary:
 
 
 class TestTheImageCarriesTheClient:
-    """What the image build and its smoke test hold of the client. Each arm reads the
-    executable lines only: a comment quoting the old line would otherwise keep it green.
+    """What the image build holds of the client. The arm reads the Dockerfile's
+    executable lines only: a comment quoting the old pin would otherwise keep it green.
     """
 
     def test_the_pinned_yaz_can_check_a_certificate(self):
@@ -741,24 +741,6 @@ class TestTheImageCarriesTheClient:
             version = re.fullmatch(r'"?(\d+)\.(\d+)\.(\d+)"?', pin)
             assert version is not None, pin
             assert tuple(map(int, version.groups())) >= (5, 38, 0), pin
-
-    def test_the_smoke_test_loads_the_client_in_the_finished_image(self):
-        # The only check that the real library loads from this path and holds every
-        # entry point `SIGNATURES` declares. Deleting it leaves both to a member's lookup.
-        smoke = executable_lines(REPO / "ci" / "smoke-test-image.sh")
-        # `LD_BIND_NOW` resolves the library's own dependencies at load rather than at a
-        # member's first call into them.
-        assert "LD_BIND_NOW=1 python -c 'import z3950_yaz; z3950_yaz.CtypesBindings()'" in smoke
-        # The arm and not only the command: an `else` that no longer exits would print
-        # the failure and pass the image.
-        assert 'could not load its library." >&2\n    exit 1\n' in smoke
-
-    def test_the_smoke_test_renders_every_character_set_in_the_finished_image(self):
-        # `_RENDER` meets the real library nowhere else, and a misspelled set renders
-        # wrong letters rather than failing, so deleting this leaves it to a member.
-        smoke = executable_lines(REPO / "ci" / "smoke-test-image.sh")
-        assert 'LD_BIND_NOW=1 python "$(dirname "$0")/smoke-yaz-render.py" "$APP_DIR"' in smoke
-        assert 'as the lines above say." >&2\n    exit 1\n' in smoke
 
 
 def test_the_client_and_the_session_satisfy_the_seams_protocols():

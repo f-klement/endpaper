@@ -174,7 +174,9 @@ LABELS_PRINTED: Final[tuple[str, ...]] = ("spine_label_printed_at", "item_label_
 #: inherit it, since trashing the batch would then trash a copy somebody added
 #: by hand. `harvested_identifier` ties the row to the
 #: record a harvest created it from, so a copy or a merge's survivor that took
-#: it would be the Book the next run matches in its place. `call_number_key`
+#: it would be the Book the next run matches in its place. `record_set_id` and
+#: `record_set_key` are the same tie for a vendor's record set, kept for the
+#: same reason, and a set Book is never copied or merged (ticket 896). `call_number_key`
 #: is the filing of `call_number`, written beside it by the act that writes the
 #: number (`models.Book._file_the_own_number`), so a merge filling the number
 #: refiles the key with it and nothing carries the key alone.
@@ -186,6 +188,8 @@ ROW_KEEPING: Final[tuple[str, ...]] = (
     "harvest_id",
     "import_batch_id",
     "harvested_identifier",
+    "record_set_id",
+    "record_set_key",
     "deleted_at",
     "is_private",
     "oai_datestamp",

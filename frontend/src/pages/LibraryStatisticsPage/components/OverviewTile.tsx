@@ -289,6 +289,7 @@ const METRIC_PARTS: Partial<
     [OwnershipStatus.unknown, "ownership.unknown"],
     [OwnershipStatus.withdrawn, "ownership.withdrawn"],
     [OwnershipStatus.lost, "ownership.lost"],
+    [OwnershipStatus.licensed, "ownership.licensed"],
   ]),
   [StatisticsMetric.renewals_refused]: new Map<string, MessageKey>([
     ["renewals_exhausted", "libraryStats.part.renewalsExhausted"],

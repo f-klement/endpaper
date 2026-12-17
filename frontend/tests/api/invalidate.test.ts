@@ -27,6 +27,7 @@ import * as library from "../../src/api/generated/endpoints/library/library";
 import * as loans from "../../src/api/generated/endpoints/loans/loans";
 import * as mailTexts from "../../src/api/generated/endpoints/mail-texts/mail-texts";
 import * as openAccess from "../../src/api/generated/endpoints/open-access/open-access";
+import * as openathens from "../../src/api/generated/endpoints/openathens/openathens";
 import * as opds from "../../src/api/generated/endpoints/opds/opds";
 import * as patron from "../../src/api/generated/endpoints/patron/patron";
 import * as patronValidation from "../../src/api/generated/endpoints/patron-validation/patron-validation";
@@ -174,7 +175,7 @@ const KEYS: Record<string, readonly unknown[]> = {
   }),
   authorWikipedia: books.getAuthorWikipediaQueryKey({ lang: Locale.en }),
   listCollections: collections.getListCollectionsQueryKey(),
-  // The published catalogue, and the **first six keys in this file with no
+  // The published catalogue, and the **first seven keys in this file with no
   // session behind them**. They are deliberately not part of any write: see
   // "leaves the published catalogue to its own staleness rule" below.
   listPublicBooks: publicCatalogue.getListPublicBooksQueryKey(),
@@ -183,6 +184,7 @@ const KEYS: Record<string, readonly unknown[]> = {
   getPublicAvailability: publicCatalogue.getGetPublicAvailabilityQueryKey(7),
   listPublicNumberYears: publicCatalogue.getListPublicNumberYearsQueryKey(),
   getPublicNumbers: publicCatalogue.getGetPublicNumbersQueryKey(2025),
+  listPublicNewArrivals: publicCatalogue.getListPublicNewArrivalsQueryKey(),
   listVisitBooks: visit.getListVisitBooksQueryKey(),
   listVisitBooksInfinite: visit.getListVisitBooksInfiniteQueryKey(),
   getVisitBook: visit.getGetVisitBookQueryKey(7),
@@ -449,6 +451,10 @@ const KEYS: Record<string, readonly unknown[]> = {
   // as stored and `useLcpSettings` puts that answer in the cache; the test
   // writes nothing, so no write elsewhere makes it stale.
   getLcpSettings: lcp.getGetLcpSettingsQueryKey(),
+  // The library's OpenAthens connector, admin only, for the LCP reason: its
+  // one write answers the settings as stored, which `useOpenAthensSettings`
+  // puts in the cache.
+  getOpenathensSettings: openathens.getGetOpenathensSettingsQueryKey(),
   // Whether the signed in member has an LCP passphrase, and its hint. Under
   // `/api/lcp`, so a catalogue write leaves it. Only the passphrase PUT moves
   // it, and that PUT answers the hint as stored: the hook that first writes it
@@ -720,7 +726,7 @@ describe("the catalogue is everything derived from the books table", () => {
   it("leaves the published catalogue to its own staleness rule", () => {
     // **Excluded by decision, and the decision is not the one the four outward
     // lookups get.** Those four are excluded because no write can make them
-    // stale. These six can, a loan included: editing a book does change what a visitor sees,
+    // stale. These seven can, a loan included: editing a book does change what a visitor sees,
     // and a typed figure changes a year of the library in numbers.
     //
     // What decides it is who pays. The public queries are the only ones in
@@ -749,6 +755,7 @@ describe("the catalogue is everything derived from the books table", () => {
       "getPublicAvailability",
       "listPublicNumberYears",
       "getPublicNumbers",
+      "listPublicNewArrivals",
     ]) {
       expect(isCatalogueQuery(query(KEYS[name]!)), name).toBe(false);
     }
@@ -878,6 +885,7 @@ describe("the catalogue is everything derived from the books table", () => {
       "feeLog",
       "payForAnotherView",
       "getLcpSettings",
+      "getOpenathensSettings",
       "getLcpPassphrase",
       "getLcpLicence",
       // A title's holds queue: patrons waiting, not the books table.

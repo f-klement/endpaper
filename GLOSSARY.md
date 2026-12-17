@@ -85,6 +85,14 @@ _Avoid_: Book status, shared reading history
 Whether a Book object is physically on the shelf, not whether a Member has read it.
 _Avoid_: Read status
 
+**Licensed ebook**:
+A vendor's record of an ebook the Library licenses rather than holds, arriving in a record set,
+its Ownership `licensed`. It is no Copy: never lent, counted, labelled or expected at a
+stocktake, and read at the vendor's link. **Not a licensed file**: a file the Library holds and
+lends, one loan per copy its licence grants, has the rights basis `licensed`, which is a
+different thing under the same word.
+_Avoid_: Licensed copy
+
 **Private Book**:
 A Book visible in the app only to the Member who added it. **Private Books stay private in
 every mode**, and a public catalogue never exposes one. Private in the app only: an admin's backup

@@ -3,8 +3,8 @@
 **This is the first surface in the application reachable without a session**,
 and everything unusual about this module follows from that one fact.
 
-Eight rules apply here that apply nowhere else, and each is enforced in a
-different place on purpose, because a single check that did all eight would be a
+Nine rules apply here that apply nowhere else, and each is enforced in a
+different place on purpose, because a single check that did all nine would be a
 single check to get wrong:
 
 | Question | Answered by |
@@ -16,6 +16,7 @@ single check to get wrong:
 | How fast may a stranger ask? | `ratelimit.public_catalogue_limiter` |
 | May a stranger learn a book is on loan? | `availability_switch`, asking `settings_store` |
 | May a stranger read the yearly totals? | `numbers_switch`; `yearly_return.published` reads no book |
+| May a stranger see what came in last? | `new_arrivals_switch`; ordered by the published id alone |
 | May a crawler index it? | `middleware.SecurityHeadersMiddleware` |
 
 **`Outbound` is the type the rows arrive in, and it is the one rule here that
@@ -467,6 +468,53 @@ def get_public_numbers(year: Annotated[int, Path(ge=1, le=9999)], db: DbSession)
             for line in lines
         ],
     )
+
+
+# ── New on the shelf (ticket 883) ─────────────────────────────────────────────
+
+#: How many titles "new on the shelf" lists: one page of the public grid
+#: (`PUBLIC_PAGE_SIZE` in the page's `hooks.ts`), so the list is one screen
+#: and a reader who wants more searches the catalogue. Bounded so a request
+#: costs what one catalogue page costs, whatever the shelf holds.
+NEW_ON_THE_SHELF: Final = 24
+
+
+@refuses(404)
+def new_arrivals_switch(db: DbSession) -> None:
+    """Refuse "new on the shelf" while its own switch is off, after
+    `public_reader` as `availability_switch` is, with the gate's own 404."""
+    if not settings_store.new_arrivals_are_published(db):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not found")
+
+
+@catalogue.get(
+    "/new",
+    response_model=list[LibraryBookOut],
+    response_model_exclude_unset=True,
+    summary="The titles most recently added to the published catalogue",
+    dependencies=[Depends(new_arrivals_switch)],
+)
+@refuses(404)
+def list_public_new_arrivals(db: DbSession) -> list[LibraryBookOut]:
+    """The latest `NEW_ON_THE_SHELF` titles a stranger may read, newest first (owner, Q385).
+
+    **Ordered by `Book.id`, never by `added_at`**: the published id is the
+    insert order, which `docs/decisions.md` records as an accepted disclosure.
+    The list makes two of its readings cheaper, both accepted there: the top
+    row gives `max(id)` in one request, and polling dates each arrival to the
+    poll interval. `added_at` stays withheld and `PublicBookSort` stays
+    closed. No date is on the payload, which is the catalogue's own `LibraryBookOut`.
+
+    A title once, by the row `one_per_title` chooses for it, as the listing
+    has: a later copy of an older title neither repeats nor lifts it. A request
+    costs one catalogue page, its discarded count included.
+    """
+    books, _ = (
+        Shelf.seen_by_the_public(db)
+        .one_per_title()
+        .outbound_page(0, NEW_ON_THE_SHELF, Book.id.desc(), load=Loading.PUBLISHED)
+    )
+    return books_to_catalogue_out(books, db, shows_location=settings_store.library_mode(db))
 
 
 #: The OpenURL link in, at the app root because a resolver's target list holds

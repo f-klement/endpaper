@@ -243,6 +243,7 @@ listed.
 | Routers | [`routers/oai.py`](../backend/routers/oai.py) | The OAI-PMH base URL: one route, and the two gates in front of it. |
 | Routers | [`routers/opds.py`](../backend/routers/opds.py) | The household's own OPDS servers: configuring them, and syncing what they hold. |
 | Routers | [`routers/open_access.py`](../backend/routers/open_access.py) | An admin's run of open access offers over the library, and the accepting of them. |
+| Routers | [`routers/openathens.py`](../backend/routers/openathens.py) | The library's OpenAthens connector: the admin's settings, and a patron's session. |
 | Routers | [`routers/patron.py`](../backend/routers/patron.py) | A patron's own door: joining with the desk's invite, signing in, and what a session reaches. |
 | Routers | [`routers/patron_validation.py`](../backend/routers/patron_validation.py) | The patron validation door: EZproxy asks whether a patron is valid, and an admin names its callers. |
 | Routers | [`routers/patrons.py`](../backend/routers/patrons.py) | Patrons: the admin's register of borrowers who are not members, and the member's search at the desk. |
@@ -277,6 +278,7 @@ listed.
 | Protocols and notifications | [`notifications.py`](../backend/notifications.py) | Chasing overdue loans, by sending one digest on every channel that is on, and paging the admins on the same channels. |
 | Protocols and notifications | [`oai.py`](../backend/oai.py) | OAI-PMH, served: an aggregator harvests the published catalogue by date. |
 | Protocols and notifications | [`opds.py`](../backend/opds.py) | One reader for the self hosted OPDS servers, and it runs here rather than in the browser. |
+| Protocols and notifications | [`openathens.py`](../backend/openathens.py) | Signing a library's patrons in to OpenAthens, by its API connector, behind a seam. |
 | Protocols and notifications | [`reader_feed.py`](../backend/reader_feed.py) | The OPDS 2.0 feed a member's reader app reads: their file loans, and the files they may borrow, each with its availability. |
 | Protocols and notifications | [`readwise.py`](../backend/readwise.py) | Pulling a member's Readwise highlights into `highlights`, and nothing back. |
 | Protocols and notifications | [`reports.py`](../backend/reports.py) | The scheduled report mail: three reports an admin opts in to, sent on the hourly ticker. |
@@ -395,10 +397,10 @@ one. Generated from the import statements, function local imports included.
 ```mermaid
 flowchart TB
   app["App, 3 modules"]
-  routers["Routers, 36 modules"]
+  routers["Routers, 37 modules"]
   request["Request support, 2 modules"]
   identity["Identity, 5 modules"]
-  protocols["Protocols and notifications, 16 modules"]
+  protocols["Protocols and notifications, 17 modules"]
   files["Imports and files, 10 modules"]
   domain["Domain, 42 modules"]
   settings["Settings, 2 modules"]

@@ -176,6 +176,7 @@ UNMARKED_WITHHELD: dict[str, str] = {
 PUBLISHED_IN_LIBRARY_MODE: dict[str, tuple[str, ...]] = {
     "GET /api/public/books": ("location", "call_number"),
     "GET /api/public/books/{book_id}": ("location", "call_number"),
+    "GET /api/public/new": ("location", "call_number"),
 }
 
 #: Query strings applied to every call, rather than one per route.
@@ -264,6 +265,9 @@ UNAUTHENTICATED: dict[str, str] = {
     "POST /api/public/visits": (
         "one virtual visit to the published catalogue, gated by the publish switch; it writes a "
         "count alone, keeps nothing of the request and answers no body"
+    ),
+    "GET /api/public/new": (
+        "the latest published titles, newest id first and undated, gated by the publish switch and its own"
     ),
     "GET /api/public/numbers": (
         "the ended years the library publishes totals for, gated by the publish switch and its own"
@@ -373,6 +377,7 @@ CARRIES_BOOKS: frozenset[str] = frozenset(
     {
         "GET /api/public/books",
         "GET /api/public/books/{book_id}",
+        "GET /api/public/new",
         "GET /sru",
         "GET /oai",
     }

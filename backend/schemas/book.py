@@ -525,8 +525,9 @@ class BookCreate(BaseModel):
     @classmethod
     def arrives_on_the_shelf_or_not(cls, value: OwnershipStatus) -> OwnershipStatus:
         """Refuse a copy created withdrawn or lost: each takes a copy the library
-        held off the shelf, so a new one has nothing to withdraw or lose yet."""
-        if value in (OwnershipStatus.WITHDRAWN, OwnershipStatus.LOST):
+        held off the shelf, so a new one has nothing to withdraw or lose yet.
+        Refuse licensed too: only a record set's load makes a licensed Book."""
+        if value in (OwnershipStatus.WITHDRAWN, OwnershipStatus.LOST, OwnershipStatus.LICENSED):
             raise ValueError(f"A new copy cannot arrive {value}")
         return value
 

@@ -71,6 +71,14 @@ class OwnershipStatus(StrEnum):
     return resolves it, since a lost copy may come back. Only `lending.lose`
     and `lending.find` set or clear it, for the declare, mark and found verbs;
     a plain ownership edit refuses it either way.
+
+    LICENSED is a vendor's record the library licenses rather than holds: an
+    ebook of a record set (ticket 896, owner Q209 and Q325). It is no copy, so
+    it is never lent, counted, labelled or expected at a stocktake. A Book is
+    licensed exactly when it belongs to a set (`ck_books_licensed_is_a_sets`),
+    so only a set's load sets it, and every ownership edit refuses it both ways.
+    Not `RightsBasis.LICENSED`, a file the library holds and may lend: the same
+    word for the opposite answer (GLOSSARY.md, *Licensed ebook*).
     """
 
     OWNED = "owned"
@@ -78,6 +86,7 @@ class OwnershipStatus(StrEnum):
     UNKNOWN = "unknown"
     WITHDRAWN = "withdrawn"
     LOST = "lost"
+    LICENSED = "licensed"
 
 
 class WithdrawalReason(StrEnum):
@@ -488,6 +497,9 @@ class RightsBasis(StrEnum):
     holds rights in, one whose licence is open, the library's own work, and a
     file whose licence permits lending. Each is attested by the admin who sets
     it; `digital_copies` derives how many may borrow at once from it.
+
+    LICENSED is not `OwnershipStatus.LICENSED`, a vendor's record that is never
+    lent: the same word for the opposite answer (GLOSSARY.md, *Licensed ebook*).
     """
 
     PUBLIC_DOMAIN = "public_domain"
@@ -1353,6 +1365,12 @@ class SettingKey(StrEnum):
     # default, read with the publish state by `settings_store.numbers_are_published`.
     # No migration: nothing published them before.
     PUBLIC_NUMBERS_ENABLED = "public_numbers_enabled"
+    # Whether the public catalogue serves "new on the shelf": the latest publicly
+    # visible titles, newest id first and undated (ticket 883, owner Q385). On by
+    # default, and read with the publish state by
+    # `settings_store.new_arrivals_are_published`, so nothing answers outside a
+    # published library. No migration: the order it shows is the published id's.
+    PUBLIC_NEW_ARRIVALS_ENABLED = "public_new_arrivals_enabled"
     # The patron category whose loan terms members and admins borrow under in
     # library mode, as its id, or empty for the default terms (ticket 841,
     # design section 3). A setting rather than a column on `users`, so one set
@@ -1574,6 +1592,18 @@ class SettingKey(StrEnum):
     LCP_USERNAME = "lcp_username"
     LCP_CREDENTIAL = "lcp_password"
     LCP_PROVIDER_URI = "lcp_provider_uri"
+
+    # A library's OpenAthens API connector (ticket 916). Written only through
+    # `PUT /api/openathens/settings` and read by `openathens.connection_in_force`, which
+    # answers none outside library mode or while one is missing. Experimental:
+    # verified against OpenAthens' documentation only. Both secrets are sealed
+    # (`SECRET_KEYS`). The pseudonym key is 32 random bytes Endpaper draws
+    # itself, never sent anywhere, so OpenAthens cannot turn a patron's
+    # pseudonym back into the patron.
+    OPENATHENS_CONNECTION_URI = "openathens_connection_uri"
+    OPENATHENS_CONNECTION_ID = "openathens_connection_id"
+    OPENATHENS_API_KEY = "openathens_api_key"
+    OPENATHENS_PSEUDONYM_KEY = "openathens_pseudonym_key"
 
     # Whether the patron validation door answers (owner, Q206): EZproxy asks
     # whether a patron's card and password are valid. Off by
@@ -2006,6 +2036,8 @@ class RecordOrigin(StrEnum):
     #: A catalogue an admin typed, `added.py`. Which one is
     #: `instances.record_typed_catalogue`, null once that catalogue is removed.
     TYPED_CATALOGUE = "typed_catalogue"
+    #: A vendor's record set, `models.RecordSet`: which one is `books.record_set_id`.
+    RECORD_SET = "record_set"
 
     @classmethod
     def of_catalogue(cls, name: str) -> RecordOrigin | None:
@@ -2060,6 +2092,35 @@ class HarvestFormat(StrEnum):
 
     MARCXML = "marcxml"
     DUBLIN_CORE = "dublin_core"
+
+
+class RecordSetLoadKind(StrEnum):
+    """What a record set's file says about the set (ticket 896).
+
+    The three kinds a vendor ships, as Koha and Evergreen load them.
+    """
+
+    #: The whole set: a record the file leaves out is withdrawn once it is read to its end.
+    FULL = "full"
+    #: Changes only: new and changed records, and each record whose leader/05 is `d` withdrawn.
+    DELTA = "delta"
+    #: Withdrawals only: every record the file names is withdrawn.
+    DELETES = "deletes"
+
+
+class RecordSetSerialisation(StrEnum):
+    """How a record set's file is written: binary MARC or MARCXML."""
+
+    ISO2709 = "iso2709"
+    MARCXML = "marcxml"
+
+
+class RecordSetSource(StrEnum):
+    """Where a record set's file was read from: sent with the request, or a
+    file in the folder the operator mounts (owner Q329)."""
+
+    UPLOAD = "upload"
+    FOLDER = "folder"
 
 
 class SourceFamily(StrEnum):

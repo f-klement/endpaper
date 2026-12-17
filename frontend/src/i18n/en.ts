@@ -77,6 +77,7 @@ export const en = {
   "ownership.unknown": "Not confirmed",
   "ownership.withdrawn": "Withdrawn",
   "ownership.lost": "Lost",
+  "ownership.licensed": "Licensed ebook",
   "ownership.label": "Ownership",
   "ownership.filterAll": "Any",
   "ownership.explain":
@@ -1576,6 +1577,9 @@ export const en = {
   "settings.numbers.confirmShown":
     "Shown as well: each ended year's totals from the yearly return, never a title, a patron or money.",
   "settings.numbers.link": "Open the library in numbers",
+  "settings.newArrivals.label": "Show new on the shelf",
+  "settings.newArrivals.hint":
+    "A public page lists the titles added most recently, newest first. It shows no date and only books the catalogue already shows.",
   "settings.lending.title": "Lending",
   "settings.lending.summary":
     "Reminders for books that are late, and where they are sent.",
@@ -4381,6 +4385,11 @@ export const en = {
   "public.backToCatalogue": "Back to the catalogue",
   "public.closedTitle": "Nothing here",
   "public.closedHint": "This library does not publish its catalogue.",
+  "public.newArrivals.link": "New on the shelf",
+  "public.newArrivals.title": "New on the shelf",
+  "public.newArrivals.nothing": "Nothing has been added yet.",
+  "public.newArrivals.unpublished":
+    "This library does not list its new titles.",
   "public.numbers.link": "The library in numbers",
   "public.numbers.title": "The library in numbers, {year}",
   "public.numbers.years": "Years",
@@ -4455,6 +4464,7 @@ export const en = {
   "origin.label": "Record source",
   "origin.unknown": "Unknown",
   "origin.manual": "Typed by hand",
+  "origin.record_set": "A vendor's record set",
   "origin.file": "Read from the book's file",
   "origin.csv_import": "Reading history import",
   "origin.marc_import": "MARC import",
@@ -4755,6 +4765,47 @@ export const en = {
   "lcp.outcome.refused": "A server refused the username or password.",
   "lcp.outcome.unreachable": "A server could not be reached.",
   "lcp.outcome.unexpected": "A server answered something Endpaper cannot read.",
+  "openathens.title": "OpenAthens",
+  "openathens.experimental":
+    "Experimental: verified against OpenAthens' documentation only, not against a live account.",
+  "openathens.explain":
+    "Lets patrons sign in to the databases your library licenses through OpenAthens with their library account. In OpenAthens, add an API connection and enter this callback address: {callback}",
+  "openathens.privacy":
+    "OpenAthens is told a code that stands for the patron, the same at every sign in, and the name of the patron's category. Never a name, a card number or an address. The code is computed with a key that stays here, so OpenAthens cannot turn it back into the patron.",
+  "openathens.pseudonymKeyUnreadable":
+    "The key the patrons' codes are computed with cannot be opened here, after a move without the encryption key. Saving an API key draws a new one, and every patron then reaches OpenAthens as a new account, losing what publishers keep for them. Restore the encryption key first if you can.",
+  "openathens.connectionUri": "Connection URI",
+  "openathens.connectionUriHint":
+    "As OpenAthens shows it: https://login.openathens.net/api/v1/.../local-auth/session.",
+  "openathens.connectionId": "Connection ID",
+  "openathens.apiKey": "API key",
+  "openathens.apiKeyStored":
+    "An API key is stored and never shown. Leave the field empty to keep it.",
+  "openathens.apiKeyNone": "No API key is stored.",
+  "openathens.apiKeyPlaceholder": "Enter the API key",
+  "openathens.apiKeyShow": "Show the OpenAthens API key",
+  "openathens.apiKeyHide": "Hide the OpenAthens API key",
+  "openathens.apiKeySave": "Save the API key",
+  "openathens.apiKeyRemove": "Remove the stored API key",
+  "openathens.save": "Save OpenAthens settings",
+  "openathens.configured":
+    "Configured: patrons can sign in through OpenAthens.",
+  "openathens.notConfigured":
+    "Not configured: OpenAthens stays off until every setting is filled.",
+  "openathensSignIn.title": "Sign in to OpenAthens",
+  "openathensSignIn.explain":
+    "Sign in with your library account to reach the library's online resources.",
+  "openathensSignIn.privacy":
+    "OpenAthens is told a code that stands for you and your borrower category, never your name or card number.",
+  "openathensSignIn.nothing":
+    "There is nothing to sign in to here. Start again from the online resource you wanted.",
+  "openathensSignIn.sending": "Taking you to OpenAthens…",
+  "openathensSignIn.expired":
+    "Your library card has expired. Ask the library to renew it.",
+  "openathensSignIn.notOffered":
+    "This library does not offer OpenAthens sign in.",
+  "openathensSignIn.notSent":
+    "OpenAthens did not take the sign in. Try again later, or ask the library.",
   "lcpPassphrase.title": "LCP passphrase",
   "lcpPassphrase.hint":
     "A reading app such as Thorium asks for this passphrase once for each protected ebook you borrow, and shows your hint beside the question. Only a fingerprint of it is stored, and anyone holding one of your licence files can test guesses against it, so choose one you use nowhere else.",
