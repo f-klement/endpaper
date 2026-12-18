@@ -201,6 +201,9 @@ const KEYS: Record<string, readonly unknown[]> = {
   // loan and a book found reopens what it charged, so `loans()` and `book()`
   // both drop it.
   lostCharge: loans.getLostChargeQueryKey(3),
+  // The days a desk return may be dated (ticket 852), read when book drop
+  // mode is turned on.
+  deskBookDrop: loans.getDeskBookDropQueryKey(),
   getCirculation: loans.getGetCirculationQueryKey(),
   getCirculationStatistics: loans.getGetCirculationStatisticsQueryKey(),
   getStats: stats.getGetStatsQueryKey(),
@@ -858,6 +861,9 @@ describe("the catalogue is everything derived from the books table", () => {
       // it itself, and the settings screen it is read on refetches on mount
       // after any of the others, which happen on other screens.
       "getCirculationStatistics",
+      // The days a desk return may be dated: the calendar and the clock set
+      // them, and no write to the books table moves either.
+      "deskBookDrop",
       "getFeatureFlags",
       "listUsers",
       "getMyAppearance",

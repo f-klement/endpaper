@@ -37,6 +37,7 @@ export default function DeskCopyList({ copies, onPick }: DeskCopyListProps) {
               {copy.due_at && ` · ${dueText(copy, locale, t)}`}
               {copy.is_overdue && ` · ${t("desk.overdue")}`}
             </p>
+            <CopyNotes copy={copy} />
           </div>
           {onPick && (
             <Button size="sm" onClick={() => onPick(copy.book_id)}>
@@ -46,6 +47,30 @@ export default function DeskCopyList({ copies, onPick }: DeskCopyListProps) {
         </li>
       ))}
     </ul>
+  );
+}
+
+/**
+ * The copy's alert and what goes out with it (ticket 853, owner Q392), at
+ * every scan that shows the copy, the checkout and the return among them,
+ * a station's included: whoever stands at the scan checks the pieces are
+ * there. The library writes both for that reader, about the object alone.
+ */
+function CopyNotes({ copy }: { copy: DeskCopyOut }) {
+  const { t } = useTranslation();
+  return (
+    <>
+      {copy.alert && (
+        <p className="text-sm font-medium text-amber-800 dark:text-amber-300">
+          {t("desk.copyAlert", { alert: copy.alert })}
+        </p>
+      )}
+      {copy.materials && (
+        <p className="text-sm">
+          {t("desk.materials", { materials: copy.materials })}
+        </p>
+      )}
+    </>
   );
 }
 

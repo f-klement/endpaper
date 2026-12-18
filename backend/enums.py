@@ -481,6 +481,7 @@ class RefusedRequestReason(StrEnum):
     """
 
     CARD_EXPIRED = "card_expired"
+    PATRON_BLOCKED = "patron_blocked"
     FEE_BLOCKED = "fee_blocked"
     ALREADY_HAS_IT = "already_has_it"
     REQUEST_LIMIT = "request_limit"
@@ -1588,6 +1589,15 @@ class SettingKey(StrEnum):
     # nothing took suggestions before.
     PURCHASE_SUGGESTIONS_ENABLED = "purchase_suggestions_enabled"
 
+    # The patron lifecycle (ticket 875, owner Q400): whether a lapsed patron
+    # is locked, anonymised and deleted on the ticker, and after how many
+    # months with no loan or sign in each stage comes. Off by default and read
+    # with library mode by `lifecycle.periods`. No migration: nothing ran it before.
+    PATRON_LIFECYCLE_ENABLED = "patron_lifecycle_enabled"
+    PATRON_LOCK_MONTHS = "patron_lock_months"
+    PATRON_ANONYMISE_MONTHS = "patron_anonymise_months"
+    PATRON_DELETE_MONTHS = "patron_delete_months"
+
     # How many days a returned loan is kept, as whole days; `forever` keeps it,
     # and empty means nobody chose, so the mode's default reads
     # (`circulation.retention`). Written only through `PUT
@@ -1689,6 +1699,21 @@ class OverdueSender(StrEnum):
     #: The expiry notice of ticket 877: one patron told their registration ends
     #: soon. Kept out of the digest by `notifications._NOTICES` like the three above.
     EXPIRY = "expiry"
+
+
+class PatronBlockKind(StrEnum):
+    """Why a stored block stops a patron borrowing (ticket 851, owner Q390).
+
+    The two blocks a computation cannot find: the overdue count and the fee
+    blocks are read at the lend and never stored (`circulation.restriction`).
+    Constrained by `ck_patron_blocks_kind`.
+    """
+
+    #: Placed by staff at the record, with a reason and an optional end date.
+    MANUAL = "manual"
+    #: Days without borrowing for a late return (ticket 858, Q394). No door
+    #: writes one yet; the kind is here so that ticket adds no migration.
+    SUSPENSION = "suspension"
 
 
 class PatronMessageKind(StrEnum):
@@ -3120,6 +3145,8 @@ class Ticker(StrEnum):
     TALLIES = "tallies"
     #: `printing.purge`, the print jobs a week past sending (ticket 825, Q129).
     PRINTING = "printing"
+    #: `lifecycle.run`, a lapsed patron locked, anonymised, deleted (ticket 875).
+    LIFECYCLE = "lifecycle"
 
 
 class ReportKind(StrEnum):

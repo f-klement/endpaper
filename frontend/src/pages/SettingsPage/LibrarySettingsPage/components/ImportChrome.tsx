@@ -1,6 +1,9 @@
 import { useRef, type ReactNode } from "react";
 
-import type { MarcPreviewRow } from "../../../../api/generated/model";
+import type {
+  ImportResultOut,
+  MarcPreviewRow,
+} from "../../../../api/generated/model";
 import { errorText } from "../../../../components/ErrorState";
 import { useTranslation, type MessageKey } from "../../../../i18n";
 import {
@@ -265,6 +268,57 @@ export function DescriptionsWithheld({ count }: { count: number | undefined }) {
         ? t("import.descriptionsWithheldOne")
         : t("import.descriptionsWithheld", { count })}
     </p>
+  );
+}
+
+/**
+ * The copies a migrating file's items became, and the barcodes the librarian
+ * has to act on: one another copy already carries, which kept that copy out,
+ * and one in a shape no copy may carry, whose copy needs a new label. Nothing
+ * for a file that named no items.
+ */
+export function CopiesImported({ result }: { result: ImportResultOut }) {
+  const { t } = useTranslation();
+  const counts: [number, MessageKey, MessageKey][] = [
+    [result.copies_added ?? 0, "import.copiesAddedOne", "import.copiesAdded"],
+    [
+      result.copies_not_added ?? 0,
+      "import.copiesNotAddedOne",
+      "import.copiesNotAdded",
+    ],
+    [
+      result.copies_withheld ?? 0,
+      "import.copiesWithheldOne",
+      "import.copiesWithheld",
+    ],
+    [
+      result.copies_over_the_cap ?? 0,
+      "import.copiesOverTheCapOne",
+      "import.copiesOverTheCap",
+    ],
+  ];
+  return (
+    <>
+      {counts
+        .filter(([count]) => count > 0)
+        .map(([count, one, many]) => (
+          <p key={many} className="text-xs text-paper-600 dark:text-paper-400">
+            {count === 1 ? t(one) : t(many, { count })}
+          </p>
+        ))}
+      <TitleList
+        heading={t("import.copiesRefused", {
+          count: result.copies_refused ?? 0,
+        })}
+        titles={result.copies_refused_barcodes}
+      />
+      <TitleList
+        heading={t("import.barcodesDropped", {
+          count: result.barcodes_dropped ?? 0,
+        })}
+        titles={result.dropped_barcodes}
+      />
+    </>
   );
 }
 

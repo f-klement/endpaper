@@ -38,6 +38,11 @@ export interface HarvestPreviewOut {
    * @minimum 0
    */
   in_trash?: number;
+  /**
+   * Items the records name (852, 876, Koha's 952), each of which the import adds as a copy the library owns
+   * @minimum 0
+   */
+  items?: number;
   /** Which format the run read: MARCXML where the repository offers it, else Dublin Core, which carries no heading, no series and no role on a name */
   metadata_format: HarvestFormat;
   /** The repository's name for the format this run asked for */

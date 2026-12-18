@@ -323,6 +323,7 @@ listed.
 | Domain | [`identifiers.py`](../backend/identifiers.py) | The `book_identifiers` table: what may be written to it, and how much. |
 | Domain | [`koreader_highlights.py`](../backend/koreader_highlights.py) | A KOReader sidecar's highlights as the ledger's marks: how each is keyed. |
 | Domain | [`lending.py`](../backend/lending.py) | The lending desk: which Loans a reader may see, when one closes, and what a Loan is at a given moment. |
+| Domain | [`lifecycle.py`](../backend/lifecycle.py) | The patron lifecycle: a lapsed patron is locked, then anonymised, then deleted. |
 | Domain | [`marking.py`](../backend/marking.py) | The marks a lent file carries: the copy of an EPUB or a PDF a delivery streams, with its loan's opaque mark written into it on the fly. |
 | Domain | [`patrons.py`](../backend/patrons.py) | Patrons: finding one, issuing and replacing their card, and erasing one so that no loan keeps their name. |
 | Domain | [`pending_headings.py`](../backend/pending_headings.py) | A harvest's headings, held on the Book until an admin confirms or discards them. |
@@ -405,7 +406,7 @@ flowchart TB
   identity["Identity, 5 modules"]
   protocols["Protocols and notifications, 17 modules"]
   files["Imports and files, 10 modules"]
-  domain["Domain, 42 modules"]
+  domain["Domain, 43 modules"]
   settings["Settings, 2 modules"]
   catalogue["Catalogue, 20 modules"]
   contracts["Contracts, 1 module"]

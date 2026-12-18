@@ -167,6 +167,8 @@ describe("CopyPanel", () => {
       purchase_source: "Oxfam",
       call_number: null,
       volume: null,
+      alert: null,
+      materials: null,
       acquisition: null,
     });
   });
@@ -340,6 +342,50 @@ describe("CopyPanel volume", () => {
 
     expect(onSave).toHaveBeenCalledWith(
       expect.objectContaining({ volume: "Bd. 3" }),
+    );
+  });
+});
+
+describe("CopyPanel alert and materials", () => {
+  it("sends the alert and the materials typed for this copy, trimmed", async () => {
+    const onSave = renderPanel();
+
+    fireEvent.change(screen.getByLabelText("Alert at the scan"), {
+      target: { value: "  Map at the back " },
+    });
+    fireEvent.change(screen.getByLabelText("Accompanying materials"), {
+      target: { value: " 1 CD " },
+    });
+    await save();
+
+    expect(onSave).toHaveBeenCalledWith(
+      expect.objectContaining({ alert: "Map at the back", materials: "1 CD" }),
+    );
+  });
+
+  it("clears a stored alert and materials left blank", async () => {
+    const onSave = renderPanel({ alert: "Map", materials: "1 CD" });
+
+    fireEvent.change(screen.getByLabelText("Alert at the scan"), {
+      target: { value: " " },
+    });
+    fireEvent.change(screen.getByLabelText("Accompanying materials"), {
+      target: { value: "" },
+    });
+    await save();
+
+    expect(onSave).toHaveBeenCalledWith(
+      expect.objectContaining({ alert: null, materials: null }),
+    );
+  });
+
+  it("tells whoever types the alert that a borrower may read it", () => {
+    renderPanel();
+
+    expect(
+      screen.getByLabelText("Alert at the scan"),
+    ).toHaveAccessibleDescription(
+      "Shown to whoever scans the copy, a borrower at a station too. Say nothing about a person.",
     );
   });
 });

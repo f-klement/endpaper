@@ -99,6 +99,7 @@ from enums import (
     OwnershipStatus,
     PaperSize,
     PasswordSetVia,
+    PatronBlockKind,
     PatronCodePurpose,
     PatronMessageKind,
     PaymentMethod,
@@ -1227,6 +1228,11 @@ CALL_NUMBER_KEY_MAX = CALL_NUMBER_MAX + filing.MAX_KEY_GROWTH
 #: Which volume or part a copy is (`Book.volume`): a short mark such as
 #: `Bd. 3` or `Disc 2`, never a title, so far narrower than a call number.
 VOLUME_MAX = 60
+#: The alert on a copy (`Book.alert`): one line the desk reads at the scan,
+#: such as `Check the map is in the pocket`, a sentence rather than a note.
+ALERT_MAX = 200
+#: What goes out with a copy (`Book.materials`): one line such as `1 CD, 1 map`.
+MATERIALS_MAX = 200
 #: ISO 4217, which is three letters and will not become four. **`_LENGTH`, not
 #: `_MAX`**: this is the one of these that bounds both ends, so a field naming it
 #: writes `min_length` and `max_length` from it and a `_MAX` name would
@@ -2105,6 +2111,15 @@ class Book(Base):
     # list and the copy panel show it. Null, the usual case, is the whole work.
     volume: Mapped[str | None] = mapped_column(String(VOLUME_MAX), nullable=True)
 
+    # One free text alert and one line of accompanying materials (ticket 853,
+    # owner Q392; Koha's `materials`, an Evergreen copy alert), both shown with
+    # the copy at every desk scan, the checkout and the return among them, a
+    # station's included. So each is written for whoever stands at the scan,
+    # the borrower too: about the object, never about a person. Null shows
+    # nothing.
+    alert: Mapped[str | None] = mapped_column(String(ALERT_MAX), nullable=True)
+    materials: Mapped[str | None] = mapped_column(String(MATERIALS_MAX), nullable=True)
+
     # When a member last confirmed that this copy's spine label, and its item
     # label, came out of the printer: `POST /api/labels/printed` is the one
     # door that sets either, and null means nobody has said so. Stamped on the
@@ -2915,6 +2930,17 @@ class Patron(Base):
         Integer, ForeignKey("patrons.id", name="fk_patrons_guarantor_id"), nullable=True, index=True
     )
     guarantor: Mapped[Patron | None] = relationship("Patron", remote_side=[id], foreign_keys=[guarantor_id])
+    # The lifecycle's three stamps (ticket 875, owner Q400). `last_active_at` is
+    # the last moment the library saw them: a loan issued to them or brought
+    # back (`lending.issue`, `lending.give_back`), or an admin lifting a lock
+    # (`lifecycle.unlock`). Kept on the row because the loans are pruned long
+    # before the 24 months a lapse is measured over; a moment and no book.
+    # `locked_at` refuses their sign in until a loan or an admin clears it
+    # (`lifecycle`); `anonymised_at` marks a row with no person left in it,
+    # waiting for its deletion (`patrons.anonymise`).
+    last_active_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    locked_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    anonymised_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 
     @validates("surname")
     def _fold_the_surname(self, _key: str, surname: str) -> str:
@@ -3091,6 +3117,68 @@ class PatronNote(Base):
     )
     written_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
     edited_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+
+#: The longest reason staff give for a block, and the longest message the
+#: patron reads with it: a sentence or two at the counter, not a file.
+PATRON_BLOCK_TEXT_MAX: Final = 500
+
+
+class PatronBlock(Base):
+    """A stored block on a patron's borrowing (ticket 851, owner Q390).
+
+    **The stored blocks only**: a manual one staff placed at the record, and a
+    suspension (ticket 858). The overdue count and the fee blocks are computed
+    at the lend (`circulation.restriction`), so they end the moment the books
+    come back or the money is paid, with nothing to lift.
+
+    * `reason`: why, for staff. Never on the patron's screen, and in the
+      admin's export of the patron, as a note is.
+    * `message`: what the patron reads at sign in beside the block, or null
+      for the plain line. The station and the counter screen never show it.
+    * `ends_on`: the last day the block holds, in the library's zone; null
+      holds until lifted. An ended block stays on the record, marked ended,
+      until an admin removes it or the patron is erased (`patrons.erase`).
+    * `placed_by_user_id`: who placed it; null for a suspension, which no
+      person places, and once the member is gone.
+    * `lifted_at`, `lifted_by_user_id`: when and by whom staff lifted it
+      (Q407). A lifted block ends at once whatever its last day, and stays on
+      the record saying who lifted it; only an admin deletes the row, as a
+      note. `lifted_by_user_id` is null once the member is gone.
+    """
+
+    __tablename__ = "patron_blocks"
+
+    __table_args__ = (
+        CheckConstraint(_enum_check("kind", PatronBlockKind), name="ck_patron_blocks_kind"),
+        # Ids never reused, for `Pickup`'s reason.
+        {"sqlite_autoincrement": True},
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    patron_id: Mapped[int] = mapped_column(
+        Integer,
+        ForeignKey("patrons.id", name="fk_patron_blocks_patron_id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    kind: Mapped[PatronBlockKind] = mapped_column(String(20), nullable=False)
+    reason: Mapped[str] = mapped_column(String(PATRON_BLOCK_TEXT_MAX), nullable=False)
+    message: Mapped[str | None] = mapped_column(String(PATRON_BLOCK_TEXT_MAX), nullable=True)
+    ends_on: Mapped[date | None] = mapped_column(Date, nullable=True)
+    placed_by_user_id: Mapped[int | None] = mapped_column(
+        Integer,
+        ForeignKey("users.id", name="fk_patron_blocks_placed_by_user_id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    # Naive UTC, as every timestamp here.
+    placed_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    lifted_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    lifted_by_user_id: Mapped[int | None] = mapped_column(
+        Integer,
+        ForeignKey("users.id", name="fk_patron_blocks_lifted_by_user_id", ondelete="SET NULL"),
+        nullable=True,
+    )
 
 
 #: The longest report of a problem with a record: what is wrong, in a few sentences.
@@ -3703,6 +3791,11 @@ class LoanRule(Base):
       null on every row naming a collection**
       (`ck_loan_rules_shelf_sets_no_hard_due`): it is a patron category's
       term end. `circulation.hard_due`.
+    * `overdue_block_at`: how many overdue loans stop this patron borrowing
+      until one comes back (owner, Q390 of ticket 851). Null is off, the
+      default. **The borrower half, and null on every row naming a
+      collection** (`ck_loan_rules_shelf_sets_no_overdue_block`), as a limit
+      is. `circulation.restriction`.
     """
 
     __tablename__ = "loan_rules"
@@ -3745,6 +3838,13 @@ class LoanRule(Base):
         CheckConstraint(
             "collection_id IS NULL OR hard_due_on IS NULL", name="ck_loan_rules_shelf_sets_no_hard_due"
         ),
+        CheckConstraint(
+            "overdue_block_at IS NULL OR overdue_block_at >= 1", name="ck_loan_rules_overdue_block"
+        ),
+        CheckConstraint(
+            "collection_id IS NULL OR overdue_block_at IS NULL",
+            name="ck_loan_rules_shelf_sets_no_overdue_block",
+        ),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
@@ -3764,6 +3864,7 @@ class LoanRule(Base):
     )
     renew_not_before_days: Mapped[int | None] = mapped_column(Integer, nullable=True)
     hard_due_on: Mapped[date | None] = mapped_column(Date, nullable=True)
+    overdue_block_at: Mapped[int | None] = mapped_column(Integer, nullable=True)
 
 
 #: A free rule carries nothing but its key; a charging rule carries an amount,

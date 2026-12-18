@@ -16,6 +16,7 @@ import credentials
 import forks
 import harvester
 import lending
+import lifecycle
 import logs
 import metadata
 import notifications
@@ -136,6 +137,9 @@ _STORED_BOOL: Final[dict[str, SettingKey]] = {
     # Whether patrons may suggest a title to buy. Stored whatever library mode
     # says: `settings_store.suggestions_are_taken` reads both.
     "purchase_suggestions_enabled": SettingKey.PURCHASE_SUGGESTIONS_ENABLED,
+    # Whether a lapsed patron is locked, anonymised and deleted (ticket 875).
+    # Stored whatever library mode says: `lifecycle.periods` reads both.
+    "patron_lifecycle_enabled": SettingKey.PATRON_LIFECYCLE_ENABLED,
     # Whether a library card prints the registration end date (`routers.patrons`).
     "card_shows_valid_until": SettingKey.CARD_SHOWS_VALID_UNTIL,
     # The automatic print jobs (owner, Q128).
@@ -148,15 +152,20 @@ _STORED_BOOL: Final[dict[str, SettingKey]] = {
     "digest_inbox_line_enabled": SettingKey.DIGEST_INBOX_LINE_ENABLED,
 }
 
-#: Counts of days, and of hours: how many days ahead the patron notices warn, how long a
-#: hold may be paused, and how long a return reads as being reshelved. Bounded by
-#: `SettingsUpdate`; none says how a channel is reached, so `senders_for`
-#: answers none for any.
+#: Counts of days, of hours and of months: how many days ahead the patron
+#: notices warn, how long a hold may be paused, how long a return reads as
+#: being reshelved, and how long a patron lapses before each stage of the
+#: lifecycle. Bounded by `SettingsUpdate`; none says how a channel is reached,
+#: so `senders_for` answers none for any.
 _STORED_DAYS: Final[dict[str, SettingKey]] = {
     "pickup_lapsing_lead_days": SettingKey.PICKUP_LAPSING_LEAD_DAYS,
     "due_soon_days": SettingKey.DUE_SOON_DAYS,
     "hold_pause_max_days": SettingKey.HOLD_PAUSE_MAX_DAYS,
     "reshelving_hours": SettingKey.RESHELVING_HOURS,
+    # The months each stage of the patron lifecycle waits for (ticket 875).
+    "patron_lock_months": SettingKey.PATRON_LOCK_MONTHS,
+    "patron_anonymise_months": SettingKey.PATRON_ANONYMISE_MONTHS,
+    "patron_delete_months": SettingKey.PATRON_DELETE_MONTHS,
 }
 
 #: Addresses stored as `SettingsUpdate` checked them, an address or "" to
@@ -334,6 +343,7 @@ def _read_settings(db: DbSession) -> SettingsOut:
     # bound in force and whether it is edited. `forks.with_forks` reads none
     # outside library mode.
     roster = forks.with_forks(db, settings_store.stored_catalogue_sources(db))
+    lifecycle_periods = lifecycle.stored_periods(db)
 
     return SettingsOut(
         google_books_enabled=settings_store.get_bool(db, SettingKey.GOOGLE_BOOKS_ENABLED),
@@ -418,6 +428,10 @@ def _read_settings(db: DbSession) -> SettingsOut:
         vocabulary_offer_dismissed=settings_store.get_bool(db, SettingKey.VOCABULARY_OFFER_DISMISSED),
         headings_from_vocabulary=settings_store.get_bool(db, SettingKey.HEADINGS_FROM_VOCABULARY),
         purchase_suggestions_enabled=settings_store.get_bool(db, SettingKey.PURCHASE_SUGGESTIONS_ENABLED),
+        patron_lifecycle_enabled=settings_store.get_bool(db, SettingKey.PATRON_LIFECYCLE_ENABLED),
+        patron_lock_months=lifecycle_periods.lock,
+        patron_anonymise_months=lifecycle_periods.anonymise,
+        patron_delete_months=lifecycle_periods.delete,
         # **The stored list, not the one in force.** An admin has to see what
         # they set: a screen that hid Google Books because no key is configured
         # would be one they cannot use, since they would switch it on and watch
@@ -670,6 +684,87 @@ def _refuse_harvest_without_a_repository(db: DbSession, payload: SettingsUpdate)
         raise HTTPException(status_code=409, detail=_HARVEST_NEEDS_A_REPOSITORY)
 
 
+#: Why the lifecycle's months were refused: the settings page shows it as the save's error.
+_LIFECYCLE_OUT_OF_ORDER: Final = (
+    "A patron is locked before they are anonymised, and anonymised before they are deleted: "
+    "the months must not go down from one stage to the next."
+)
+
+
+def _refuse_lifecycle_out_of_order(db: DbSession, payload: SettingsUpdate) -> None:
+    """409 for a write that would leave a later stage of the patron lifecycle
+    sooner than an earlier one (ticket 875).
+
+    The deletion is irreversible, so a slip in one field must not bring it
+    before the lock the patron could still lift. The shape of
+    `_refuse_oai_without_an_address`: a partial write is read against the
+    months stored, and only a write naming one of them is checked.
+    """
+    named = (payload.patron_lock_months, payload.patron_anonymise_months, payload.patron_delete_months)
+    if all(months is None for months in named):
+        return
+    months = _lifecycle_months_after(db, payload)
+    if not months.lock <= months.anonymise <= months.delete:
+        raise HTTPException(status_code=409, detail=_LIFECYCLE_OUT_OF_ORDER)
+
+
+def _lifecycle_months_after(db: DbSession, payload: SettingsUpdate) -> lifecycle.Periods:
+    """Each stage's months once this write is applied: the ones sent, else the ones stored."""
+    stored = lifecycle.stored_periods(db)
+    return lifecycle.Periods(
+        lock=payload.patron_lock_months or stored.lock,
+        anonymise=payload.patron_anonymise_months or stored.anonymise,
+        delete=payload.patron_delete_months or stored.delete,
+    )
+
+
+#: Which refusal a write awaiting its count is, for the settings page to offer the confirm.
+LIFECYCLE_UNCONFIRMED: Final = "lifecycle_unconfirmed"
+
+
+def _refuse_an_unconfirmed_lifecycle(db: DbSession, payload: SettingsUpdate, confirmed: int | None) -> None:
+    """409 for a write that lets the patron lifecycle reach patrons before the admin has read how many.
+
+    The shape of the loan retention's confirm (`circulation.set_retention`,
+    owner 2026-11-23): **the refusal carries `count`**, every patron the
+    lifecycle would lock, anonymise or delete under the months this write
+    leaves (`lifecycle.reach`), with each stage's own count beside it, and the
+    write applies once it is sent again with that `count` as `confirmed`. A
+    write that touches nobody applies without one. A count that no longer
+    matches, because a patron lapsed in between, is refused with the new one.
+    Two writes ask (`_widens_the_lifecycle`): switching it on, and shortening
+    any stage while it is on, since either deletes at the next tick.
+    """
+    if not _widens_the_lifecycle(db, payload):
+        return
+    now = datetime.now(UTC).replace(tzinfo=None)
+    reach = lifecycle.reach(db, _lifecycle_months_after(db, payload), now)
+    if reach.total and confirmed != reach.total:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "message": "The patron lifecycle would change patrons: confirm their count.",
+                "code": LIFECYCLE_UNCONFIRMED,
+                "count": reach.total,
+                "counts": {"lock": reach.lock, "anonymise": reach.anonymise, "delete": reach.delete},
+            },
+        )
+
+
+def _widens_the_lifecycle(db: DbSession, payload: SettingsUpdate) -> bool:
+    """Whether this write switches the lifecycle on, or shortens a stage while it stays on.
+
+    **A write carrying `true` while already on is not a switch**, so it is
+    not asked again; a longer stage takes nobody new, so it is not asked.
+    """
+    if not settings_store.get_bool(db, SettingKey.PATRON_LIFECYCLE_ENABLED):
+        return bool(payload.patron_lifecycle_enabled)
+    if payload.patron_lifecycle_enabled is False:
+        return False
+    stored, after = lifecycle.stored_periods(db), _lifecycle_months_after(db, payload)
+    return after.lock < stored.lock or after.anonymise < stored.anonymise or after.delete < stored.delete
+
+
 #: Why a repository address was refused. **A constant sentence**: the 400 never
 #: echoes what was typed.
 _REPOSITORY_NOT_HARVESTABLE: Final = (
@@ -751,10 +846,18 @@ def update_settings(
     Only fields actually present are written. That is what lets the admin form
     submit without the API key: the browser never received the real value, so
     sending the field back would blank it.
+
+    **Switching the patron lifecycle on, or shortening a stage while it is
+    on, is refused with a 409 carrying `code: lifecycle_unconfirmed`, the
+    `count` of patrons it would change now and each stage's in `counts`**,
+    until it is sent again with that count as `patron_lifecycle_confirm_count`.
     """
     _refuse_oai_without_an_address(db, payload)
     _refuse_an_unharvestable_repository(payload)
     _refuse_harvest_without_a_repository(db, payload)
+    _refuse_lifecycle_out_of_order(db, payload)
+    # Read here and never stored: the count the admin was shown.
+    _refuse_an_unconfirmed_lifecycle(db, payload, payload.patron_lifecycle_confirm_count)
     _write_lookup_settings(db, payload)
     _write_reminder_settings(db, payload)
     # An empty string is a deliberate clear, like the Google key and the

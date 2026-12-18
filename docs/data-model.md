@@ -824,6 +824,9 @@ counter (7 unless set, `ck_loan_rules_pickup_hold`), read with the limits. One r
 for the default on that side, held by `uq_loan_rules_one_per_key` over
 `coalesce(category_id, 0), coalesce(collection_id, 0)`. A row naming a collection carries
 no limits (`ck_loan_rules_shelf_sets_no_limits`): a limit is about the borrower.
+`overdue_block_at`, how many overdue loans block a patron from borrowing (ticket 851, null
+is off), is a limit too: null on a row naming a collection
+(`ck_loan_rules_shelf_sets_no_overdue_block`) and at least 1 (`ck_loan_rules_overdue_block`).
 `circulation.terms_for` reads the period and renewals from the first row of `(category,
 collection)`, `(default, collection)`, `(category, default)`, `(default, default)`, so the
 copy's shelf outranks the borrower's category, and the limits from `(category, default)`,
@@ -1075,6 +1078,17 @@ right of access export names the other party without their card number.
 `patrons.erase` clears it on the children of an erased guarantor, who keep their loans and fees
 and get their notices back; a child's erasure takes the column with the row.
 
+`last_active_at`, `locked_at` and `anonymised_at` are the patron lifecycle's stamps (ticket 875,
+owner Q400), each null for none. `last_active_at` is the last loan issued to them or brought
+back, or an admin lifting a lock, kept on the row because the loans are pruned long before a
+lapse is measured. Once an admin switches the lifecycle on, in library mode, the hourly ticker
+(`lifecycle.run`) takes a patron with no loan, sign in or enrolment in the months set to the
+deepest stage reached: `locked_at` at 24 months refuses their sign in and ends their sessions
+until a loan or `DELETE /api/patrons/{patron_id}/lock` lifts it; `anonymised_at` at 30 months
+marks a row `patrons.anonymise` emptied of the person, keeping its category, enrolment and
+borrower years; at 36 months `patrons.erase` deletes it. A patron with a loan out or a fee
+owing, their own or a child's they answer for, is skipped.
+
 A registration that sends `warn_of_duplicates` is a 409 `possible_duplicate`, with the `count`
 found and nothing stored, where `patrons.possible_duplicates` finds a patron of the same folded
 surname and given names, or, at the admin's door alone, the same email address in any case;
@@ -1304,6 +1318,18 @@ them**: a note about a person is personal data the right of access reaches, so t
 export of a patron carries every one, and the field says so where it is typed. Only the staff
 record and that export read the table.
 It rides the backup archive.
+
+**`patron_blocks`.** A stored block on a patron's borrowing (ticket 851, Q390): `patron_id`,
+`kind` (`manual` placed by staff, or `suspension`, `ck_patron_blocks_kind`), `reason` for
+staff and `message` for the patron (at most 500 characters each), `ends_on`, the last day it
+holds (null until lifted), `placed_by_user_id` (null for a suspension and once the member is
+gone), `placed_at`, and `lifted_at` with `lifted_by_user_id` once staff lift it (Q407). Any
+member in library mode places and lifts one on the staff record: a lift ends it at once and
+keeps the row; only an admin deletes one. While one holds, every lend to the patron is
+refused, and so is every new hold and request, and the hold queue passes them over (Q408).
+The overdue count and fee blocks are computed at the lend and never stored. An ended block
+stays until an admin removes it or the patron is erased. The patron reads the message at
+sign in, never the reason; the admin's export carries both. It rides the backup archive.
 
 **`desk_hold_codes`.** A code a patron's record shows as a QR code, so one phone or station
 holds that patron at the desk (Q137): `patron_id`, `code_hash`, `hold_hash` and `expires_at`.
@@ -2084,6 +2110,13 @@ clears the spine stamp.
 is the whole work. The copy panel edits it and the list of a title's copies shows it, so two
 volumes on one record are told apart. It orders, files and finds nothing, and no public surface
 carries it. A merge fills a keeper without one from a dropped copy.
+
+**`books.alert` and `books.materials` are what the desk shows with a copy at the scan** (ticket
+853, owner Q392; Koha's `materials`, an Evergreen copy alert): a free text alert such as `Check
+the map is in the pocket`, and the accompanying materials, such as `1 CD, 1 map`. One line each,
+null for none. Every desk scan answers them with the copy, the checkout and the return among
+them, at a station too, so they are written for whoever stands there, the borrower included. No
+public surface carries them, and a merge fills a keeper without one from a dropped copy.
 
 **`spine_label_printed_at` and `item_label_printed_at`** are when a member last confirmed that
 label of the copy came out of the printer, null until then. Two, because a spine is reprinted

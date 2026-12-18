@@ -538,6 +538,21 @@ const WITHDRAWN = "withdrawn";
 const NOT_LENDABLE = "not_lendable";
 
 /**
+ * The `code` of the 409 asking to confirm the lend of a copy marked damaged
+ * (ticket 853); `DAMAGED` in `backend/routers/loans.py`.
+ */
+const DAMAGED = "damaged";
+
+/**
+ * The codes a lend refuses until the form confirms them: the page reread
+ * after one shows the box that answers it.
+ */
+const ASKS_ONCE: ReadonlySet<string | undefined> = new Set([
+  NOT_LENDABLE,
+  DAMAGED,
+]);
+
+/**
  * The `code` of the 409 refusing an existing number another copy carries;
  * `EXISTING_NUMBER_TAKEN` in `backend/routers/books.py`.
  */
@@ -562,6 +577,7 @@ const REFUSALS: Record<string, MessageKey> = {
   [COPY_ON_LOAN]: "maintain.refused.onLoan",
   [WITHDRAWN]: "maintain.refused.withdrawn",
   [NOT_LENDABLE]: "lending.refusedNotForLoan",
+  [DAMAGED]: "lending.refusedDamaged",
   [EXISTING_NUMBER_TAKEN]: "copy.existingNumberTaken",
   [LOAN_ALREADY_REQUESTED]: "lending.refusedAlreadyRequested",
   [APPROVAL_COPY_STAYS_PUBLIC]: "book.approvalCopyStaysPublic",
@@ -798,6 +814,7 @@ export interface UseBookLoanResult {
     borrower: Borrower,
     dueAt?: string | null,
     acknowledgeNotLendable?: boolean,
+    acknowledgeDamaged?: boolean,
   ) => void;
   markReturned: (loanId: number) => void;
   isBusy: boolean;
@@ -814,12 +831,12 @@ export function useBookLoan(bookId: number): UseBookLoanResult {
     mutation: {
       ...mutation,
       // The form asks for the acknowledgement only when the page knows the
-      // copy is not for loan, and it reads that off a book and a collections
-      // list cached from before an admin marked the shelf. Without the
+      // copy is not for loan or damaged, and it reads that off a book and a
+      // collections list cached from before an admin marked it. Without the
       // refetch the reader is refused with no checkbox to answer it until a
       // reload.
       onError: (error) => {
-        if (!(error instanceof ApiError) || error.code !== NOT_LENDABLE) return;
+        if (!(error instanceof ApiError) || !ASKS_ONCE.has(error.code)) return;
         invalidate.book(bookId);
         void queryClient.invalidateQueries({
           queryKey: getListCollectionsQueryKey(),
@@ -833,7 +850,12 @@ export function useBookLoan(bookId: number): UseBookLoanResult {
     // Exactly one of the three borrower fields, which is what the API accepts
     // and what the CHECK constraint behind it enforces. The union is what
     // stops a request naming two, or none, being expressible at all.
-    lend: (borrower, dueAt, acknowledgeNotLendable = false) =>
+    lend: (
+      borrower,
+      dueAt,
+      acknowledgeNotLendable = false,
+      acknowledgeDamaged = false,
+    ) =>
       create.mutate({
         data: {
           book_id: bookId,
@@ -847,6 +869,9 @@ export function useBookLoan(bookId: number): UseBookLoanResult {
           // something about one request and is not stored, so it is passed
           // through rather than remembered here.
           acknowledge_not_lendable: acknowledgeNotLendable,
+          // A copy marked damaged is a 409 `damaged` without this, and the
+          // same once only answer (ticket 853).
+          acknowledge_damaged: acknowledgeDamaged,
         },
       }),
     markReturned: (loanId) => complete.mutate({ loanId }),

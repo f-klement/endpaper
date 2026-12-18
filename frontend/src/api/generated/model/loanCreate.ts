@@ -7,6 +7,7 @@
  */
 
 export interface LoanCreate {
+  acknowledge_damaged?: boolean;
   acknowledge_limit?: boolean;
   acknowledge_not_lendable?: boolean;
   /**

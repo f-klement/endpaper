@@ -16,6 +16,7 @@ import type { ExportRefundOut } from "./exportRefundOut.ts";
 import type { ExportRequestOut } from "./exportRequestOut.ts";
 import type { ExportSessionOut } from "./exportSessionOut.ts";
 import type { OwnSuggestionOut } from "./ownSuggestionOut.ts";
+import type { PatronBlockOut } from "./patronBlockOut.ts";
 import type { PatronMessageOut } from "./patronMessageOut.ts";
 import type { PatronNoteOut } from "./patronNoteOut.ts";
 import type { PatronOut } from "./patronOut.ts";
@@ -33,13 +34,15 @@ import type { RefusedRequestOut } from "./refusedRequestOut.ts";
  * years the patron borrowed in, which the statistics keep after the loans
  * are gone; every mail sent to them (ticket 891); every report of a problem
  * with a record not yet marked done (ticket 887); every title they suggested
- * the library buy (ticket 879); and **every staff note**, which
+ * the library buy (ticket 879); every block on them, with its reason
+ * (ticket 851); and **every staff note**, which
  * the patron never sees on a screen but may ask to read. A loan, a fee on
  * one, a loan request, a pickup and a hold are titled even where the copy is
  * another member's private book (Q234, Q238).
  * `left_out` says in the file what is not here, and why.
  */
 export interface PatronExportOut {
+  blocks: PatronBlockOut[];
   borrower_years: number[];
   category?: string | null;
   codes: ExportCodeOut[];

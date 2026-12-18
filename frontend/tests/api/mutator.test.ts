@@ -333,6 +333,34 @@ describe("errors", () => {
     ).rejects.toMatchObject({ refusals: undefined });
   });
 
+  it("keeps each part of a count an object detail carries", async () => {
+    mockApi().on("/api/settings", {
+      status: 409,
+      body: {
+        detail: {
+          message: "Confirm.",
+          code: "lifecycle_unconfirmed",
+          count: 3,
+          counts: { lock: 1, anonymise: 0, delete: 2 },
+        },
+      },
+    });
+    await expect(customFetch("/api/settings")).rejects.toMatchObject({
+      count: 3,
+      counts: { lock: 1, anonymise: 0, delete: 2 },
+    });
+  });
+
+  it("drops a counts map holding anything but whole numbers", async () => {
+    mockApi().on("/api/settings", {
+      status: 409,
+      body: { detail: { message: "No.", counts: { lock: "1" } } },
+    });
+    await expect(customFetch("/api/settings")).rejects.toMatchObject({
+      counts: undefined,
+    });
+  });
+
   it("falls back to status text when the body is not JSON", async () => {
     // What a reverse proxy's own error page looks like from here.
     vi.stubGlobal(

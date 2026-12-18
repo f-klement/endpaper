@@ -3,7 +3,8 @@
  *
  * The renewal rules of ticket 855 as boxes: the wait before a renewal on both
  * halves' boxes (Q317), the hard due date on a category's alone (Q318), each
- * sent back whole on a save so a save of another box keeps them.
+ * sent back whole on a save so a save of another box keeps them; and the
+ * overdue count that blocks a patron (ticket 851), a category's alone.
  */
 
 import { fireEvent, screen } from "@testing-library/react";
@@ -21,6 +22,8 @@ import { renderLocalised } from "../../../../utils";
 
 const WAIT =
   "Renewal opens this many days before the due date (blank for any time)";
+const OVERDUE_BLOCK =
+  "Overdue loans that block a patron from borrowing (blank for no block)";
 const HARD_DUE =
   "Hard due date: the desk and renewals shorten a due date to the last open day on or before this date (blank for none)";
 
@@ -132,10 +135,42 @@ describe("RuleFields", () => {
       vi.useRealTimers();
     }
   });
+
+  it("sends the overdue count that blocks a patron typed into a category's terms", async () => {
+    const onSave = renderRule(RULE);
+    const user = userEvent.setup();
+    await user.type(screen.getByLabelText(OVERDUE_BLOCK), "3");
+    await user.click(screen.getByRole("button", { name: "Save" }));
+
+    expect(onSave).toHaveBeenCalledWith(
+      expect.objectContaining({ overdue_block_at: 3 }),
+    );
+  });
+
+  it("turns the overdue block off when its box is emptied", async () => {
+    const onSave = renderRule({ ...RULE, overdue_block_at: 2 });
+    const user = userEvent.setup();
+    await user.clear(screen.getByLabelText(OVERDUE_BLOCK));
+    await user.click(screen.getByRole("button", { name: "Save" }));
+
+    expect(onSave).toHaveBeenCalledWith(
+      expect.objectContaining({ overdue_block_at: null }),
+    );
+  });
+
+  it("refuses an overdue block at no loans rather than sending it", async () => {
+    const onSave = renderRule(RULE);
+    const user = userEvent.setup();
+    await user.type(screen.getByLabelText(OVERDUE_BLOCK), "0");
+    await user.click(screen.getByRole("button", { name: "Save" }));
+
+    expect(screen.getByRole("alert")).toBeInTheDocument();
+    expect(onSave).not.toHaveBeenCalled();
+  });
 });
 
 describe("ShelfRuleFields", () => {
-  it("sends a collection's wait and offers it no hard due date", async () => {
+  it("sends a collection's wait and offers it no hard due date or overdue block", async () => {
     const onSave = vi.fn<(rule: ShelfTermsIn) => void>();
     renderLocalised(
       <ShelfRuleFields
@@ -150,6 +185,7 @@ describe("ShelfRuleFields", () => {
     await user.click(screen.getByRole("button", { name: "Save" }));
 
     expect(screen.queryByLabelText(HARD_DUE)).not.toBeInTheDocument();
+    expect(screen.queryByLabelText(OVERDUE_BLOCK)).not.toBeInTheDocument();
     expect(onSave).toHaveBeenCalledWith({
       loan_period_days: 14,
       renewals_allowed: 1,

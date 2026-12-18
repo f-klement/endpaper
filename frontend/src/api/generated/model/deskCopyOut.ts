@@ -11,6 +11,7 @@
  */
 export interface DeskCopyOut {
   accession?: string | null;
+  alert?: string | null;
   author?: string | null;
   book_id: number;
   due_at?: string | null;
@@ -19,6 +20,7 @@ export interface DeskCopyOut {
   is_overdue?: boolean;
   is_reshelving?: boolean;
   location?: string | null;
+  materials?: string | null;
   /** @minimum 0 */
   renewals?: number;
   title: string;

@@ -74,6 +74,58 @@ class ImportResultOut(BaseModel):
             "description from a public copy, where there is one"
         ),
     )
+    copies_added: int = Field(
+        default=0,
+        ge=0,
+        description=(
+            "Copies the file's items added, each one the library owns: a MARC record's 852, 876 or "
+            "952 fields, or a CSV row's barcode and location"
+        ),
+    )
+    copies_refused: int = Field(
+        default=0,
+        ge=0,
+        description=(
+            "Items whose barcode another copy already carries. That copy was not added; the rest of "
+            "its record and of the file were"
+        ),
+    )
+    # Capped like `unmatched_titles`. The barcodes are the file's own.
+    copies_refused_barcodes: list[str] = []
+    copies_not_added: int = Field(
+        default=0,
+        ge=0,
+        description=(
+            "Items of a record matched to a book already here that carry no barcode this import keeps. "
+            "Not added, since importing the file a second time would add them again"
+        ),
+    )
+    copies_withheld: int = Field(
+        default=0,
+        ge=0,
+        description=(
+            "Items of a record matched to a private book whose description other copies share. "
+            "Not added, as the record's other values are not written onto it"
+        ),
+    )
+    copies_over_the_cap: int = Field(
+        default=0,
+        ge=0,
+        description=(
+            "Items past the most copies one record or one file may make, which were not added. "
+            "Never silently dropped: a record naming more items is cut and counted here"
+        ),
+    )
+    barcodes_dropped: int = Field(
+        default=0,
+        ge=0,
+        description=(
+            "Copies added without the barcode the file gave them, because it has the shape of an ISBN, "
+            "a library card or one of this library's own labels. Each copy has a new label"
+        ),
+    )
+    # Capped like `unmatched_titles`.
+    dropped_barcodes: list[str] = []
 
 
 class ImportPreviewRow(BaseModel):
@@ -132,6 +184,14 @@ class ImportPreviewOut(BaseModel):
     #: tags across" switch, because a count of this file beats a warning that
     #: says "often hundreds".
     distinct_tags: int = Field(default=0, ge=0)
+    items: int = Field(
+        default=0,
+        ge=0,
+        description=(
+            "Rows naming a copy by a barcode, or in library mode by a location alone, each of which "
+            "the import adds as a copy"
+        ),
+    )
     rows: list[ImportPreviewRow] = []
 
 
@@ -196,6 +256,14 @@ class MarcPreviewOut(BaseModel):
         description=(
             "Records two or more books on this shelf answer, which the import "
             "leaves alone rather than guessing between"
+        ),
+    )
+    items: int = Field(
+        default=0,
+        ge=0,
+        description=(
+            "Items the records name (852, 876, Koha's 952), each of which the import adds as a copy "
+            "the library owns"
         ),
     )
     rows: list[MarcPreviewRow] = []

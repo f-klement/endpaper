@@ -4,7 +4,9 @@ import { useLibraryMode } from "../../app/hooks";
 import { Button, ErrorState } from "../../components";
 import { useTranslation } from "../../i18n";
 import { type StripMode } from "../components";
-import DeskPage from "../DeskPage";
+// The desk without book drop mode, which a station may not use (owner,
+// Q410 of ticket 852), rather than the barrel's member desk.
+import DeskPage from "../DeskPage/DeskPage";
 import PickupsPage from "../PickupsPage";
 import ScanPage from "../ScanPage";
 import StocktakePage from "../StocktakePage";

@@ -65,6 +65,8 @@ function copyDraft(book: BookOut) {
     source: orBlank(book.purchase_source),
     callNumber: orBlank(book.call_number),
     volume: orBlank(book.volume),
+    alert: orBlank(book.alert),
+    materials: orBlank(book.materials),
     acquisition: orBlank(book.acquisition),
     existingNumber: orBlank(book.existing_number),
   };
@@ -111,6 +113,8 @@ function copyUpdate(
     purchase_source: emptyAsNull(draft.source.trim()),
     call_number: emptyAsNull(draft.callNumber.trim()),
     volume: emptyAsNull(draft.volume.trim()),
+    alert: emptyAsNull(draft.alert.trim()),
+    materials: emptyAsNull(draft.materials.trim()),
     acquisition: emptyAsNull(draft.acquisition) as Acquisition | null,
   };
   // Sent only when edited: a merge may have stored a dropped copy's label
@@ -156,11 +160,14 @@ export default function CopyPanel({ book, isSaving, onSave }: CopyPanelProps) {
   const [source, setSource] = useState(saved.source);
   const [callNumber, setCallNumber] = useState(saved.callNumber);
   const [volume, setVolume] = useState(saved.volume);
+  const [copyAlert, setCopyAlert] = useState(saved.alert);
+  const [materials, setMaterials] = useState(saved.materials);
   const [acquisition, setAcquisition] = useState<string>(saved.acquisition);
   const [existingNumber, setExistingNumber] = useState(saved.existingNumber);
   const [priceError, setPriceError] = useState(false);
   const [numberProblem, setNumberProblem] = useState<MessageKey | null>(null);
   const hintId = useId();
+  const alertHintId = useId();
 
   // Re-seed when the book changes underneath, the same reason ShelfPanel does,
   // and keyed on the draft's own values for the same reason as there.
@@ -173,6 +180,8 @@ export default function CopyPanel({ book, isSaving, onSave }: CopyPanelProps) {
     setSource(saved.source);
     setCallNumber(saved.callNumber);
     setVolume(saved.volume);
+    setCopyAlert(saved.alert);
+    setMaterials(saved.materials);
     setAcquisition(saved.acquisition);
     setExistingNumber(saved.existingNumber);
     setPriceError(false);
@@ -186,6 +195,8 @@ export default function CopyPanel({ book, isSaving, onSave }: CopyPanelProps) {
     saved.source,
     saved.callNumber,
     saved.volume,
+    saved.alert,
+    saved.materials,
     saved.acquisition,
     saved.existingNumber,
   ]);
@@ -199,6 +210,8 @@ export default function CopyPanel({ book, isSaving, onSave }: CopyPanelProps) {
     source,
     callNumber,
     volume,
+    alert: copyAlert,
+    materials,
     acquisition,
     existingNumber,
   };
@@ -361,6 +374,46 @@ export default function CopyPanel({ book, isSaving, onSave }: CopyPanelProps) {
               maxLength={60}
               onChange={(event) => setVolume(event.target.value)}
               placeholder={t("copy.volumePlaceholder")}
+              className="field"
+            />
+          </label>
+
+          {/* Shown with the copy at every desk scan, a station's included,
+              so written for whoever stands there, and the hint tells whoever
+              types it (ticket 853, owner Q409). */}
+          <div className="text-sm">
+            <label className="block">
+              <span className="block font-medium text-paper-700 mb-1 dark:text-paper-200">
+                {t("copy.alert")}
+              </span>
+              <input
+                type="text"
+                value={copyAlert}
+                maxLength={200}
+                onChange={(event) => setCopyAlert(event.target.value)}
+                placeholder={t("copy.alertPlaceholder")}
+                aria-describedby={alertHintId}
+                className="field"
+              />
+            </label>
+            <p
+              id={alertHintId}
+              className="mt-1 text-xs text-paper-600 dark:text-paper-400"
+            >
+              {t("copy.alertHint")}
+            </p>
+          </div>
+
+          <label className="block text-sm">
+            <span className="block font-medium text-paper-700 mb-1 dark:text-paper-200">
+              {t("copy.materials")}
+            </span>
+            <input
+              type="text"
+              value={materials}
+              maxLength={200}
+              onChange={(event) => setMaterials(event.target.value)}
+              placeholder={t("copy.materialsPlaceholder")}
               className="field"
             />
           </label>

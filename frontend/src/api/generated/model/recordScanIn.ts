@@ -10,6 +10,7 @@
  * A code scanned on one patron's record: a copy to lend or return, or another card.
  */
 export interface RecordScanIn {
+  acknowledge_damaged?: boolean;
   acknowledge_fees_due?: boolean;
   acknowledge_held_for_another?: boolean;
   acknowledge_limit?: boolean;

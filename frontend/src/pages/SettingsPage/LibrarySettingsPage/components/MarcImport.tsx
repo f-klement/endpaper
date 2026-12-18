@@ -7,6 +7,7 @@ import type {
 import { type MessageKey, useTranslation } from "../../../../i18n";
 import {
   ConfirmRow,
+  CopiesImported,
   DescriptionsWithheld,
   FilePicker,
   ImportError,
@@ -189,6 +190,7 @@ function PreviewCounts({ preview }: { preview: MarcPreviewOut }) {
     ["marc.inTrash", preview.in_trash ?? 0],
     ["marc.ambiguous", preview.ambiguous ?? 0],
     ["marc.skipped", preview.skipped],
+    ["marc.items", preview.items ?? 0],
   ];
 
   return (
@@ -234,6 +236,7 @@ function MarcResult({
         </p>
       )}
       <DescriptionsWithheld count={result.descriptions_withheld} />
+      <CopiesImported result={result} />
       <TitleList
         heading={t("marc.resultInTrash", { count: result.in_trash ?? 0 })}
         titles={result.in_trash_titles}

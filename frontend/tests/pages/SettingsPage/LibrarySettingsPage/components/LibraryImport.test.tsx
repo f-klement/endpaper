@@ -111,6 +111,21 @@ describe("LibraryImport", () => {
       ).toEqual(["Title", "Author", "Reading status"]);
     });
 
+    it("names the columns that filled a copy's barcode and shelf location", () => {
+      renderImport({
+        preview: preview({
+          mapping: {
+            title: "Title",
+            barcode: "Item Barcode",
+            location: "Shelf",
+          },
+        }),
+      });
+      expect(
+        screen.getAllByRole("term").map((term) => term.textContent),
+      ).toEqual(["Title", "Barcode", "Shelf location"]);
+    });
+
     it("names the fields it could not find", () => {
       // The silent failure this whole step exists to catch.
       renderImport({ preview: preview() });

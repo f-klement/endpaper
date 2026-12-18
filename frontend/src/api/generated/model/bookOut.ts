@@ -44,6 +44,7 @@ export interface BookOut {
   active_loan: LoanOut | null;
   added_at: string;
   added_by?: UserOut | null;
+  alert?: string | null;
   author: string | null;
   authors?: string[];
   call_number?: string | null;
@@ -70,6 +71,7 @@ export interface BookOut {
   last_seen_at?: string | null;
   lending?: LendingWillingness | null;
   location?: string | null;
+  materials?: string | null;
   my_finished_at: string | null;
   my_progress_page: number | null;
   my_progress_percent: number | null;

@@ -30,6 +30,37 @@ export interface OpdsSyncOut {
   ambiguous?: number;
   ambiguous_titles?: string[];
   /**
+   * Copies added without the barcode the file gave them, because it has the shape of an ISBN, a library card or one of this library's own labels. Each copy has a new label
+   * @minimum 0
+   */
+  barcodes_dropped?: number;
+  /**
+   * Copies the file's items added, each one the library owns: a MARC record's 852, 876 or 952 fields, or a CSV row's barcode and location
+   * @minimum 0
+   */
+  copies_added?: number;
+  /**
+   * Items of a record matched to a book already here that carry no barcode this import keeps. Not added, since importing the file a second time would add them again
+   * @minimum 0
+   */
+  copies_not_added?: number;
+  /**
+   * Items past the most copies one record or one file may make, which were not added. Never silently dropped: a record naming more items is cut and counted here
+   * @minimum 0
+   */
+  copies_over_the_cap?: number;
+  /**
+   * Items whose barcode another copy already carries. That copy was not added; the rest of its record and of the file were
+   * @minimum 0
+   */
+  copies_refused?: number;
+  copies_refused_barcodes?: string[];
+  /**
+   * Items of a record matched to a private book whose description other copies share. Not added, as the record's other values are not written onto it
+   * @minimum 0
+   */
+  copies_withheld?: number;
+  /**
    * Books added from the file
    * @minimum 0
    */
@@ -39,6 +70,7 @@ export interface OpdsSyncOut {
    * @minimum 0
    */
   descriptions_withheld?: number;
+  dropped_barcodes?: string[];
   /**
    * Entries passed over because they say nothing about the member holding the book: a link to another feed, or a title offered for sale or loan
    * @minimum 0

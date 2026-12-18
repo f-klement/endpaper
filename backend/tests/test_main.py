@@ -376,10 +376,12 @@ class TestTheOverdueTicker:
         month end is taken on the ticker's beat; nor is any LCP licence polled,
         nor any search term digest deleted at its fortnight (owner, Q304 A), nor
         any print job deleted a week after it was sent, nor any copy moved off a
-        New shelf (ticket 869), nor any report mailed
+        New shelf (ticket 869), nor any lapsed patron locked (ticket 875),
+        nor any report mailed
         (`reports` reads `analytics`, which imports `notifications`)."""
         import ageing
         import lcp_licences
+        import lifecycle
         import patron_access
         import printing
         import reports
@@ -394,6 +396,7 @@ class TestTheOverdueTicker:
             tallies.forget_search_terms,
             printing.purge,
             ageing.move_aged,
+            lifecycle.run,
             lcp_licences.poll,
             reports.tick,
         ]

@@ -128,6 +128,7 @@ describe("CirculationSection", () => {
       pickup_hold_days: 3,
       renew_not_before_days: null,
       hard_due_on: null,
+      overdue_block_at: null,
     });
   });
 

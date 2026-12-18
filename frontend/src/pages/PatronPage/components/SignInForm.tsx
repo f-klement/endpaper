@@ -10,6 +10,7 @@ const REFUSAL_TEXT: Record<Exclude<SignInRefusal, "other">, MessageKey> = {
   notRecognised: "patron.notRecognised",
   tooMany: "patron.tooMany",
   notOffered: "patron.notOffered",
+  locked: "patron.locked",
 };
 
 /**

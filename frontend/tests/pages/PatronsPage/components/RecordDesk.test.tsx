@@ -133,6 +133,19 @@ describe("RecordDesk", () => {
     expect(within(alert).queryByRole("button")).toBeNull();
   });
 
+  it("words a blocked card and offers an admin no way past it", async () => {
+    api.on(SCAN, refused("patron_blocked"), "POST");
+    openDesk({ isAdmin: true });
+
+    await scan();
+
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(
+      "This card is blocked from borrowing. The patron's record says why.",
+    );
+    expect(within(alert).queryByRole("button")).toBeNull();
+  });
+
   it("lends past fees due by sending the scan again with that acknowledgement", async () => {
     api.on(SCAN, refused("fees_due"), "POST");
     openDesk();
@@ -179,6 +192,7 @@ describe("RecordDesk", () => {
 
   it.each<[string, boolean, string]>([
     ["not_lendable", false, "acknowledge_not_lendable"],
+    ["damaged", false, "acknowledge_damaged"],
     ["loan_limit", true, "acknowledge_limit"],
   ])(
     "passes %s by sending the scan again with its own acknowledgement",

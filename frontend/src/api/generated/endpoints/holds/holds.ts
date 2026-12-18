@@ -305,7 +305,8 @@ export const getPlaceHoldUrl = () => {
  * `lending.HoldRefused`'s code for a title no copy of which may be lent,
  * a patron who has it out or put aside or already waits, and a patron at
  * `max_open_requests`, which an admin passes with `override_limit`,
- * leaving their id on the hold.
+ * leaving their id on the hold. 409 `patron_blocked` for a patron a stored
+ * block holds (`_refuse_a_blocked_place`, Q408), which nothing passes.
  * @summary Place Hold
  */
 export const placeHold = async (
@@ -379,7 +380,8 @@ export type PlaceHoldMutationVariables = { data: HoldCreate };
  * `lending.HoldRefused`'s code for a title no copy of which may be lent,
  * a patron who has it out or put aside or already waits, and a patron at
  * `max_open_requests`, which an admin passes with `override_limit`,
- * leaving their id on the hold.
+ * leaving their id on the hold. 409 `patron_blocked` for a patron a stored
+ * block holds (`_refuse_a_blocked_place`, Q408), which nothing passes.
  * @summary Place Hold
  */
 export const usePlaceHold = <

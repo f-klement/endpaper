@@ -22,13 +22,22 @@ import settings_store
 import tallies
 from auth import _encode, create_cover_token, is_station_route
 from database import engine
-from enums import LIVE_PICKUP_STATES, BookFormat, OwnershipStatus, PickupSource, PickupState, SettingKey
+from enums import (
+    LIVE_PICKUP_STATES,
+    BookFormat,
+    OwnershipStatus,
+    PatronBlockKind,
+    PickupSource,
+    PickupState,
+    SettingKey,
+)
 from main import app, iter_api_routes
 from models import (
     Book,
     DigitalReference,
     Loan,
     Patron,
+    PatronBlock,
     PatronMessage,
     Pickup,
     RefusedRequest,
@@ -834,6 +843,27 @@ class TestATypedCardRequest:
         kept = [(row.title, row.reason) for row in db.query(RefusedRequest)]
         assert kept == [("Dune", "already_requested")]
         assert "could not be filed" in mail[-1][2]
+
+    def test_a_blocked_holders_card_files_nothing_and_keeps_the_refusal(
+        self, client, db, lectern, holder, title, mail
+    ):
+        """Q408: a stored block refuses a request at every door, the Lectern's included."""
+        db.add(
+            PatronBlock(
+                patron_id=holder,
+                kind=PatronBlockKind.MANUAL,
+                reason="Damaged two books",
+                placed_at=datetime.now(UTC).replace(tzinfo=None) - timedelta(days=1),
+            )
+        )
+        db.commit()
+
+        res = _type(client, lectern, title)
+
+        db.expire_all()
+        assert res.status_code == 202
+        kept = [(row.title, row.reason) for row in db.query(RefusedRequest)]
+        assert (kept, _put_aside(db)) == ([("Dune", "patron_blocked")], [])
 
     def test_a_private_copy_files_nothing_and_mails_nobody(
         self, client, db, admin, member, lectern, holder, mail

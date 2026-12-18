@@ -17,6 +17,7 @@ const REFUSALS: Record<string, MessageKey> = {
   not_holdable: "holds.refused.notHoldable",
   already_has_it: "holds.refused.alreadyHasIt",
   already_waiting: "holds.refused.alreadyWaiting",
+  patron_blocked: "holds.refused.patronBlocked",
   request_limit: "holds.refused.requestLimit",
   lost_race: "holds.refused.lostRace",
 };

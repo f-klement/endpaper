@@ -34,6 +34,7 @@ const DEFAULT_RULE: LoanRuleIn = {
   max_open_requests: 5,
   renew_not_before_days: null,
   hard_due_on: null,
+  overdue_block_at: null,
 };
 
 const STAFF_RULE: LoanRuleIn = {

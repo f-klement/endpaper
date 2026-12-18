@@ -65,6 +65,8 @@ function record(overrides: Partial<PatronRecordOut> = {}): PatronRecordOut {
     owed_minor: 0,
     blocks_lending: false,
     open_fees: [],
+    restriction: null,
+    blocks: [],
     notes: [],
     refused_requests: [],
     paid_by_others: [],
@@ -270,6 +272,37 @@ describe("PatronRecord", () => {
         "Owes enough that no further loan is allowed until something is paid.",
       ),
     ).toBeInTheDocument();
+  });
+
+  it("shows the block in force and each block with its reason under Blocks", async () => {
+    openRecord(
+      record({
+        restriction: { kind: "manual", ends_on: null, message: null },
+        blocks: [
+          {
+            id: 4,
+            kind: "manual",
+            reason: "Atlas came back with torn maps.",
+            message: null,
+            ends_on: null,
+            holds: true,
+            placed_at: "2026-12-01T10:00:00Z",
+            placed_by: "Grace",
+            lifted_at: null,
+            lifted_by: null,
+          },
+        ],
+      }),
+    );
+
+    const blocks = within(section(await headingOf("Blocks")));
+    expect(
+      blocks.getByText("Blocked from borrowing until lifted."),
+    ).toBeInTheDocument();
+    expect(
+      blocks.getByText("Atlas came back with torn maps."),
+    ).toBeInTheDocument();
+    expect(blocks.getByRole("button", { name: "Lift" })).toBeInTheDocument();
   });
 
   it("names every kind of fee in its own words", async () => {

@@ -1339,9 +1339,12 @@ def _instance_records(items: list[Book]) -> list[marc.InstanceRecord]:
     An instance id can equal another title's item id, and a migrated instance's
     can name another member's private copy.
 
-    **A withdrawn or lost item is no holding**: a library migrating its
-    catalogue out would otherwise carry stock it no longer has into the next
-    system as held. Its title is still described, as the listing still shows it.
+    **Only an owned item is a holding**: a library migrating its catalogue out
+    would otherwise carry stock it does not have into the next system as held,
+    a withdrawn or lost copy, a wanted one or an unconfirmed one from a reading
+    history. This app's own import reads each holding back as an owned copy
+    (`importing._Copies`). Its title is still described, as the listing still
+    shows it.
     """
     return [
         marc.InstanceRecord(
@@ -1355,7 +1358,7 @@ def _instance_records(items: list[Book]) -> list[marc.InstanceRecord]:
                     nonpublic_note=item.existing_number,
                 )
                 for item in group
-                if item.ownership not in (OwnershipStatus.WITHDRAWN, OwnershipStatus.LOST)
+                if item.ownership == OwnershipStatus.OWNED
             ),
         )
         for _, grouped in groupby(items, key=attrgetter("instance_id"))

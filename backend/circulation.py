@@ -102,6 +102,7 @@ from models import (
     Loan,
     LoanRule,
     Patron,
+    PatronBlock,
     PatronMessage,
     Pickup,
     RefusedRequest,
@@ -119,6 +120,9 @@ logger = logging.getLogger(__name__)
 #: closed every day finds none and the due date stands, rather than the search
 #: running for ever.
 OPEN_DAY_SEARCH_DAYS: Final = 366
+
+#: How many days back a desk return may be dated (owner, Q391 of ticket 852).
+BACKDATE_DAYS: Final = 7
 
 #: The most copies one scan answers. A title held in more copies than this is
 #: an inventory, not a desk's choice, and the desk scans its label instead.
@@ -144,6 +148,7 @@ class Rule:
     pickup_hold_days: int = PICKUP_HOLD_DEFAULT_DAYS
     renew_not_before_days: int | None = None
     hard_due_on: date | None = None
+    overdue_block_at: int | None = None
 
 
 #: The rule an empty `loan_rules` table reads as: four weeks, two renewals, no
@@ -361,6 +366,7 @@ def _as_rule(row: LoanRule) -> Rule:
         pickup_hold_days=row.pickup_hold_days,
         renew_not_before_days=row.renew_not_before_days,
         hard_due_on=row.hard_due_on,
+        overdue_block_at=row.overdue_block_at,
     )
 
 
@@ -403,11 +409,101 @@ def borrower_terms(
     return None
 
 
+@dataclass(frozen=True)
+class Restriction:
+    """A block in force on a patron's borrowing (ticket 851, owner Q390).
+
+    `kind` is a stored block's `PatronBlockKind`, or `overdue` for the
+    computed overdue count block. `ends_on` is the last day it holds, null
+    until lifted or, for the overdue block, until a loan comes back.
+    `message` is what staff gave the patron to read, null for none.
+    """
+
+    kind: str
+    ends_on: date | None
+    message: str | None
+
+
+#: The `kind` of the computed block at the overdue count.
+OVERDUE_BLOCK: Final = "overdue"
+
+
+def restriction(db: Session, patron_id: int, now: datetime) -> Restriction | None:
+    """The block stopping this patron borrowing at `now`, else None.
+
+    **A stored block first**, the one reaching furthest when several hold,
+    since it is the one the patron must wait out; **then the overdue count**:
+    at or past their category's `overdue_block_at` (Q390), off where the
+    terms name none. Computed at every read, so it ends the moment a book
+    comes back, with nothing to lift. The fee block is not one of these: the
+    desk asks before passing it (`fees.at_the_limit`), and this refuses.
+    """
+    return stored_block(db, patron_id, now) or _overdue_block(db, patron_id, now)
+
+
+def blocks_of(db: Session, patron_id: int) -> list[PatronBlock]:
+    """Every stored block on this patron, ended ones included, newest first."""
+    return list(
+        db.scalars(
+            select(PatronBlock)
+            .where(PatronBlock.patron_id == patron_id)
+            .order_by(PatronBlock.placed_at.desc(), PatronBlock.id.desc())
+        )
+    )
+
+
+def block_holds(block: PatronBlock, today: date) -> bool:
+    """Whether a stored block holds on `today`, the library's date: through its last day, unless lifted.
+
+    A lift ends it at once whatever its last day (Q407). **The SQL form is
+    `lending._blocks_holding`**, which the hold queue's skip reads; change the
+    two together, or a copy is set aside for a patron the desk then refuses.
+    """
+    if block.lifted_at is not None:
+        return False
+    return block.ends_on is None or block.ends_on >= today
+
+
+def stored_block(db: Session, patron_id: int, now: datetime) -> Restriction | None:
+    """The stored block holding at `now`, the one reaching furthest, else None.
+
+    **What refuses a new hold or request** (Q408) as well as a lend: a manual
+    block or a suspension. The overdue count and the fee block refuse at the
+    lend only.
+    """
+    today = library_today(db, now)
+    holding = [block for block in blocks_of(db, patron_id) if block_holds(block, today)]
+    if not holding:
+        return None
+    furthest = max(holding, key=_reach)
+    return Restriction(kind=str(furthest.kind), ends_on=furthest.ends_on, message=furthest.message)
+
+
+def _reach(block: PatronBlock) -> tuple[bool, date, int]:
+    """How far a block reaches: until lifted beyond any date, then by its last day, then the newest."""
+    return (block.ends_on is None, block.ends_on or date.min, block.id)
+
+
+def _overdue_block(db: Session, patron_id: int, now: datetime) -> Restriction | None:
+    # The borrower half, which no shelf sets, so the key with no collection.
+    terms = borrower_terms(db, patron_id, None, collection_id=None)
+    limit = None if terms is None else terms.overdue_block_at
+    if limit is None or lending.overdue_loans_held_by(db, patron_id, now) < limit:
+        return None
+    return Restriction(kind=OVERDUE_BLOCK, ends_on=None, message=None)
+
+
 #: Why a patron may not ask for a title now, as `may_file` answers it: a card
-#: past its `expires_on`, fees at the block, a copy of the title out to them,
-#: at the request limit, or already holding a live request for the title.
+#: past its `expires_on`, a stored block holding, fees at the block, a copy of
+#: the title out to them, at the request limit, or already holding a live
+#: request for the title.
 RequestRefusal = Literal[
-    "card_expired", "fee_blocked", "already_has_it", "request_limit", "already_requested"
+    "card_expired",
+    "patron_blocked",
+    "fee_blocked",
+    "already_has_it",
+    "request_limit",
+    "already_requested",
 ]
 
 
@@ -416,7 +512,8 @@ def may_file(db: Session, patron_id: int, instance_id: int, now: datetime) -> Re
 
     **One function for every door a patron asks through** (design 2 of ticket
     825, section 8): the signed in request here, the card typed at a Lectern
-    later. **The card first**: an expired card and one at the fee block are
+    later. **The card first**: an expired card, one a stored block holds
+    (`stored_block`, Q408) and one at the fee block are
     refused, as section 6 lists them beside the limit, so a request never
     takes a copy off the shelf that the desk would refuse at collection.
     **Then a title out to them**: a copy on loan to the patron is refused
@@ -439,10 +536,16 @@ def may_file(db: Session, patron_id: int, instance_id: int, now: datetime) -> Re
 
 
 def _card_refusal(db: Session, patron_id: int, now: datetime) -> RequestRefusal | None:
-    """`card_expired` past the card's last day where the library is, `fee_blocked` at the block, else None."""
+    """Why the card itself refuses a request, else None.
+
+    `card_expired` past its last day where the library is, `patron_blocked`
+    under a stored block (Q408), `fee_blocked` at the fee block.
+    """
     expires_on = db.scalar(select(Patron.expires_on).where(Patron.id == patron_id))
     if expires_on is not None and expires_on < library_today(db, now):
         return "card_expired"
+    if stored_block(db, patron_id, now) is not None:
+        return "patron_blocked"
     return "fee_blocked" if fees.at_the_limit(db, patron_id) else None
 
 
@@ -853,7 +956,8 @@ def set_rule(
     """Replace the terms for one key, None being the default on either side.
     Writes the key's one row, creating it the first time. A key naming a
     collection carries no limits (`ck_loan_rules_shelf_sets_no_limits`), so
-    the caller passes None for both, and for the hard due date. Does not commit."""
+    the caller passes None for both, for the hard due date and for the
+    overdue block. Does not commit."""
     row = _row(db, category_id, collection_id)
     if row is None:
         row = LoanRule(category_id=category_id, collection_id=collection_id)
@@ -865,6 +969,7 @@ def set_rule(
     row.pickup_hold_days = new.pickup_hold_days
     row.renew_not_before_days = new.renew_not_before_days
     row.hard_due_on = new.hard_due_on
+    row.overdue_block_at = new.overdue_block_at
 
 
 def remove_terms(db: Session, category_id: int | None, collection_id: int | None = None) -> None:
@@ -1002,6 +1107,51 @@ def _closing_moment(db: Session, calendar: tuple[OpeningHours, tzinfo] | None, d
     """`_closing_on` that day in the library's zone, else UTC, as naive UTC."""
     closes = datetime.combine(day, _closing_on(calendar, day), tzinfo=fees.zone(db) or UTC)
     return closes.astimezone(UTC).replace(tzinfo=None)
+
+
+@dataclass(frozen=True)
+class BookDrop:
+    """The days a desk return may be dated (ticket 852): `earliest` to
+    `today`, in the library's zone, else UTC, and the one book drop mode
+    starts on."""
+
+    day: date
+    earliest: date
+    today: date
+
+
+def book_drop(db: Session, now: datetime) -> BookDrop:
+    """The window a desk return may be dated in, and the day book drop mode
+    starts on: **the last open day before today** by the stored hours and
+    closed days, where `_calendar` reads them, else yesterday (owner, Q391).
+    A book in the drop came in after that day's closing at the earliest, so
+    it is dated to the day it would have been taken in on. **Never before
+    `BACKDATE_DAYS` back**, the furthest a return may be dated: a library
+    closed a fortnight starts on the window's first day."""
+    today = library_today(db, now)
+    earliest = today - timedelta(days=BACKDATE_DAYS)
+    calendar = _calendar(db)
+    yesterday = today - timedelta(days=1)
+    last = yesterday if calendar is None else _last_open_day(yesterday, calendar[0].closed_on)
+    return BookDrop(day=max(last, earliest), earliest=earliest, today=today)
+
+
+def returned_moment(db: Session, day: date, now: datetime) -> datetime | None:
+    """The moment a desk return dated `day` came back, as naive UTC, or None
+    where the day is outside `book_drop`'s window (owner, Q391).
+
+    **Today is `now`**, an undated return. **An earlier day is its first
+    moment** in the library's zone, else UTC, so a loan due on that day is
+    back on time, as a book left in the drop that evening was. The caller
+    holds it to the loan's own start, which a day's first moment may precede.
+    """
+    window = book_drop(db, now)
+    if not window.earliest <= day <= window.today:
+        return None
+    if day == window.today:
+        return now
+    first = datetime.combine(day, time(), tzinfo=fees.zone(db) or UTC)
+    return first.astimezone(UTC).replace(tzinfo=None)
 
 
 def _last_open_day(day: date, closed: Callable[[date], bool]) -> date:

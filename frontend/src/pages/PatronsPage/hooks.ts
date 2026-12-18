@@ -48,10 +48,14 @@ import {
   useEditPatronNote,
   useGetPatronRecord,
   useInvitePatron,
+  useLiftPatronBlock,
+  usePlacePatronBlock,
+  useRemovePatronBlock,
   useReplaceCard,
   useRenewPatron,
   useSendPatronReset,
   useSetGuarantor,
+  useUnlockPatron,
   useUpdatePatron,
 } from "../../api/generated/endpoints/patrons/patrons";
 import {
@@ -417,6 +421,39 @@ export function useGuarantor(): UseGuarantorResult {
     },
     isBusy: setting.isPending || clearing.isPending,
     error,
+  };
+}
+
+export interface UseUnlockResult {
+  /** Lift the lock the patron lifecycle set on this patron. */
+  unlock: (patron: PatronOut) => void;
+  isBusy: boolean;
+  error: unknown;
+}
+
+/**
+ * Lift a lifecycle lock (ticket 875). The server also counts it as the
+ * library seeing them, so the next tick does not lock them again. Drops the
+ * searches and the record, which both show the lock.
+ */
+export function useUnlock(): UseUnlockResult {
+  const queryClient = useQueryClient();
+  const unlocking = useUnlockPatron();
+  return {
+    unlock: (patron) =>
+      unlocking.mutate(
+        { patronId: patron.id },
+        {
+          onSuccess: () => {
+            void queryClient.invalidateQueries(EVERY_PATRON_SEARCH);
+            void queryClient.invalidateQueries({
+              queryKey: getGetPatronQueryKey(patron.id),
+            });
+          },
+        },
+      ),
+    isBusy: unlocking.isPending,
+    error: unlocking.error,
   };
 }
 
@@ -924,6 +961,59 @@ export function usePatronNotes(patronId: number): UsePatronNotesResult {
         { onSuccess: onDone },
       ),
     remove: (noteId) => removing.mutate({ patronId, noteId }),
+    isBusy: writes.some((write) => write.isPending),
+    error: writes.find((write) => write.error != null)?.error ?? null,
+  };
+}
+
+/** A block as the record's form sends it: the reason, the message and the last day. */
+export interface BlockDraft {
+  reason: string;
+  message: string | null;
+  endsOn: string | null;
+}
+
+/** The blocks' writes: any member at the record places and lifts one, an admin removes one. */
+export interface UsePatronBlocksResult {
+  place: (draft: BlockDraft, onDone: () => void) => void;
+  lift: (blockId: number) => void;
+  remove: (blockId: number) => void;
+  isBusy: boolean;
+  /** The refusal of whichever write failed last, or null. */
+  error: unknown;
+}
+
+/**
+ * Place, lift and remove a patron's blocks (ticket 851, Q407). Every write drops the
+ * record, which carries the blocks and the block in force.
+ */
+export function usePatronBlocks(patronId: number): UsePatronBlocksResult {
+  const queryClient = useQueryClient();
+  const refresh = {
+    onSuccess: () =>
+      void queryClient.invalidateQueries({
+        queryKey: getGetPatronRecordQueryKey(patronId),
+      }),
+  };
+  const placing = usePlacePatronBlock({ mutation: refresh });
+  const lifting = useLiftPatronBlock({ mutation: refresh });
+  const removing = useRemovePatronBlock({ mutation: refresh });
+  const writes = [placing, lifting, removing];
+  return {
+    place: (draft, onDone) =>
+      placing.mutate(
+        {
+          patronId,
+          data: {
+            reason: draft.reason,
+            message: draft.message,
+            ends_on: draft.endsOn,
+          },
+        },
+        { onSuccess: onDone },
+      ),
+    lift: (blockId) => lifting.mutate({ patronId, blockId }),
+    remove: (blockId) => removing.mutate({ patronId, blockId }),
     isBusy: writes.some((write) => write.isPending),
     error: writes.find((write) => write.error != null)?.error ?? null,
   };

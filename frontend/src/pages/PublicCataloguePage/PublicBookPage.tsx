@@ -300,6 +300,7 @@ function Availability({ bookId }: { bookId: number }) {
 
 const REFUSAL_LABEL: Record<RequestRefusal, MessageKey> = {
   card_expired: "public.request.refused.card_expired",
+  patron_blocked: "public.request.refused.patron_blocked",
   fee_blocked: "public.request.refused.fee_blocked",
   request_limit: "public.request.refused.request_limit",
   already_requested: "public.request.refused.already_requested",

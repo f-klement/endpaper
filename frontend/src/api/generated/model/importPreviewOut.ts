@@ -28,6 +28,11 @@ export interface ImportPreviewOut {
   excluded?: number;
   exclusion_column?: string | null;
   headers: string[];
+  /**
+   * Rows naming a copy by a barcode, or in library mode by a location alone, each of which the import adds as a copy
+   * @minimum 0
+   */
+  items?: number;
   mapping: ImportPreviewOutMapping;
   reader?: ImportReader;
   rows?: ImportPreviewRow[];

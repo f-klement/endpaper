@@ -162,4 +162,27 @@ describe("PlaceHoldBox", () => {
       screen.queryByRole("button", { name: "Place anyway" }),
     ).not.toBeInTheDocument();
   });
+
+  it("says a blocked patron is blocked, offering an admin no way past it", async () => {
+    api.on(
+      PLACE,
+      {
+        status: 409,
+        body: { detail: { message: "Blocked.", code: "patron_blocked" } },
+      },
+      "POST",
+    );
+    renderWithProviders(<PlaceHoldBox patronId={7} isAdmin />);
+
+    await placeOnPiranesi();
+
+    expect(
+      await screen.findByText(
+        "This patron is blocked from borrowing. See their record.",
+      ),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "Place anyway" }),
+    ).not.toBeInTheDocument();
+  });
 });

@@ -88,17 +88,20 @@ export const RECHECK_MS = 5 * 60_000;
 /**
  * Why a sign in was refused, as the page words it. `notRecognised` is every
  * 401, whatever the cause, because the server will not say which; `tooMany`
- * every 429, a resting or held name and a busy address alike.
+ * every 429, a resting or held name and a busy address alike. `locked` is the
+ * 403 of a patron the lifecycle locked, said only after the right password.
  */
 export type SignInRefusal =
   | "notRecognised"
   | "tooMany"
   | "notOffered"
+  | "locked"
   | "other";
 
 const REFUSAL_BY_STATUS: Record<number, SignInRefusal> = {
   401: "notRecognised",
   429: "tooMany",
+  403: "locked",
   404: "notOffered",
 };
 

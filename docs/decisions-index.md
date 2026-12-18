@@ -1343,7 +1343,7 @@ repeat the argument.
 | A Book is an item; its description is an instance (2026-11-23) | [The revision and a restore version a cover by its bytes](decisions.md#the-revision-and-a-restore-version-a-cover-by-its-bytes) | 44 |
 | A Book is an item; its description is an instance (2026-11-23) | [The revision keeps a losing cover as an image; a merge sweeps it](decisions.md#the-revision-keeps-a-losing-cover-as-an-image-a-merge-sweeps-it) | 99 |
 | A Book is an item; its description is an instance (2026-11-23) | [Each revision commits on its own](decisions.md#each-revision-commits-on-its-own) | 64 |
-|  | [A library forks and types its own catalogue sources (2026-11-25)](decisions.md#a-library-forks-and-types-its-own-catalogue-sources-2026-11-25) | 15,620 |
+|  | [A library forks and types its own catalogue sources (2026-11-25)](decisions.md#a-library-forks-and-types-its-own-catalogue-sources-2026-11-25) | 17,570 |
 | A library forks and types its own catalogue sources (2026-11-25) | [A fork is an overlay that keeps the shipped door](decisions.md#a-fork-is-an-overlay-that-keeps-the-shipped-door) | 213 |
 | A library forks and types its own catalogue sources (2026-11-25) | [A fork edits the timeout alone, up to the existing ceiling](decisions.md#a-fork-edits-the-timeout-alone-up-to-the-existing-ceiling) | 191 |
 | A library forks and types its own catalogue sources (2026-11-25) | [A fork, a revert and a list reset exist in library mode only](decisions.md#a-fork-a-revert-and-a-list-reset-exist-in-library-mode-only) | 238 |
@@ -1409,4 +1409,9 @@ repeat the argument.
 | A library forks and types its own catalogue sources (2026-11-25) | [A stocktake stamps a copy last seen, and returns only the loan the walk saw (2026-12-17)](decisions.md#a-stocktake-stamps-a-copy-last-seen-and-returns-only-the-loan-the-walk-saw-2026-12-17) | 313 |
 | A library forks and types its own catalogue sources (2026-11-25) | [The desk chooses a due date, and every edit of one is kept (2026-12-17)](decisions.md#the-desk-chooses-a-due-date-and-every-edit-of-one-is-kept-2026-12-17) | 266 |
 | A library forks and types its own catalogue sources (2026-11-25) | [A child patron names one guarantor (2026-12-17)](decisions.md#a-child-patron-names-one-guarantor-2026-12-17) | 446 |
+| A library forks and types its own catalogue sources (2026-11-25) | [Migration in: an imported file's items are copies the library owns (2026-12-18)](decisions.md#migration-in-an-imported-files-items-are-copies-the-library-owns-2026-12-18) | 353 |
+| A library forks and types its own catalogue sources (2026-11-25) | [A patron is blocked from borrowing (2026-12-18)](decisions.md#a-patron-is-blocked-from-borrowing-2026-12-18) | 347 |
+| A library forks and types its own catalogue sources (2026-11-25) | [A lapsed patron is locked, then anonymised, then deleted (2026-12-18)](decisions.md#a-lapsed-patron-is-locked-then-anonymised-then-deleted-2026-12-18) | 438 |
+| A library forks and types its own catalogue sources (2026-11-25) | [A copy carries an alert, and a damaged copy is asked about once (2026-12-18)](decisions.md#a-copy-carries-an-alert-and-a-damaged-copy-is-asked-about-once-2026-12-18) | 360 |
+| A library forks and types its own catalogue sources (2026-11-25) | [A desk return may be dated earlier, for the book drop (2026-12-18)](decisions.md#a-desk-return-may-be-dated-earlier-for-the-book-drop-2026-12-18) | 392 |
 <!-- index: end -->

@@ -71,17 +71,19 @@ interface Boxes {
   limit: string;
   requests: string;
   hardDue: string;
+  overdueBlock: string;
 }
 
 /**
  * The boxes as the server takes them: the item half, and the borrower half's
- * two limits and hard due date.
+ * two limits, hard due date and overdue block.
  */
 interface Read {
   item: ShelfTermsIn;
   limit: number | null;
   requests: number | null;
   hardDue: string | null;
+  overdueBlock: number | null;
 }
 
 /** A box as a whole number of at least `least`, null when blank, undefined when neither. */
@@ -95,8 +97,9 @@ function readCount(text: string, least: number): number | null | undefined {
  * The boxes read, or null where one holds what the server refuses: a period
  * a wait or a limit under 1, renewals under 0, or a fraction. Refused here so
  * the reader gets a sentence in their language rather than pydantic's English
- * 422. Blank renewals read as none; a blank wait or hard due date as off. The
- * date box hands over a full date or nothing, so it needs no reading.
+ * 422. Blank renewals read as none; a blank wait, hard due date or overdue
+ * block as off. The date box hands over a full date or nothing, so it needs
+ * no reading.
  */
 function readBoxes(boxes: Boxes): Read | null {
   const period = readCount(boxes.period, 1);
@@ -104,18 +107,25 @@ function readBoxes(boxes: Boxes): Read | null {
   const wait = readCount(boxes.wait, 1);
   const limit = readCount(boxes.limit, 1);
   const requests = readCount(boxes.requests, 1);
-  const counts = [period, renewals, wait, limit, requests];
+  const overdueBlock = readCount(boxes.overdueBlock, 1);
+  const counts = [period, renewals, wait, limit, requests, overdueBlock];
   if (counts.includes(undefined)) return null;
   return {
     item: {
-      loan_period_days: period ?? null,
+      loan_period_days: settled(period),
       renewals_allowed: renewals ?? 0,
       renew_not_before_days: wait ?? null,
     },
-    limit: limit ?? null,
-    requests: requests ?? null,
+    limit: settled(limit),
+    requests: settled(requests),
     hardDue: boxes.hardDue === "" ? null : boxes.hardDue,
+    overdueBlock: settled(overdueBlock),
   };
+}
+
+/** A box already read as sound: its count, or null where it was blank. */
+function settled(count: number | null | undefined): number | null {
+  return count ?? null;
 }
 
 /**
@@ -129,9 +139,10 @@ function hasPassed(day: string): boolean {
 
 /**
  * The item half's boxes (period, renewals, the wait before a renewal), and the
- * borrower half's (two limits, the hard due date) where `withBorrower`, started
- * from `rule` and saved whole once every box reads. One home for how a box is
- * read, so the terms per category and per collection cannot read one apart.
+ * borrower half's (two limits, the hard due date, the overdue count that
+ * blocks) where `withBorrower`, started from `rule` and saved whole once every
+ * box reads. One home for how a box is read, so the terms per category and
+ * per collection cannot read one apart.
  */
 function TermsBoxes({
   rule,
@@ -144,6 +155,7 @@ function TermsBoxes({
     max_concurrent_loans?: number | null;
     max_open_requests?: number | null;
     hard_due_on?: string | null;
+    overdue_block_at?: number | null;
   };
   withBorrower: boolean;
   isSaving: boolean;
@@ -158,6 +170,7 @@ function TermsBoxes({
     limit: asText(rule.max_concurrent_loans),
     requests: asText(rule.max_open_requests),
     hardDue: rule.hard_due_on ?? "",
+    overdueBlock: asText(rule.overdue_block_at),
   });
   const [unreadable, setUnreadable] = useState(false);
   const box = (name: keyof Boxes) => (value: string) =>
@@ -200,6 +213,12 @@ function TermsBoxes({
             label={t("settings.circulation.requestLimit")}
             value={boxes.requests}
             onChange={box("requests")}
+            min={1}
+          />
+          <NumberField
+            label={t("settings.circulation.overdueBlock")}
+            value={boxes.overdueBlock}
+            onChange={box("overdueBlock")}
             min={1}
           />
           <label className="block">
@@ -254,12 +273,13 @@ export default function RuleFields({
       withBorrower
       isSaving={isSaving}
       saveLabel={saveLabel}
-      onSave={({ item, limit, requests, hardDue }) =>
+      onSave={({ item, limit, requests, hardDue, overdueBlock }) =>
         onSave({
           ...item,
           max_concurrent_loans: limit,
           max_open_requests: requests,
           hard_due_on: hardDue,
+          overdue_block_at: overdueBlock,
           pickup_hold_days: rule.pickup_hold_days,
         })
       }

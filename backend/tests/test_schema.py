@@ -10516,6 +10516,72 @@ class TestARenewalWaitsAndATermEnds:
         assert [tuple(row) for row in rows] == [(None, None)]
 
 
+class TestAPatronIsBlocked:
+    """`e851a4c7b2d3`: `patron_blocks`, a new table, and `overdue_block_at`,
+    off on every `loan_rules` row there and refused on a collection's."""
+
+    PREVIOUS: Final = "b885c2e4a1d7"
+    REVISION: Final = "e851a4c7b2d3"
+
+    def test_the_upgrade_turns_the_overdue_block_off_and_refuses_it_on_a_collection(self):
+        at_revision(self.PREVIOUS)
+        with engine.begin() as connection:
+            connection.execute(
+                text("INSERT INTO loan_rules (loan_period_days, renewals_allowed) VALUES (21, 3)")
+            )
+            shelf = connection.execute(
+                text("INSERT INTO collections (name, name_folded) VALUES ('DVDs', 'dvds') RETURNING id")
+            ).scalar_one()
+
+        schema.upgrade_to(self.REVISION)
+
+        with engine.connect() as connection:
+            blocks_at = connection.execute(text("SELECT overdue_block_at FROM loan_rules")).scalars().all()
+        with pytest.raises(IntegrityError), engine.begin() as connection:
+            connection.execute(
+                text(
+                    "INSERT INTO loan_rules (collection_id, loan_period_days, renewals_allowed, "
+                    "overdue_block_at) VALUES (:shelf, 7, 0, 2)"
+                ),
+                {"shelf": shelf},
+            )
+        assert blocks_at == [None]
+
+    def test_the_downgrade_drops_the_table(self):
+        from alembic import command
+
+        at_revision(self.REVISION)
+        assert "patron_blocks" in table_names()
+
+        command.downgrade(schema._alembic_config(), self.PREVIOUS)
+
+        assert "patron_blocks" not in table_names()
+
+    def test_a_blocked_refusal_is_kept_and_the_downgrade_drops_it_alone(self):
+        """Q408 widens the reason check; the narrower one a downgrade restores could not hold it."""
+        from alembic import command
+
+        at_revision(self.REVISION)
+        with engine.begin() as connection:
+            connection.execute(
+                text("INSERT INTO patrons (card_number, surname, surname_folded) VALUES ('C1', 'Lee', 'lee')")
+            )
+            for reason in ("patron_blocked", "card_expired"):
+                connection.execute(
+                    text(
+                        "INSERT INTO refused_requests (patron_id, title, reason, refused_at) "
+                        "VALUES (1, 'Dune', :reason, '2026-12-01 09:00:00')"
+                    ),
+                    {"reason": reason},
+                )
+
+        command.downgrade(schema._alembic_config(), self.PREVIOUS)
+
+        with engine.connect() as connection:
+            kept = connection.execute(text("SELECT reason FROM refused_requests")).scalars().all()
+        assert kept == ["card_expired"]
+
+
 class TestAPrintJobWaitsForItsBatch:
     """`d825f16c3a52`: a print job may wait for its batch, and a downgrade releases it."""
 
@@ -11267,3 +11333,83 @@ class TestAnErasedPatronsIdIsNeverReused:
 
         with engine.connect() as connection:
             assert connection.execute(text("SELECT id FROM patrons")).scalars().all() == [patron]
+
+
+class TestALapsedPatronsLastActivityIsBackfilled:
+    """Revision c875a4d2e6b1, which stamps `patrons.last_active_at` from the
+    loans and the years each patron borrowed in, so a library switching the
+    lifecycle on does not lock everybody whose loans the retention pruned."""
+
+    PREVIOUS: Final = "e851a4c7b2d3"
+    REVISION: Final = "c875a4d2e6b1"
+
+    def test_the_stamp_is_the_later_of_the_latest_loan_and_the_end_of_the_latest_year(self) -> None:
+        at_revision(self.PREVIOUS)
+        with engine.connect() as connection:
+            connection.execute(
+                text(
+                    "INSERT INTO patrons (card_number, surname, surname_folded) "
+                    "VALUES ('C1', 'Lee', 'lee'), ('C2', 'Kim', 'kim'), ('C3', 'Ray', 'ray')"
+                )
+            )
+            connection.execute(text("INSERT INTO instances (title) VALUES ('Dune')"))
+            connection.execute(text("INSERT INTO books (instance_id) VALUES (1), (1)"))
+            connection.execute(
+                text("INSERT INTO users (username, password_hash, is_admin) VALUES ('kim','x',TRUE)")
+            )
+            # The first patron: a loan back after the end of their latest year.
+            # The second: an old loan and a later year whose loans were pruned.
+            connection.execute(
+                text(
+                    "INSERT INTO loans"
+                    " (book_id, loaned_to_patron_id, loaned_by_user_id, loaned_at, returned_at) "
+                    "VALUES (1, 1, 1, '2020-03-01 10:00:00', '2020-04-02 11:00:00'), "
+                    "(2, 1, 1, '2018-05-01 10:00:00', '2018-05-20 10:00:00'), "
+                    "(2, 2, 1, '2017-01-01 10:00:00', '2017-01-10 10:00:00')"
+                )
+            )
+            connection.execute(
+                text("INSERT INTO borrower_years (patron_id, year) VALUES (1, 2019), (2, 2017), (2, 2021)")
+            )
+            connection.commit()
+
+        schema.upgrade_to(self.REVISION)
+
+        with engine.connect() as connection:
+            stamps = connection.execute(text("SELECT id, last_active_at FROM patrons ORDER BY id")).all()
+        assert [(patron, _naive(at)) for patron, at in stamps] == [
+            (1, datetime(2020, 4, 2, 11)),
+            (2, datetime(2021, 12, 31, 23, 59, 59)),
+            (3, None),
+        ]
+
+
+def _naive(at: object) -> datetime | None:
+    """A DateTime as either engine answers it: SQLite through `text()` gives its stored text."""
+    if at is None or isinstance(at, datetime):
+        return at
+    return datetime.fromisoformat(str(at))
+
+
+class TestACopyCarriesAnAlertAndItsMaterials:
+    """`c853a7e2d4f1`: a copy's alert and accompanying materials, null on every existing row."""
+
+    PREVIOUS: Final = "c875a4d2e6b1"
+    REVISION: Final = "c853a7e2d4f1"
+
+    def test_the_upgrade_shows_nothing_on_an_existing_copy(self):
+        at_revision(self.PREVIOUS)
+        with engine.begin() as connection:
+            instance = connection.execute(
+                text("INSERT INTO instances (title) VALUES ('Atlas') RETURNING id")
+            ).scalar_one()
+            connection.execute(
+                text("INSERT INTO books (instance_id, is_private) VALUES (:instance, FALSE)"),
+                {"instance": instance},
+            )
+
+        schema.upgrade_to(self.REVISION)
+
+        with engine.connect() as connection:
+            shown = connection.execute(text("SELECT alert, materials FROM books")).all()
+        assert [tuple(row) for row in shown] == [(None, None)]

@@ -923,9 +923,13 @@ export const getImportMarcUrl = (params?: ImportMarcParams) => {
  * creating them by default would fill the shelf; a catalogue transfer that
  * adds no records has transferred nothing.
  *
- * Records added this way arrive `ownership=unknown`: another institution's
+ * A record naming no items arrives `ownership=unknown`: another institution's
  * record says that institution holds the book. They are confirmed together
  * from the library view, which is what the bulk ownership endpoint is for.
+ * **A record naming items (`852`, `876`, Koha's `952`) is the migration**: each
+ * item is a copy the library owns, its barcode kept as its existing number,
+ * and one whose barcode another copy carries is refused and listed (owner,
+ * Q395 to Q397).
  * @summary Import Marc
  */
 export const importMarc = async (
@@ -1015,9 +1019,13 @@ export type ImportMarcMutationVariables = {
  * creating them by default would fill the shelf; a catalogue transfer that
  * adds no records has transferred nothing.
  *
- * Records added this way arrive `ownership=unknown`: another institution's
+ * A record naming no items arrives `ownership=unknown`: another institution's
  * record says that institution holds the book. They are confirmed together
  * from the library view, which is what the bulk ownership endpoint is for.
+ * **A record naming items (`852`, `876`, Koha's `952`) is the migration**: each
+ * item is a copy the library owns, its barcode kept as its existing number,
+ * and one whose barcode another copy carries is refused and listed (owner,
+ * Q395 to Q397).
  * @summary Import Marc
  */
 export const useImportMarc = <

@@ -14,6 +14,7 @@ export interface LoanRuleIn {
   loan_period_days: number | null;
   max_concurrent_loans: number | null;
   max_open_requests: number | null;
+  overdue_block_at?: number | null;
   /**
    * @minimum 1
    * @maximum 3650

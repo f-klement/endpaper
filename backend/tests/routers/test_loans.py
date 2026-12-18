@@ -24,6 +24,7 @@ import database
 import desk_holds
 import fees
 import lending
+import lifecycle
 import notifications
 import printing
 import settings_store
@@ -41,6 +42,7 @@ from enums import (
 from models import (
     Book,
     CatalogueTarget,
+    CirculationMonth,
     Collection,
     DeskHoldCode,
     Fee,
@@ -50,6 +52,7 @@ from models import (
     LoanRequest,
     LoanRule,
     Patron,
+    PatronBlock,
     PatronCategory,
     PatronSignInFailure,
     Pickup,
@@ -95,6 +98,7 @@ def _terms(**overrides) -> dict:
         "pickup_hold_days": 7,
         "renew_not_before_days": None,
         "hard_due_on": None,
+        "overdue_block_at": None,
     }
     return whole | overrides
 
@@ -1733,6 +1737,7 @@ class TestOneClockPerRequest:
         "lost_charge": 0,
         "claim_returned": 1,
         "withdraw_claim": 1,
+        "desk_book_drop": 1,
         "desk_return": 1,
         "desk_renew": 1,
         "desk_checkout": 1,
@@ -1799,6 +1804,7 @@ class TestOneClockPerRequest:
         ],
         "claim_returned": [lambda ctx: _claim_request(ctx, "post")],
         "withdraw_claim": [lambda ctx: _claim_request(ctx, "delete")],
+        "desk_book_drop": [lambda ctx: ctx.client.get("/api/loans/desk/book-drop", headers=ctx.headers)],
         "desk_return": [
             lambda ctx: ctx.client.post(
                 "/api/loans/desk/return", json={"book_id": ctx.loaned_book_id}, headers=ctx.headers
@@ -2831,6 +2837,21 @@ class TestTheRetentionRoute:
         db.expire_all()
         assert db.query(PatronSignInFailure).all() == []
 
+    def test_a_patron_lifecycle_that_fails_undoes_none_of_the_prunes(self, client, admin, db, monkeypatch):
+        """Ticket 875: the lifecycle runs after the commit, so its failure is its own."""
+        two_days_ago = datetime.now(UTC).replace(tzinfo=None) - timedelta(days=2)
+        db.add(PatronSignInFailure(key="name:quiet", last_failed_at=two_days_ago))
+        db.commit()
+
+        def failed(_db, _at) -> None:
+            raise RuntimeError("the lifecycle failed")
+
+        monkeypatch.setattr(lifecycle, "run", failed)
+        response = client.post("/api/loans/circulation/prune", headers=admin["headers"])
+
+        db.expire_all()
+        assert (response.status_code, db.query(PatronSignInFailure).all()) == (200, [])
+
     @pytest.mark.parametrize(("age", "kept"), [(13, True), (14, False)])
     def test_the_prune_route_forgets_a_digest_past_its_fortnight_for_a_cron_deployment(
         self, client, admin, db, monkeypatch, age, kept
@@ -3374,6 +3395,121 @@ class TestALateReturnLeavesAFee:
         assert client.delete(f"/api/patrons/{patron['id']}", headers=admin["headers"]).status_code == 204
         rows = client.get("/api/loans", headers=admin["headers"]).json()["items"]
         assert [row["accruing_minor"] for row in rows] == [None]
+
+    #: When `_lent` lends, by `lend_due_then`'s held clock.
+    BEGAN = FEE_DUE - timedelta(days=1)
+
+    def _lent_at_began(self, client, admin, book, db) -> dict:
+        """`_lent`, its `loaned_at` stamped `BEGAN`: the column's default is the
+        database's clock, not the test's, and a dated return is held to it."""
+        loan = self._lent(client, admin, book, _register_patron(client, admin))
+        db.get(Loan, loan["id"]).loaned_at = self.BEGAN
+        db.commit()
+        return loan
+
+    def _dated(self, client, admin, book, day: str):
+        return client.post(
+            f"{DESK}/return", json={"book_id": book["id"], "returned_on": day}, headers=admin["headers"]
+        )
+
+    def test_a_return_dated_to_the_due_day_owes_nothing_and_leaves_no_late_return_in_its_month(
+        self, client, admin, book, db, clock, charging
+    ):
+        """Ticket 852: the fee and the month count both read the day it came back, not the scan."""
+        self._lent_at_began(client, admin, book, db)
+        assert self._dated(client, admin, book, FEE_DUE.date().isoformat()).status_code == 200
+        assert self._fees(db) == []
+        later = FEE_NOW + timedelta(days=60)
+        circulation.set_retention(db, 30, circulation.removable(db, 30, later), later)
+        circulation.prune(db, later)
+        db.commit()
+        assert db.query(CirculationMonth).one().returned_late == 0
+
+    def test_a_return_dated_before_the_loan_began_closes_at_its_start(
+        self, client, admin, book, db, clock, charging
+    ):
+        loan = self._lent_at_began(client, admin, book, db)
+        day = (self.BEGAN - timedelta(days=1)).date().isoformat()
+        assert self._dated(client, admin, book, day).status_code == 200
+        db.expire_all()
+        assert db.get(Loan, loan["id"]).returned_at == self.BEGAN
+
+    @pytest.mark.parametrize("days", [8, -1], ids=["eight days back", "tomorrow"])
+    def test_a_return_dated_outside_the_last_week_is_refused_and_takes_nothing_in(
+        self, client, admin, book, db, clock, charging, days
+    ):
+        self._lent(client, admin, book, _register_patron(client, admin))
+        res = self._dated(client, admin, book, (FEE_NOW - timedelta(days=days)).date().isoformat())
+        refused = (res.status_code, res.json()["detail"][0]["type"])
+        assert refused == (422, loans_module.RETURNED_ON_OUT_OF_RANGE)
+        db.expire_all()
+        assert lending.is_open(db.query(Loan).one())
+
+    def test_a_rescan_of_a_return_dated_earlier_is_the_same_return_rather_than_a_use(
+        self, client, admin, book, db, clock, charging
+    ):
+        self._lent_at_began(client, admin, book, db)
+        day = FEE_DUE.date().isoformat()
+        assert self._dated(client, admin, book, day).status_code == 200
+        res = self._dated(client, admin, book, day)
+        assert (res.status_code, res.json()["detail"]["code"]) == (409, loans_module.NOT_OUT)
+
+    def test_a_dated_scan_of_a_copy_returned_at_the_counter_since_that_day_records_a_use(
+        self, client, admin, book, db, clock, charging
+    ):
+        self._lent_at_began(client, admin, book, db)
+        clock.now = FEE_NOW - timedelta(days=2)
+        undated = client.post(f"{DESK}/return", json={"book_id": book["id"]}, headers=admin["headers"])
+        assert undated.status_code == 200
+        clock.now = FEE_NOW
+        res = self._dated(client, admin, book, (FEE_NOW - timedelta(days=3)).date().isoformat())
+        assert res.json()["outcome"] == "used", res.text
+
+    def test_a_return_dated_before_the_loans_last_renewal_closes_at_that_renewal(
+        self, client, admin, book, db, clock, charging
+    ):
+        loan = self._lent_at_began(client, admin, book, db)
+        renewed = FEE_DUE + timedelta(days=1)
+        db.get(Loan, loan["id"]).renewed_at = renewed
+        db.commit()
+        assert self._dated(client, admin, book, FEE_DUE.date().isoformat()).status_code == 200
+        db.expire_all()
+        assert db.get(Loan, loan["id"]).returned_at == renewed
+
+    def test_a_return_of_a_loan_a_restore_put_ahead_of_the_clock_closes_now(
+        self, client, admin, book, db, clock, charging
+    ):
+        loan = self._lent_at_began(client, admin, book, db)
+        db.get(Loan, loan["id"]).loaned_at = FEE_NOW + timedelta(days=1)
+        db.commit()
+        undated = client.post(f"{DESK}/return", json={"book_id": book["id"]}, headers=admin["headers"])
+        assert undated.status_code == 200
+        db.expire_all()
+        assert db.get(Loan, loan["id"]).returned_at == FEE_NOW
+
+    def test_a_station_is_refused_a_dated_return_and_takes_nothing_in(
+        self, client, admin, book, db, clock, charging
+    ):
+        """Owner, Q410: at a self service station the borrower could date away their own late fee."""
+        self._lent(client, admin, book, _register_patron(client, admin))
+        res = client.post(
+            f"{DESK}/return",
+            json={"book_id": book["id"], "returned_on": FEE_DUE.date().isoformat()},
+            headers=_station_for(client, admin),
+        )
+        assert (res.status_code, type(res.json()["detail"])) == (403, str)
+        db.expire_all()
+        assert lending.is_open(db.query(Loan).one())
+
+    def test_a_station_does_not_read_the_book_drop_day(self, client, admin, clock, charging):
+        res = client.get(f"{DESK}/book-drop", headers=_station_for(client, admin))
+        assert res.status_code == 401, res.text
+
+    def test_the_desk_reads_yesterday_as_the_book_drop_day_where_no_hours_are_stored(
+        self, client, admin, db, clock, charging
+    ):
+        res = client.get(f"{DESK}/book-drop", headers=admin["headers"])
+        assert res.json() == {"day": "2026-03-09", "earliest": "2026-03-03", "today": "2026-03-10"}
 
 
 class TestTwoReturnsAtOnceWriteOneFee:
@@ -7494,3 +7630,284 @@ class TestTheDeskChoosesAndEditsADueDate:
         )
 
         assert (res.status_code, res.json()["detail"]["code"]) == (409, loans_module.NOT_OUT)
+
+
+BLOCKS = "/api/patron-records/{}/blocks"
+
+
+class TestABlockedPatronBorrowsNothing:
+    """A block in force refuses every lend to the patron, 409 `patron_blocked`,
+    and nothing passes it (ticket 851, owner Q390); a renewal is never refused."""
+
+    @pytest.fixture
+    def patron(self, client, admin, db) -> dict:
+        library_mode(db)
+        db.commit()
+        return _a_patron(client, admin)
+
+    @staticmethod
+    def _block(client, admin, patron: dict, **body) -> dict:
+        res = client.post(
+            BLOCKS.format(patron["id"]), json={"reason": "Damaged two books"} | body, headers=admin["headers"]
+        )
+        assert res.status_code == 201, res.text
+        return res.json()
+
+    @staticmethod
+    def _checkout(client, headers, book_id: int, patron: dict, **extra):
+        body = {"book_id": book_id, "card_number": patron["card_number"]} | extra
+        return client.post(f"{DESK}/checkout", json=body, headers=headers)
+
+    @staticmethod
+    def _refused(res) -> tuple[int, str]:
+        return res.status_code, res.json()["detail"]["code"]
+
+    def test_a_desk_checkout_is_refused_and_lends_nothing(self, client, admin, book, db, patron):
+        self._block(client, admin, patron)
+
+        res = self._checkout(client, admin["headers"], book["id"], patron)
+
+        assert self._refused(res) == (409, loans_module.PATRON_BLOCKED)
+        assert db.query(Loan).count() == 0
+
+    def test_no_acknowledgement_passes_it_an_admins_included(self, client, admin, book, patron):
+        self._block(client, admin, patron)
+        every = {"acknowledge_not_lendable": True, "acknowledge_fees_due": True, "acknowledge_limit": True}
+
+        res = self._checkout(client, admin["headers"], book["id"], patron, **every)
+
+        assert self._refused(res) == (409, loans_module.PATRON_BLOCKED)
+
+    def test_a_self_service_station_is_refused(self, client, admin, book, patron):
+        self._block(client, admin, patron)
+
+        res = self._checkout(client, _station_for(client, admin), book["id"], patron)
+
+        assert self._refused(res) == (409, loans_module.PATRON_BLOCKED)
+
+    def test_a_lend_from_the_book_page_is_refused(self, client, admin, book, patron):
+        self._block(client, admin, patron)
+
+        body = {"book_id": book["id"], "loaned_to_patron_id": patron["id"]}
+        res = client.post("/api/loans", json=body, headers=admin["headers"])
+
+        assert self._refused(res) == (409, loans_module.PATRON_BLOCKED)
+
+    def test_the_refusal_names_neither_the_reason_nor_the_message(self, client, admin, book, patron):
+        self._block(client, admin, patron, reason="Shouted at staff", message="Please call us")
+
+        res = self._checkout(client, admin["headers"], book["id"], patron)
+
+        assert self._refused(res) == (409, loans_module.PATRON_BLOCKED)
+        assert ("Shouted" in res.text, "Please call" in res.text) == (False, False)
+
+    def test_a_block_past_its_last_day_lends(self, client, admin, book, db, patron):
+        self._block(client, admin, patron)
+        db.query(PatronBlock).one().ends_on = _utc_now().date() - timedelta(days=2)
+        db.commit()
+
+        assert self._checkout(client, admin["headers"], book["id"], patron).status_code == 200
+
+    def test_a_lifted_block_lends(self, client, admin, book, patron):
+        placed = self._block(client, admin, patron)
+        lifted = client.post(f"{BLOCKS.format(patron['id'])}/{placed['id']}/lift", headers=admin["headers"])
+
+        assert lifted.status_code == 200, lifted.text
+        assert self._checkout(client, admin["headers"], book["id"], patron).status_code == 200
+
+    def test_a_copy_put_aside_for_the_patron_is_not_collected(self, client, admin, book, db, patron):
+        pickup = a_pickup(db, book["id"], PickupState.READY, patron_id=patron["id"])
+        self._block(client, admin, patron)
+
+        res = self._checkout(client, admin["headers"], book["id"], patron)
+
+        assert self._refused(res) == (409, loans_module.PATRON_BLOCKED)
+        db.expire_all()
+        assert (db.get(Pickup, pickup.id).state, db.query(Loan).count()) == (PickupState.READY, 0)
+
+    def test_a_request_naming_the_patron_is_not_approved(self, client, admin, member, make_book, db, patron):
+        shelved = _on_an_approval_shelf(client, admin, make_book(admin["headers"], title="Asked"))
+        asked = _ask_to_lend(client, member, shelved, loaned_to_name=None, loaned_to_patron_id=patron["id"])
+        self._block(client, admin, patron)
+
+        res = client.post(f"/api/loans/requests/{asked['id']}/approve", headers=admin["headers"])
+
+        assert self._refused(res) == (409, loans_module.PATRON_BLOCKED)
+        assert db.query(Pickup).count() == 0
+
+    def test_a_hold_placed_at_the_desk_is_refused_and_writes_none(self, client, admin, book, db, patron):
+        _lend_to_a_name(client, admin, book["id"])
+        self._block(client, admin, patron)
+
+        body = {"book_id": book["id"], "patron_id": patron["id"]}
+        res = client.post("/api/holds", json=body, headers=admin["headers"])
+
+        assert self._refused(res) == (409, loans_module.PATRON_BLOCKED)
+        assert db.query(Hold).count() == 0
+
+    def test_a_lifted_block_takes_a_hold(self, client, admin, book, patron):
+        _lend_to_a_name(client, admin, book["id"])
+        placed = self._block(client, admin, patron)
+        client.post(f"{BLOCKS.format(patron['id'])}/{placed['id']}/lift", headers=admin["headers"])
+
+        body = {"book_id": book["id"], "patron_id": patron["id"]}
+        res = client.post("/api/holds", json=body, headers=admin["headers"])
+
+        assert res.status_code == 201, res.text
+
+    def test_a_renewal_of_a_loan_already_out_is_not_refused(self, client, admin, book, db, patron):
+        assert self._checkout(client, admin["headers"], book["id"], patron).status_code == 200
+        self._block(client, admin, patron)
+
+        res = client.post(f"{DESK}/renew", json={"book_id": book["id"]}, headers=admin["headers"])
+
+        assert res.json()["outcome"] == "done", res.text
+        assert db.query(Loan).one().renewals == 1
+
+    def test_a_return_is_not_refused(self, client, admin, book, db, patron):
+        assert self._checkout(client, admin["headers"], book["id"], patron).status_code == 200
+        self._block(client, admin, patron)
+
+        res = client.post(f"{DESK}/return", json={"book_id": book["id"]}, headers=admin["headers"])
+
+        assert res.json()["outcome"] == "done", res.text
+
+
+class TestTheOverdueCountBlock:
+    """A category's `overdue_block_at` refuses a lend once the patron holds that
+    many overdue loans, off where the terms name none (ticket 851, Q390)."""
+
+    @pytest.fixture
+    def staff(self, db) -> int:
+        library_mode(db)
+        category = PatronCategory(name="Staff", created_at=FEE_NOW)
+        db.add(category)
+        db.commit()
+        return category.id
+
+    @staticmethod
+    def _patron_in(client, admin, db, category_id: int | None, card_number: str = "C1") -> dict:
+        patron = _a_patron(client, admin, card_number)
+        db.get(Patron, patron["id"]).category_id = category_id
+        db.commit()
+        return patron
+
+    @staticmethod
+    def _late(db, admin, make_book, patron: dict, days: int = 3) -> int:
+        """A loan to the patron, due `days` ago and still out."""
+        book = make_book(admin["headers"], title="Late")
+        loan = Loan(
+            book_id=book["id"],
+            loaned_to_patron_id=patron["id"],
+            loaned_by_user_id=admin["user"]["id"],
+            loaned_at=_utc_now() - timedelta(days=days + 14),
+            due_at=_utc_now() - timedelta(days=days),
+        )
+        db.add(loan)
+        db.commit()
+        return book["id"]
+
+    @staticmethod
+    def _checkout(client, admin, make_book, patron: dict):
+        body = {"book_id": make_book(admin["headers"])["id"], "card_number": patron["card_number"]}
+        return client.post(f"{DESK}/checkout", json=body, headers=admin["headers"])
+
+    def _terms_for(self, client, admin, category_id: int, **terms) -> None:
+        res = client.put(f"{TERMS}/{category_id}", json=_terms(**terms), headers=admin["headers"])
+        assert res.status_code == 200, res.text
+
+    def test_at_the_count_a_checkout_is_refused(self, client, admin, make_book, db, staff):
+        self._terms_for(client, admin, staff, overdue_block_at=2)
+        patron = self._patron_in(client, admin, db, staff)
+        self._late(db, admin, make_book, patron)
+        self._late(db, admin, make_book, patron)
+
+        res = self._checkout(client, admin, make_book, patron)
+
+        assert (res.status_code, res.json()["detail"]["code"]) == (409, loans_module.PATRON_BLOCKED)
+
+    def test_below_the_count_a_checkout_lends(self, client, admin, make_book, db, staff):
+        self._terms_for(client, admin, staff, overdue_block_at=2)
+        patron = self._patron_in(client, admin, db, staff)
+        self._late(db, admin, make_book, patron)
+
+        assert self._checkout(client, admin, make_book, patron).status_code == 200
+
+    def test_it_is_off_where_the_terms_name_none(self, client, admin, make_book, db, staff):
+        self._terms_for(client, admin, staff)
+        patron = self._patron_in(client, admin, db, staff)
+        for _ in range(3):
+            self._late(db, admin, make_book, patron)
+
+        assert self._checkout(client, admin, make_book, patron).status_code == 200
+
+    def test_the_count_is_the_patrons_own_categorys(self, client, admin, make_book, db, staff):
+        """The default blocks at one; the staff category names none, so its patron borrows."""
+        client.put("/api/loans/circulation/rule", json=_terms(overdue_block_at=1), headers=admin["headers"])
+        self._terms_for(client, admin, staff)
+        staffer = self._patron_in(client, admin, db, staff, "C1")
+        other = self._patron_in(client, admin, db, None, "C2")
+        self._late(db, admin, make_book, staffer)
+        self._late(db, admin, make_book, other)
+
+        answers = [self._checkout(client, admin, make_book, p).status_code for p in (staffer, other)]
+
+        assert answers == [200, 409]
+
+    def test_a_loan_coming_back_ends_it(self, client, admin, make_book, db, staff):
+        self._terms_for(client, admin, staff, overdue_block_at=1)
+        patron = self._patron_in(client, admin, db, staff)
+        late = self._late(db, admin, make_book, patron)
+        client.post(f"{DESK}/return", json={"book_id": late}, headers=admin["headers"])
+
+        assert self._checkout(client, admin, make_book, patron).status_code == 200
+
+    def test_a_loan_not_yet_due_does_not_count(self, client, admin, make_book, db, staff):
+        self._terms_for(client, admin, staff, overdue_block_at=1)
+        patron = self._patron_in(client, admin, db, staff)
+        assert self._checkout(client, admin, make_book, patron).status_code == 200
+
+        assert self._checkout(client, admin, make_book, patron).status_code == 200
+
+    def test_a_late_loan_of_a_copy_in_the_trash_does_not_count(self, client, admin, make_book, db, staff):
+        self._terms_for(client, admin, staff, overdue_block_at=1)
+        patron = self._patron_in(client, admin, db, staff)
+        db.get(Book, self._late(db, admin, make_book, patron)).deleted_at = _utc_now()
+        db.commit()
+
+        assert self._checkout(client, admin, make_book, patron).status_code == 200
+
+    def test_a_late_loan_claimed_returned_does_not_count(self, client, admin, make_book, db, staff):
+        self._terms_for(client, admin, staff, overdue_block_at=1)
+        patron = self._patron_in(client, admin, db, staff)
+        claimed = db.query(Loan).filter_by(book_id=self._late(db, admin, make_book, patron)).one()
+        claimed.claimed_returned_at = _utc_now()
+        claimed.claimed_by_user_id = admin["user"]["id"]
+        db.commit()
+
+        assert self._checkout(client, admin, make_book, patron).status_code == 200
+
+    def test_at_the_count_a_hold_is_still_placed(self, client, admin, make_book, db, staff):
+        """The count refuses at the lend only (Q408): the patron may bring a book back by collection."""
+        self._terms_for(client, admin, staff, overdue_block_at=1)
+        patron = self._patron_in(client, admin, db, staff)
+        self._late(db, admin, make_book, patron)
+        wanted = make_book(admin["headers"], title="Wanted")
+        _lend_to_a_name(client, admin, wanted["id"])
+
+        body = {"book_id": wanted["id"], "patron_id": patron["id"]}
+        res = client.post("/api/holds", json=body, headers=admin["headers"])
+
+        assert res.status_code == 201, res.text
+
+    def test_the_terms_read_back_carry_it(self, client, admin, staff):
+        self._terms_for(client, admin, staff, overdue_block_at=3)
+
+        res = client.get(f"{TERMS}/{staff}", headers=admin["headers"])
+
+        assert res.json()["rule"]["overdue_block_at"] == 3
+
+    def test_a_count_of_nought_is_refused(self, client, admin, staff):
+        res = client.put(f"{TERMS}/{staff}", json=_terms(overdue_block_at=0), headers=admin["headers"])
+
+        assert res.status_code == 422

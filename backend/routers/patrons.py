@@ -40,6 +40,7 @@ from types import MappingProxyType
 from typing import Annotated, Any, Final
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Response, status
+from fastapi.exceptions import RequestValidationError
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
@@ -48,6 +49,7 @@ import downloads
 import fees
 import labels
 import lending
+import lifecycle
 import patron_access
 import patrons
 import printing
@@ -60,6 +62,7 @@ from enums import (
     CodeDelivery,
     ContactNotice,
     PasswordSetVia,
+    PatronBlockKind,
     PatronCodePurpose,
     PatronMessageKind,
     SettingKey,
@@ -75,6 +78,7 @@ from models import (
     LoanRequest,
     Patron,
     PatronAccount,
+    PatronBlock,
     PatronCategory,
     PatronCode,
     PatronField,
@@ -92,7 +96,7 @@ from refusals import refuses
 from routers import labels as label_doors
 from routers.auth import post_mail
 from routers.library import library_name
-from routers.patron import patron_accounts_offered
+from routers.patron import patron_accounts_offered, restriction_out
 from routers.purchase_suggestions import own_suggestions
 from schemas import (
     DeskCardIn,
@@ -132,6 +136,8 @@ from schemas.patron_record import (
     ExportRequestOut,
     ExportSessionOut,
     ExportSettlementOut,
+    PatronBlockIn,
+    PatronBlockOut,
     PatronExportOut,
     PatronMessageOut,
     PatronNoteIn,
@@ -794,6 +800,23 @@ def clear_guarantor(patron: PatronById, db: DbSession, admin: Admin) -> PatronOu
     return _records(db, admin, [patron])[0]
 
 
+@router.delete("/{patron_id}/lock", response_model=PatronOut)
+def unlock_patron(patron: PatronById, db: DbSession, admin: Admin) -> PatronOut:
+    """Lift the lock the patron lifecycle set (ticket 875): the patron may sign
+    in again, and their lapse counts afresh from now (`lifecycle.unlock`).
+    Answers the record. On a patron not locked it only restarts the lapse.
+    **409** on an anonymised patron: nobody is left to unlock, and the stamp
+    would only put off the row's deletion."""
+    if patron.anonymised_at is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT, detail="This patron was anonymised and cannot be unlocked."
+        )
+    lifecycle.unlock(db, patron, datetime.now(UTC).replace(tzinfo=None))
+    db.commit()
+    db.refresh(patron)
+    return _records(db, admin, [patron])[0]
+
+
 @router.delete("/{patron_id}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_patron(patron: PatronById, db: DbSession) -> Response:
     """Erase a patron: their record goes, and every loan they had keeps its dates and loses their name.
@@ -1056,6 +1079,8 @@ def _staff_record(db: Session, viewer: User, patron: Patron) -> PatronRecordOut:
             for row in owing
             if row.owed_minor > 0
         ],
+        restriction=restriction_out(circulation.restriction(db, patron.id, at)),
+        blocks=_blocks(db, patron.id, at),
         notes=_notes(db, patron.id),
         refused_requests=serialisation.refused_requests_out(refused, _seen_titles(db, viewer, refused)),
         paid_by_others=_paid_by_others(db, viewer, patron.id),
@@ -1176,6 +1201,114 @@ def edit_patron_note(note: NoteById, payload: PatronNoteIn, db: DbSession) -> Pa
 def delete_patron_note(note: NoteById, db: DbSession) -> Response:
     """Delete a note. Admin only (Q133)."""
     db.delete(note)
+    db.commit()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+# ── Blocks (ticket 851, Q390) ──────────────────────────────────────────────────
+
+
+def _blocks(db: Session, patron_id: int, at: datetime) -> list[PatronBlockOut]:
+    """This patron's stored blocks, newest first, each with whether it holds at `at`."""
+    rows = circulation.blocks_of(db, patron_id)
+    names = _usernames(db, [user for row in rows for user in (row.placed_by_user_id, row.lifted_by_user_id)])
+    today = circulation.library_today(db, at)
+    return [_block_out(row, today, names) for row in rows]
+
+
+def _block_out(block: PatronBlock, today: date, names: dict[int, str]) -> PatronBlockOut:
+    return PatronBlockOut(
+        id=block.id,
+        kind=block.kind,
+        reason=block.reason,
+        message=block.message,
+        ends_on=block.ends_on,
+        holds=circulation.block_holds(block, today),
+        placed_by=_named(names, block.placed_by_user_id),
+        placed_at=block.placed_at,
+        lifted_at=block.lifted_at,
+        lifted_by=_named(names, block.lifted_by_user_id),
+    )
+
+
+#: The `type` of the 422 for a block whose last day is before the library's today.
+BLOCK_ENDED: Final = "block_ended"
+
+
+@records.post("/{patron_id}/blocks", response_model=PatronBlockOut, status_code=status.HTTP_201_CREATED)
+def place_patron_block(
+    patron: PatronById, payload: PatronBlockIn, db: DbSession, viewer: Staff
+) -> PatronBlockOut:
+    """Block a patron from borrowing, with a reason and a last day, null until lifted (ticket 851).
+
+    **Any member in library mode may**, as they add a note: the desk is where
+    the trouble is met, and `lift_patron_block` lifts it as easily. Never at
+    a station: no `station_route` mark. The reason is staff's and never on the
+    patron's screen; the message is what the patron reads at sign in. Every
+    lend, hold and request for the patron is then a 409 `patron_blocked`
+    (`routers/loans.py::_refuse_a_blocked_patron`, Q408). **422** for a last day
+    before the library's today, a block that would never hold.
+    """
+    at = now()
+    today = circulation.library_today(db, at)
+    if payload.ends_on is not None and payload.ends_on < today:
+        raise RequestValidationError(
+            [{"type": BLOCK_ENDED, "loc": ("body", "ends_on"), "msg": "A block cannot end before today."}]
+        )
+    block = PatronBlock(
+        patron_id=patron.id,
+        kind=PatronBlockKind.MANUAL,
+        reason=payload.reason,
+        message=payload.message,
+        ends_on=payload.ends_on,
+        placed_by_user_id=viewer.id,
+        placed_at=at,
+    )
+    db.add(block)
+    db.commit()
+    return _block_out(block, today, {viewer.id: viewer.username})
+
+
+@refuses(status.HTTP_404_NOT_FOUND)
+def _block(block_id: RowId, patron: PatronById, db: DbSession) -> PatronBlock:
+    """This patron's block with this id, or a 404, also for a block on somebody else."""
+    block = db.get(PatronBlock, block_id)
+    if block is None or block.patron_id != patron.id:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Block not found.")
+    return block
+
+
+@records.post("/{patron_id}/blocks/{block_id}/lift", response_model=PatronBlockOut)
+def lift_patron_block(
+    block: Annotated[PatronBlock, Depends(_block)], db: DbSession, viewer: Staff
+) -> PatronBlockOut:
+    """Lift a block: it ends now and stays on the record, saying when and by whom (ticket 851, Q407).
+
+    **Any member in library mode**, as places one: the desk is where it is
+    settled. **Stamped, never deleted**, so the record keeps who ended a
+    block an admin placed. A block lifted already keeps its first stamp and
+    is answered as it stands, so a second press changes nothing.
+    """
+    at = now()
+    if block.lifted_at is None:
+        block.lifted_at = at
+        block.lifted_by_user_id = viewer.id
+        db.commit()
+    names = _usernames(db, [block.placed_by_user_id, block.lifted_by_user_id])
+    return _block_out(block, circulation.library_today(db, at), names)
+
+
+@records.delete(
+    "/{patron_id}/blocks/{block_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    dependencies=[Depends(require_admin)],
+)
+def remove_patron_block(block: Annotated[PatronBlock, Depends(_block)], db: DbSession) -> Response:
+    """Delete a block off the record. Admin only, as a note (Q133, Q407).
+
+    A member lifts one instead (`lift_patron_block`), which keeps the row.
+    """
+    db.delete(block)
     db.commit()
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
@@ -1483,7 +1616,7 @@ def export_patron(patron: PatronById, db: DbSession, admin: Admin, response: Res
     account's sessions and codes, the years
     the patron borrowed in, every notice mailed to them, every report of a
     problem with a record not yet done, every title they suggested the library
-    buy, and every staff note; the file's `left_out` says
+    buy, every block with its reason, and every staff note; the file's `left_out` says
     what it does not carry and why. Each loan, each fee on one, each loan
     request, each pickup and each hold is titled even where the copy is
     another member's private book (Q234, Q238).
@@ -1514,6 +1647,7 @@ def export_patron(patron: PatronById, db: DbSession, admin: Admin, response: Res
         codes=_export_codes(db, patron.id),
         borrower_years=_export_borrower_years(db, patron.id),
         notes=_notes(db, patron.id),
+        blocks=_blocks(db, patron.id, at),
         messages=_messages(db, patron.id),
         record_reports=_record_reports(db, patron.id),
         purchase_suggestions=own_suggestions(db, patron.id),

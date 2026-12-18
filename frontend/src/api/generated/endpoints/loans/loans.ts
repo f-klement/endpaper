@@ -22,6 +22,7 @@ import type {
 } from "@tanstack/react-query";
 
 import type {
+  BookDropOut,
   CategoryTermsOut,
   CirculationOut,
   CirculationStatisticsOut,
@@ -35,6 +36,7 @@ import type {
   DeskHoldIn,
   DeskHoldOut,
   DeskResultOut,
+  DeskReturnIn,
   DeskScanIn,
   DueDateIn,
   GetCirculationStatisticsParams,
@@ -302,6 +304,9 @@ export const getCreateLoanUrl = () => {
  *
  * The flag is not stored: see `LoanCreate.acknowledge_not_lendable`.
  *
+ * **A copy marked damaged asks the same way**, with `damaged` and
+ * `acknowledge_damaged`, at every lending door (ticket 853, owner Q392).
+ *
  * **A member's lend of a copy on an approval shelf answers 202** with the
  * `LoanRequestOut` it filed, and lends nothing until an admin approves it.
  * @summary Create Loan
@@ -386,6 +391,9 @@ export type CreateLoanMutationVariables = { data: LoanCreate };
  * between two people rather than a rule, and `happy` is a yes.
  *
  * The flag is not stored: see `LoanCreate.acknowledge_not_lendable`.
+ *
+ * **A copy marked damaged asks the same way**, with `damaged` and
+ * `acknowledge_damaged`, at every lending door (ticket 853, owner Q392).
  *
  * **A member's lend of a copy on an approval shelf answers 202** with the
  * `LoanRequestOut` it filed, and lends nothing until an admin approves it.
@@ -2655,6 +2663,169 @@ export function useGetCirculationStatistics<
   return withQueryKey(query, queryOptions.queryKey);
 }
 
+export const getDeskBookDropUrl = () => {
+  return `/api/loans/desk/book-drop`;
+};
+
+/**
+ * The days a desk return may be dated, and the one book drop mode starts on (ticket 852).
+ *
+ * Read by any member's own session and **not by a station**, which may not
+ * date a return (`_dated_back`, owner Q410).
+ * @summary Desk Book Drop
+ */
+export const deskBookDrop = async (
+  options?: Parameters<typeof customFetch>[1],
+): Promise<BookDropOut> => {
+  return customFetch<BookDropOut>(getDeskBookDropUrl(), {
+    ...options,
+    method: "GET",
+  });
+};
+
+export const getDeskBookDropQueryKey = () => {
+  return [`/api/loans/desk/book-drop`] as const;
+};
+
+export const getDeskBookDropQueryOptions = <
+  TData = Awaited<ReturnType<typeof deskBookDrop>>,
+  TError = Refusal,
+>(options?: {
+  query?: Partial<
+    UseQueryOptions<Awaited<ReturnType<typeof deskBookDrop>>, TError, TData>
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}) => {
+  const { query: queryOptions, request: requestOptions } = options ?? {};
+
+  const queryKey = queryOptions?.queryKey ?? getDeskBookDropQueryKey();
+
+  const queryFn: QueryFunction<Awaited<ReturnType<typeof deskBookDrop>>> = ({
+    signal,
+  }) => deskBookDrop({ signal, ...requestOptions });
+
+  return { queryKey, queryFn, ...queryOptions } as UseQueryOptions<
+    Awaited<ReturnType<typeof deskBookDrop>>,
+    TError,
+    TData
+  > & { queryKey: DataTag<QueryKey, TData, TError> };
+};
+
+export type DeskBookDropQueryResult = NonNullable<
+  Awaited<ReturnType<typeof deskBookDrop>>
+>;
+export type DeskBookDropQueryError = Refusal;
+
+/**
+ * The days a desk return may be dated, and the one book drop mode starts on (ticket 852).
+ *
+ * Read by any member's own session and **not by a station**, which may not
+ * date a return (`_dated_back`, owner Q410).
+ * @summary Desk Book Drop
+ */
+export function useDeskBookDrop<
+  TData = Awaited<ReturnType<typeof deskBookDrop>>,
+  TError = Refusal,
+>(
+  options: {
+    query: Partial<
+      UseQueryOptions<Awaited<ReturnType<typeof deskBookDrop>>, TError, TData>
+    > &
+      Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof deskBookDrop>>,
+          TError,
+          Awaited<ReturnType<typeof deskBookDrop>>
+        >,
+        "initialData"
+      >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): DefinedUseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * The days a desk return may be dated, and the one book drop mode starts on (ticket 852).
+ *
+ * Read by any member's own session and **not by a station**, which may not
+ * date a return (`_dated_back`, owner Q410).
+ * @summary Desk Book Drop
+ */
+export function useDeskBookDrop<
+  TData = Awaited<ReturnType<typeof deskBookDrop>>,
+  TError = Refusal,
+>(
+  options?: {
+    query?: Partial<
+      UseQueryOptions<Awaited<ReturnType<typeof deskBookDrop>>, TError, TData>
+    > &
+      Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof deskBookDrop>>,
+          TError,
+          Awaited<ReturnType<typeof deskBookDrop>>
+        >,
+        "initialData"
+      >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * The days a desk return may be dated, and the one book drop mode starts on (ticket 852).
+ *
+ * Read by any member's own session and **not by a station**, which may not
+ * date a return (`_dated_back`, owner Q410).
+ * @summary Desk Book Drop
+ */
+export function useDeskBookDrop<
+  TData = Awaited<ReturnType<typeof deskBookDrop>>,
+  TError = Refusal,
+>(
+  options?: {
+    query?: Partial<
+      UseQueryOptions<Awaited<ReturnType<typeof deskBookDrop>>, TError, TData>
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * The days a desk return may be dated, and the one book drop mode starts on (ticket 852).
+ *
+ * Read by any member's own session and **not by a station**, which may not
+ * date a return (`_dated_back`, owner Q410).
+ * @summary Desk Book Drop
+ */
+export function useDeskBookDrop<
+  TData = Awaited<ReturnType<typeof deskBookDrop>>,
+  TError = Refusal,
+>(
+  options?: {
+    query?: Partial<
+      UseQueryOptions<Awaited<ReturnType<typeof deskBookDrop>>, TError, TData>
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+} {
+  const queryOptions = getDeskBookDropQueryOptions(options);
+
+  const query = useQuery(queryOptions, queryClient) as UseQueryResult<
+    TData,
+    TError
+  > & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
 export const getDeskCardUrl = () => {
   return `/api/loans/desk/card`;
 };
@@ -2789,7 +2960,8 @@ export const getDeskCheckoutUrl = () => {
  * a reserved or an approval shelf outright, as `_refuse_reserved_at_a_station`
  * and `_refuse_approval_at_a_station` say. A
  * balance at the fee limit is a 409 `fees_due` until the same request comes
- * again with `acknowledge_fees_due`, as `_refuse_fees_due` says. A due date
+ * again with `acknowledge_fees_due`, as `_refuse_fees_due` says; a blocked
+ * patron is a 409 `patron_blocked` nothing passes (`_refuse_a_blocked_patron`). A due date
  * past the patron's hard due date is shortened to it (`circulation.capped`),
  * and `at_hard_due_date` says so. A date the lender picked (`due_at`, ticket
  * 857) takes the place of the terms' period, held to that date as `_desk_due` says.
@@ -2873,7 +3045,8 @@ export type DeskCheckoutMutationVariables = { data: DeskCheckoutIn };
  * a reserved or an approval shelf outright, as `_refuse_reserved_at_a_station`
  * and `_refuse_approval_at_a_station` say. A
  * balance at the fee limit is a 409 `fees_due` until the same request comes
- * again with `acknowledge_fees_due`, as `_refuse_fees_due` says. A due date
+ * again with `acknowledge_fees_due`, as `_refuse_fees_due` says; a blocked
+ * patron is a 409 `patron_blocked` nothing passes (`_refuse_a_blocked_patron`). A due date
  * past the patron's hard due date is shortened to it (`circulation.capped`),
  * and `at_hard_due_date` says so. A date the lender picked (`due_at`, ticket
  * 857) takes the place of the terms' period, held to that date as `_desk_due` says.
@@ -3650,10 +3823,17 @@ export const getDeskReturnUrl = () => {
  * (the same return scanned again), and a digital copy, since a file is
  * never read at a table. A station reaches only a copy it sees here,
  * since `_returnable` reads past it only for one that is out.
+ *
+ * **Dated earlier by `returned_on`** (ticket 852): book drop mode's day or
+ * one typed, by a member's own session and never a station (owner, Q391
+ * and Q410), which answers 403 before it reads the copy. The loan closes at
+ * that day's first moment, never before it began or was last renewed, and
+ * the late fee and the late count both read it (`_give_back_at_the_desk`).
+ * A lost copy found and a use recorded stay at now: neither closes a loan.
  * @summary Desk Return
  */
 export const deskReturn = async (
-  deskScanIn: DeskScanIn,
+  deskReturnIn: DeskReturnIn,
   options?: Parameters<typeof customFetch>[1],
 ): Promise<DeskResultOut> => {
   return customFetch<DeskResultOut>(getDeskReturnUrl(), {
@@ -3663,7 +3843,7 @@ export const deskReturn = async (
       { "Content-Type": "application/json" },
       options?.headers,
     ),
-    body: JSON.stringify(deskScanIn),
+    body: JSON.stringify(deskReturnIn),
   });
 };
 
@@ -3710,9 +3890,9 @@ export const getDeskReturnMutationOptions = <
 export type DeskReturnMutationResult = NonNullable<
   Awaited<ReturnType<typeof deskReturn>>
 >;
-export type DeskReturnMutationBody = DeskScanIn;
+export type DeskReturnMutationBody = DeskReturnIn;
 export type DeskReturnMutationError = Refusal | HTTPValidationError;
-export type DeskReturnMutationVariables = { data: DeskScanIn };
+export type DeskReturnMutationVariables = { data: DeskReturnIn };
 
 /**
  * Take the scanned copy in: close its open loan, find it, or record a use.
@@ -3744,6 +3924,13 @@ export type DeskReturnMutationVariables = { data: DeskScanIn };
  * (the same return scanned again), and a digital copy, since a file is
  * never read at a table. A station reaches only a copy it sees here,
  * since `_returnable` reads past it only for one that is out.
+ *
+ * **Dated earlier by `returned_on`** (ticket 852): book drop mode's day or
+ * one typed, by a member's own session and never a station (owner, Q391
+ * and Q410), which answers 403 before it reads the copy. The loan closes at
+ * that day's first moment, never before it began or was last renewed, and
+ * the late fee and the late count both read it (`_give_back_at_the_desk`).
+ * A lost copy found and a use recorded stay at now: neither closes a loan.
  * @summary Desk Return
  */
 export const useDeskReturn = <

@@ -15,10 +15,12 @@ const REFUSALS: Readonly<Record<string, MessageKey>> = {
   card_withdrawn: "desk.refused.cardWithdrawn",
   no_loan_period: "desk.refused.noLoanPeriod",
   not_lendable: "desk.refused.notLendable",
+  damaged: "desk.refused.damaged",
   digital_copy: "desk.refused.digitalCopy",
   restricted: "desk.refused.restricted",
   loan_already_requested: "desk.refused.alreadyRequested",
   fees_due: "desk.refused.feesDue",
+  patron_blocked: "desk.refused.patronBlocked",
   held_for_another: "desk.refused.heldForAnother",
   lent_to_another: "recordDesk.refused.lentToAnother",
   lost: "recordDesk.refused.lost",
@@ -46,6 +48,7 @@ const ANSWER_TEXT: Record<
 type Acknowledgement = keyof Pick<
   RecordScanIn,
   | "acknowledge_not_lendable"
+  | "acknowledge_damaged"
   | "acknowledge_fees_due"
   | "acknowledge_limit"
   | "acknowledge_held_for_another"
@@ -159,6 +162,8 @@ function wayPast(refusal: MessageKey | null, mayOverride: boolean): WayPast {
   switch (refusal) {
     case "desk.refused.notLendable":
       return { flag: "acknowledge_not_lendable" };
+    case "desk.refused.damaged":
+      return { flag: "acknowledge_damaged" };
     case "desk.refused.feesDue":
       return { flag: "acknowledge_fees_due" };
     case "desk.refused.loanLimit":

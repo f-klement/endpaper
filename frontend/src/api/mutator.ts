@@ -58,6 +58,12 @@ export class ApiError extends Error {
      * form puts each beside its own field rather than one sentence above all.
      */
     readonly refusals?: Readonly<Record<string, string>>,
+    /**
+     * Each part of a count, when the server counted in parts: the `counts`
+     * map beside `count`, such as each stage of the patron lifecycle a
+     * switch on would reach, so a confirm can name every one.
+     */
+    readonly counts?: Readonly<Record<string, number>>,
   ) {
     super(message);
     this.name = "ApiError";
@@ -315,6 +321,7 @@ interface ErrorDetail {
   code?: string;
   count?: number;
   refusals?: Readonly<Record<string, string>>;
+  counts?: Readonly<Record<string, number>>;
 }
 
 /**
@@ -330,12 +337,14 @@ function objectDetail(detail: object, statusText: string): ErrorDetail {
     code,
     count,
     refusals,
+    counts,
   } = detail as {
     message?: unknown;
     book_id?: unknown;
     code?: unknown;
     count?: unknown;
     refusals?: unknown;
+    counts?: unknown;
   };
   // The book is kept when the sentence is blank: it is what lets the
   // reader open the copy already on the shelf.
@@ -344,21 +353,34 @@ function objectDetail(detail: object, statusText: string): ErrorDetail {
     bookId: typeof bookId === "number" ? bookId : undefined,
     code: typeof code === "string" ? code : undefined,
     count: Number.isInteger(count) ? (count as number) : undefined,
-    refusals: codesByField(refusals),
+    refusals: mapOf(refusals, isCode),
+    counts: mapOf(counts, isWholeNumber),
   };
 }
 
-/** A `refusals` map of field to code, or undefined where it is not one. */
-function codesByField(
-  refusals: unknown,
-): Readonly<Record<string, string>> | undefined {
-  if (!refusals || typeof refusals !== "object" || Array.isArray(refusals)) {
+/**
+ * A map whose every value `holds`, as a `refusals` map of field to code or a
+ * `counts` map of part to whole number, or undefined where it is not one.
+ */
+function mapOf<T>(
+  value: unknown,
+  holds: (entry: unknown) => entry is T,
+): Readonly<Record<string, T>> | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
     return undefined;
   }
-  const entries = Object.entries(refusals);
-  return entries.every(([, code]) => typeof code === "string")
-    ? Object.fromEntries(entries as [string, string][])
+  const entries = Object.entries(value);
+  return entries.every(([, entry]) => holds(entry))
+    ? Object.fromEntries(entries as [string, T][])
     : undefined;
+}
+
+function isCode(entry: unknown): entry is string {
+  return typeof entry === "string";
+}
+
+function isWholeNumber(entry: unknown): entry is number {
+  return Number.isInteger(entry);
 }
 
 /**
@@ -749,6 +771,7 @@ async function refusal(response: Response): Promise<ApiError> {
     detail.count,
     retryAfterSeconds(response),
     detail.refusals,
+    detail.counts,
   );
 }
 

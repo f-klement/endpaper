@@ -1240,6 +1240,17 @@
               }
             ]
           },
+          "alert": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Alert"
+          },
           "author": {
             "anyOf": [
               {
@@ -1455,6 +1466,17 @@
               }
             ],
             "title": "Location"
+          },
+          "materials": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Materials"
           },
           "online_links": {
             "default": [],
@@ -2015,6 +2037,18 @@
               }
             ]
           },
+          "alert": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Alert"
+          },
           "author": {
             "anyOf": [
               {
@@ -2126,6 +2160,18 @@
               }
             ],
             "title": "Location"
+          },
+          "materials": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Materials"
           },
           "publisher": {
             "anyOf": [
@@ -2280,6 +2326,33 @@
           "wants_to_discuss"
         ],
         "title": "BookDiscussUpdate",
+        "type": "object"
+      },
+      "BookDropOut": {
+        "description": "The days a desk return may be dated, and the one book drop mode starts on (ticket 852).",
+        "properties": {
+          "day": {
+            "format": "date",
+            "title": "Day",
+            "type": "string"
+          },
+          "earliest": {
+            "format": "date",
+            "title": "Earliest",
+            "type": "string"
+          },
+          "today": {
+            "format": "date",
+            "title": "Today",
+            "type": "string"
+          }
+        },
+        "required": [
+          "day",
+          "earliest",
+          "today"
+        ],
+        "title": "BookDropOut",
         "type": "object"
       },
       "BookEnrichmentOut": {
@@ -2838,6 +2911,17 @@
               }
             ]
           },
+          "alert": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Alert"
+          },
           "author": {
             "anyOf": [
               {
@@ -3086,6 +3170,17 @@
               }
             ],
             "title": "Location"
+          },
+          "materials": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Materials"
           },
           "my_finished_at": {
             "anyOf": [
@@ -4888,6 +4983,18 @@
               }
             ]
           },
+          "alert": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Alert"
+          },
           "call_number": {
             "anyOf": [
               {
@@ -4954,6 +5061,18 @@
               }
             ],
             "title": "Location"
+          },
+          "materials": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Materials"
           },
           "purchase_currency": {
             "anyOf": [
@@ -5393,6 +5512,11 @@
       "DeskCheckoutIn": {
         "description": "A copy, and the card of the patron it goes to.",
         "properties": {
+          "acknowledge_damaged": {
+            "default": false,
+            "title": "Acknowledge Damaged",
+            "type": "boolean"
+          },
           "acknowledge_fees_due": {
             "default": false,
             "title": "Acknowledge Fees Due",
@@ -5473,6 +5597,17 @@
             ],
             "title": "Accession"
           },
+          "alert": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Alert"
+          },
           "author": {
             "anyOf": [
               {
@@ -5529,6 +5664,17 @@
               }
             ],
             "title": "Location"
+          },
+          "materials": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Materials"
           },
           "renewals": {
             "default": 0,
@@ -5662,6 +5808,51 @@
           "copies"
         ],
         "title": "DeskResultOut",
+        "type": "object"
+      },
+      "DeskReturnIn": {
+        "description": "A copy to take in, with the day it came back where that was earlier (ticket 852).",
+        "properties": {
+          "book_id": {
+            "anyOf": [
+              {
+                "maximum": 2147483647.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Book Id"
+          },
+          "returned_on": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Returned On"
+          },
+          "scanned": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scanned"
+          }
+        },
+        "title": "DeskReturnIn",
         "type": "object"
       },
       "DeskScanIn": {
@@ -8213,6 +8404,13 @@
             "title": "In Trash",
             "type": "integer"
           },
+          "items": {
+            "default": 0,
+            "description": "Items the records name (852, 876, Koha's 952), each of which the import adds as a copy the library owns",
+            "minimum": 0.0,
+            "title": "Items",
+            "type": "integer"
+          },
           "metadata_format": {
             "$ref": "#/components/schemas/HarvestFormat",
             "description": "Which format the run read: MARCXML where the repository offers it, else Dublin Core, which carries no heading, no series and no role on a name"
@@ -8312,6 +8510,56 @@
             "title": "Ambiguous Titles",
             "type": "array"
           },
+          "barcodes_dropped": {
+            "default": 0,
+            "description": "Copies added without the barcode the file gave them, because it has the shape of an ISBN, a library card or one of this library's own labels. Each copy has a new label",
+            "minimum": 0.0,
+            "title": "Barcodes Dropped",
+            "type": "integer"
+          },
+          "copies_added": {
+            "default": 0,
+            "description": "Copies the file's items added, each one the library owns: a MARC record's 852, 876 or 952 fields, or a CSV row's barcode and location",
+            "minimum": 0.0,
+            "title": "Copies Added",
+            "type": "integer"
+          },
+          "copies_not_added": {
+            "default": 0,
+            "description": "Items of a record matched to a book already here that carry no barcode this import keeps. Not added, since importing the file a second time would add them again",
+            "minimum": 0.0,
+            "title": "Copies Not Added",
+            "type": "integer"
+          },
+          "copies_over_the_cap": {
+            "default": 0,
+            "description": "Items past the most copies one record or one file may make, which were not added. Never silently dropped: a record naming more items is cut and counted here",
+            "minimum": 0.0,
+            "title": "Copies Over The Cap",
+            "type": "integer"
+          },
+          "copies_refused": {
+            "default": 0,
+            "description": "Items whose barcode another copy already carries. That copy was not added; the rest of its record and of the file were",
+            "minimum": 0.0,
+            "title": "Copies Refused",
+            "type": "integer"
+          },
+          "copies_refused_barcodes": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Copies Refused Barcodes",
+            "type": "array"
+          },
+          "copies_withheld": {
+            "default": 0,
+            "description": "Items of a record matched to a private book whose description other copies share. Not added, as the record's other values are not written onto it",
+            "minimum": 0.0,
+            "title": "Copies Withheld",
+            "type": "integer"
+          },
           "created": {
             "description": "Books added from the file",
             "minimum": 0.0,
@@ -8330,6 +8578,14 @@
             "minimum": 0.0,
             "title": "Descriptions Withheld",
             "type": "integer"
+          },
+          "dropped_barcodes": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Dropped Barcodes",
+            "type": "array"
           },
           "excluded": {
             "default": 0,
@@ -8553,6 +8809,11 @@
       "HeldScanIn": {
         "description": "A scan on a device holding a patron: the record's scan, with the device's hold.",
         "properties": {
+          "acknowledge_damaged": {
+            "default": false,
+            "title": "Acknowledge Damaged",
+            "type": "boolean"
+          },
           "acknowledge_fees_due": {
             "default": false,
             "title": "Acknowledge Fees Due",
@@ -9254,6 +9515,13 @@
             "title": "Headers",
             "type": "array"
           },
+          "items": {
+            "default": 0,
+            "description": "Rows naming a copy by a barcode, or in library mode by a location alone, each of which the import adds as a copy",
+            "minimum": 0.0,
+            "title": "Items",
+            "type": "integer"
+          },
           "mapping": {
             "additionalProperties": {
               "anyOf": [
@@ -9377,6 +9645,56 @@
             "title": "Ambiguous Titles",
             "type": "array"
           },
+          "barcodes_dropped": {
+            "default": 0,
+            "description": "Copies added without the barcode the file gave them, because it has the shape of an ISBN, a library card or one of this library's own labels. Each copy has a new label",
+            "minimum": 0.0,
+            "title": "Barcodes Dropped",
+            "type": "integer"
+          },
+          "copies_added": {
+            "default": 0,
+            "description": "Copies the file's items added, each one the library owns: a MARC record's 852, 876 or 952 fields, or a CSV row's barcode and location",
+            "minimum": 0.0,
+            "title": "Copies Added",
+            "type": "integer"
+          },
+          "copies_not_added": {
+            "default": 0,
+            "description": "Items of a record matched to a book already here that carry no barcode this import keeps. Not added, since importing the file a second time would add them again",
+            "minimum": 0.0,
+            "title": "Copies Not Added",
+            "type": "integer"
+          },
+          "copies_over_the_cap": {
+            "default": 0,
+            "description": "Items past the most copies one record or one file may make, which were not added. Never silently dropped: a record naming more items is cut and counted here",
+            "minimum": 0.0,
+            "title": "Copies Over The Cap",
+            "type": "integer"
+          },
+          "copies_refused": {
+            "default": 0,
+            "description": "Items whose barcode another copy already carries. That copy was not added; the rest of its record and of the file were",
+            "minimum": 0.0,
+            "title": "Copies Refused",
+            "type": "integer"
+          },
+          "copies_refused_barcodes": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Copies Refused Barcodes",
+            "type": "array"
+          },
+          "copies_withheld": {
+            "default": 0,
+            "description": "Items of a record matched to a private book whose description other copies share. Not added, as the record's other values are not written onto it",
+            "minimum": 0.0,
+            "title": "Copies Withheld",
+            "type": "integer"
+          },
           "created": {
             "description": "Books added from the file",
             "minimum": 0.0,
@@ -9389,6 +9707,14 @@
             "minimum": 0.0,
             "title": "Descriptions Withheld",
             "type": "integer"
+          },
+          "dropped_barcodes": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Dropped Barcodes",
+            "type": "array"
           },
           "excluded": {
             "default": 0,
@@ -10839,6 +11165,11 @@
       },
       "LoanCreate": {
         "properties": {
+          "acknowledge_damaged": {
+            "default": false,
+            "title": "Acknowledge Damaged",
+            "type": "boolean"
+          },
           "acknowledge_limit": {
             "default": false,
             "title": "Acknowledge Limit",
@@ -11354,6 +11685,19 @@
             ],
             "title": "Max Open Requests"
           },
+          "overdue_block_at": {
+            "anyOf": [
+              {
+                "maximum": 990.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Overdue Block At"
+          },
           "pickup_hold_days": {
             "default": 7,
             "maximum": 3650.0,
@@ -11819,6 +12163,13 @@
             "description": "Records whose ISBN only books in this member's trash hold",
             "minimum": 0.0,
             "title": "In Trash",
+            "type": "integer"
+          },
+          "items": {
+            "default": 0,
+            "description": "Items the records name (852, 876, Koha's 952), each of which the import adds as a copy the library owns",
+            "minimum": 0.0,
+            "title": "Items",
             "type": "integer"
           },
           "readable": {
@@ -12619,6 +12970,56 @@
             "title": "Ambiguous Titles",
             "type": "array"
           },
+          "barcodes_dropped": {
+            "default": 0,
+            "description": "Copies added without the barcode the file gave them, because it has the shape of an ISBN, a library card or one of this library's own labels. Each copy has a new label",
+            "minimum": 0.0,
+            "title": "Barcodes Dropped",
+            "type": "integer"
+          },
+          "copies_added": {
+            "default": 0,
+            "description": "Copies the file's items added, each one the library owns: a MARC record's 852, 876 or 952 fields, or a CSV row's barcode and location",
+            "minimum": 0.0,
+            "title": "Copies Added",
+            "type": "integer"
+          },
+          "copies_not_added": {
+            "default": 0,
+            "description": "Items of a record matched to a book already here that carry no barcode this import keeps. Not added, since importing the file a second time would add them again",
+            "minimum": 0.0,
+            "title": "Copies Not Added",
+            "type": "integer"
+          },
+          "copies_over_the_cap": {
+            "default": 0,
+            "description": "Items past the most copies one record or one file may make, which were not added. Never silently dropped: a record naming more items is cut and counted here",
+            "minimum": 0.0,
+            "title": "Copies Over The Cap",
+            "type": "integer"
+          },
+          "copies_refused": {
+            "default": 0,
+            "description": "Items whose barcode another copy already carries. That copy was not added; the rest of its record and of the file were",
+            "minimum": 0.0,
+            "title": "Copies Refused",
+            "type": "integer"
+          },
+          "copies_refused_barcodes": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Copies Refused Barcodes",
+            "type": "array"
+          },
+          "copies_withheld": {
+            "default": 0,
+            "description": "Items of a record matched to a private book whose description other copies share. Not added, as the record's other values are not written onto it",
+            "minimum": 0.0,
+            "title": "Copies Withheld",
+            "type": "integer"
+          },
           "created": {
             "description": "Books added from the file",
             "minimum": 0.0,
@@ -12631,6 +13032,14 @@
             "minimum": 0.0,
             "title": "Descriptions Withheld",
             "type": "integer"
+          },
+          "dropped_barcodes": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Dropped Barcodes",
+            "type": "array"
           },
           "entries_not_held": {
             "description": "Entries passed over because they say nothing about the member holding the book: a link to another feed, or a title offered for sale or loan",
@@ -13879,6 +14288,151 @@
         "title": "PatronBatchOut",
         "type": "object"
       },
+      "PatronBlockIn": {
+        "description": "A block staff place at the record (ticket 851): why, what the patron\nreads, and the last day it holds, null until lifted. A last day before\nthe library's today is a 422: that block would never hold.",
+        "properties": {
+          "ends_on": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ends On"
+          },
+          "message": {
+            "anyOf": [
+              {
+                "maxLength": 500,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Message"
+          },
+          "reason": {
+            "maxLength": 500,
+            "minLength": 1,
+            "title": "Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "reason"
+        ],
+        "title": "PatronBlockIn",
+        "type": "object"
+      },
+      "PatronBlockKind": {
+        "description": "Why a stored block stops a patron borrowing (ticket 851, owner Q390).\n\nThe two blocks a computation cannot find: the overdue count and the fee\nblocks are read at the lend and never stored (`circulation.restriction`).\nConstrained by `ck_patron_blocks_kind`.",
+        "enum": [
+          "manual",
+          "suspension"
+        ],
+        "title": "PatronBlockKind",
+        "type": "string"
+      },
+      "PatronBlockOut": {
+        "description": "One stored block on the record, ended ones included, with who placed it and who lifted it.",
+        "properties": {
+          "ends_on": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ends On"
+          },
+          "holds": {
+            "title": "Holds",
+            "type": "boolean"
+          },
+          "id": {
+            "title": "Id",
+            "type": "integer"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/PatronBlockKind"
+          },
+          "lifted_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Lifted At"
+          },
+          "lifted_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Lifted By"
+          },
+          "message": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Message"
+          },
+          "placed_at": {
+            "format": "date-time",
+            "title": "Placed At",
+            "type": "string"
+          },
+          "placed_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Placed By"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "reason",
+          "message",
+          "ends_on",
+          "holds",
+          "placed_by",
+          "placed_at",
+          "lifted_at",
+          "lifted_by"
+        ],
+        "title": "PatronBlockOut",
+        "type": "object"
+      },
       "PatronCardLoanOut": {
         "description": "One loan on a patron's card, open or back.\n\n`title` and `author` are null for a copy since removed from the catalogue,\nwhich the card names \"a removed item\" with its dates. `renewals_left` is\nwhat the loan rule still allows on this loan, 0 when it gives no loan\nperiod; null on a loan that is back. `in_building` marks a loan lent\nfor the day in the reading room (ticket 848), which is never renewed: what\nthe loan was, not where the copy stands.\n\n`lost_at` is set on a loan closed as lost, at the instant `returned_at`\ncarries, so the card says lost and never back. `claimed_returned_at` is set\non an open loan the patron told the desk came back (ticket 844). **The\ndates alone, never who declared or recorded either, nor where a\nreplacement charge's figure came from** (844 design section 8).\n\n`renewable_from` is when an open loan may first be renewed, where its\nrule waits until a number of days before the due date and that moment is\nstill ahead (`lending.renewable_from`); null otherwise (ticket 855).\n\n`at_hard_due_date` is true on an open loan already due at its terms'\nhard due date (`circulation.hard_due`): a renewal could add nothing, so\nthe card offers none (ticket 855).",
         "properties": {
@@ -14013,7 +14567,7 @@
         "type": "object"
       },
       "PatronCardOut": {
-        "description": "A patron's loans: those out, and those back that the library still keeps.\n\n`history` is the newest `routers.patron.CARD_LOANS_MAX` returns, of\n`history_total`, as far back as `history_days` (null: as far as any loan\nis kept). Empty while the patron asks to be forgotten.\n\n`loan_limit` and `request_limit` are the patron's own terms as they stand\nnow: how many loans and how many open requests the card may hold at once,\nnull for no limit. The figures alone, never which category set them\n(owner, Q144 of ticket 841).\n\n`refused_requests` is every request made with this card at a Lectern that\nfiled nothing, newest first, as the loan retention keeps them (Q291).\n\n`paid_by_others` is every payment another person brought to the desk for\nthis patron, newest first, a voided one left out (Q161).",
+        "description": "A patron's loans: those out, and those back that the library still keeps.\n\n`history` is the newest `routers.patron.CARD_LOANS_MAX` returns, of\n`history_total`, as far back as `history_days` (null: as far as any loan\nis kept). Empty while the patron asks to be forgotten.\n\n`loan_limit` and `request_limit` are the patron's own terms as they stand\nnow: how many loans and how many open requests the card may hold at once,\nnull for no limit. The figures alone, never which category set them\n(owner, Q144 of ticket 841).\n\n`refused_requests` is every request made with this card at a Lectern that\nfiled nothing, newest first, as the loan retention keeps them (Q291).\n\n`paid_by_others` is every payment another person brought to the desk for\nthis patron, newest first, a voided one left out (Q161).\n\n`restriction` is the block stopping them borrowing, null for none, read\nat sign in so the card says it before the desk does.",
         "properties": {
           "forgets_returned_loans": {
             "title": "Forgets Returned Loans",
@@ -14086,6 +14640,16 @@
               }
             ],
             "title": "Request Limit"
+          },
+          "restriction": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RestrictionOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
@@ -14098,7 +14662,8 @@
           "loan_limit",
           "request_limit",
           "refused_requests",
-          "paid_by_others"
+          "paid_by_others",
+          "restriction"
         ],
         "title": "PatronCardOut",
         "type": "object"
@@ -14650,8 +15215,15 @@
         "type": "object"
       },
       "PatronExportOut": {
-        "description": "What this application holds about one patron, for a right of access request (Q133).\n\nThe register's record with its contact, account and waiting code; every\nloan retention keeps; every fee with its settlements, every receipt and\nrefund, every loan request, pickup and hold, every title on their private\nlist the public catalogue shows, and every typed card request\nrefused; the account's sessions and codes, never a secret; the calendar\nyears the patron borrowed in, which the statistics keep after the loans\nare gone; every mail sent to them (ticket 891); every report of a problem\nwith a record not yet marked done (ticket 887); every title they suggested\nthe library buy (ticket 879); and **every staff note**, which\nthe patron never sees on a screen but may ask to read. A loan, a fee on\none, a loan request, a pickup and a hold are titled even where the copy is\nanother member's private book (Q234, Q238).\n`left_out` says in the file what is not here, and why.",
+        "description": "What this application holds about one patron, for a right of access request (Q133).\n\nThe register's record with its contact, account and waiting code; every\nloan retention keeps; every fee with its settlements, every receipt and\nrefund, every loan request, pickup and hold, every title on their private\nlist the public catalogue shows, and every typed card request\nrefused; the account's sessions and codes, never a secret; the calendar\nyears the patron borrowed in, which the statistics keep after the loans\nare gone; every mail sent to them (ticket 891); every report of a problem\nwith a record not yet marked done (ticket 887); every title they suggested\nthe library buy (ticket 879); every block on them, with its reason\n(ticket 851); and **every staff note**, which\nthe patron never sees on a screen but may ask to read. A loan, a fee on\none, a loan request, a pickup and a hold are titled even where the copy is\nanother member's private book (Q234, Q238).\n`left_out` says in the file what is not here, and why.",
         "properties": {
+          "blocks": {
+            "items": {
+              "$ref": "#/components/schemas/PatronBlockOut"
+            },
+            "title": "Blocks",
+            "type": "array"
+          },
           "borrower_years": {
             "items": {
               "type": "integer"
@@ -14807,6 +15379,7 @@
           "codes",
           "borrower_years",
           "notes",
+          "blocks",
           "messages",
           "record_reports",
           "purchase_suggestions",
@@ -15908,6 +16481,18 @@
               }
             ]
           },
+          "anonymised_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Anonymised At"
+          },
           "card_fee_due": {
             "anyOf": [
               {
@@ -16060,6 +16645,18 @@
                 "type": "null"
               }
             ]
+          },
+          "locked_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Locked At"
           },
           "open_loans": {
             "default": [],
@@ -16324,6 +16921,13 @@
       "PatronRecordOut": {
         "description": "One patron as staff at the desk read them: a member in library mode, or an admin.",
         "properties": {
+          "blocks": {
+            "items": {
+              "$ref": "#/components/schemas/PatronBlockOut"
+            },
+            "title": "Blocks",
+            "type": "array"
+          },
           "blocks_lending": {
             "title": "Blocks Lending",
             "type": "boolean"
@@ -16472,6 +17076,16 @@
             "title": "Renews Free",
             "type": "boolean"
           },
+          "restriction": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RestrictionOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "surname": {
             "title": "Surname",
             "type": "string"
@@ -16489,6 +17103,8 @@
           "owed_minor",
           "blocks_lending",
           "open_fees",
+          "restriction",
+          "blocks",
           "notes",
           "refused_requests",
           "paid_by_others",
@@ -17137,6 +17753,18 @@
               }
             ]
           },
+          "anonymised_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Anonymised At"
+          },
           "card_fee_due": {
             "anyOf": [
               {
@@ -17299,6 +17927,18 @@
                 "type": "null"
               }
             ]
+          },
+          "locked_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Locked At"
           },
           "open_loans": {
             "default": [],
@@ -19769,6 +20409,11 @@
       "RecordScanIn": {
         "description": "A code scanned on one patron's record: a copy to lend or return, or another card.",
         "properties": {
+          "acknowledge_damaged": {
+            "default": false,
+            "title": "Acknowledge Damaged",
+            "type": "boolean"
+          },
           "acknowledge_fees_due": {
             "default": false,
             "title": "Acknowledge Fees Due",
@@ -20151,6 +20796,7 @@
         "description": "Why a card typed at a Lectern filed nothing (`models.RefusedRequest`, Q291).\n\n`circulation.FilingRefusal`, one member each, so the holder's list says\nwhat the signed in request's 409 would have said. Constrained by\n`ck_refused_requests_reason`.",
         "enum": [
           "card_expired",
+          "patron_blocked",
           "fee_blocked",
           "already_has_it",
           "request_limit",
@@ -20548,6 +21194,50 @@
           "covers"
         ],
         "title": "RestoreResult",
+        "type": "object"
+      },
+      "RestrictionOut": {
+        "description": "The block stopping a patron borrowing now (ticket 851, owner Q390):\n`circulation.Restriction`.\n\n`kind` is `manual` or `suspension` for a stored block and `overdue` for\nthe overdue count; `ends_on` is its last day, null until lifted or until a\nloan comes back; `message` is what staff gave the patron to read. **Never\nthe reason staff gave**, which is theirs, nor the overdue figure.",
+        "properties": {
+          "ends_on": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ends On"
+          },
+          "kind": {
+            "enum": [
+              "manual",
+              "suspension",
+              "overdue"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "message": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Message"
+          }
+        },
+        "required": [
+          "kind",
+          "ends_on",
+          "message"
+        ],
+        "title": "RestrictionOut",
         "type": "object"
       },
       "ResumableHarvestOut": {
@@ -21557,6 +22247,32 @@
             "title": "Overdue Webhook Url",
             "type": "string"
           },
+          "patron_anonymise_months": {
+            "default": 30,
+            "maximum": 240.0,
+            "minimum": 1.0,
+            "title": "Patron Anonymise Months",
+            "type": "integer"
+          },
+          "patron_delete_months": {
+            "default": 36,
+            "maximum": 240.0,
+            "minimum": 1.0,
+            "title": "Patron Delete Months",
+            "type": "integer"
+          },
+          "patron_lifecycle_enabled": {
+            "default": false,
+            "title": "Patron Lifecycle Enabled",
+            "type": "boolean"
+          },
+          "patron_lock_months": {
+            "default": 24,
+            "maximum": 240.0,
+            "minimum": 1.0,
+            "title": "Patron Lock Months",
+            "type": "integer"
+          },
           "pickup_lapsing_lead_days": {
             "default": 1,
             "maximum": 30.0,
@@ -22111,6 +22827,69 @@
               }
             ],
             "title": "Overdue Webhook Url"
+          },
+          "patron_anonymise_months": {
+            "anyOf": [
+              {
+                "maximum": 240.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Patron Anonymise Months"
+          },
+          "patron_delete_months": {
+            "anyOf": [
+              {
+                "maximum": 240.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Patron Delete Months"
+          },
+          "patron_lifecycle_confirm_count": {
+            "anyOf": [
+              {
+                "maximum": 2147483647.0,
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Patron Lifecycle Confirm Count"
+          },
+          "patron_lifecycle_enabled": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Patron Lifecycle Enabled"
+          },
+          "patron_lock_months": {
+            "anyOf": [
+              {
+                "maximum": 240.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Patron Lock Months"
           },
           "pickup_lapsing_lead_days": {
             "anyOf": [
@@ -25964,7 +26743,8 @@
           "lcp_licences",
           "reports",
           "tallies",
-          "printing"
+          "printing",
+          "lifecycle"
         ],
         "title": "Ticker",
         "type": "string"
@@ -38173,7 +38953,7 @@
         "x-station": true
       },
       "post": {
-        "description": "Put a patron in the queue for the title of `book_id`, or put a copy that is in aside for them.\n\n**A member's, an admin's and a station's** (design, section 4). Patrons\nonly (owner, Q198). The copy resolves through the caller's Shelf, so an\nunseen one is 404 and its title is the one the hold names. 409 with\n`lending.HoldRefused`'s code for a title no copy of which may be lent,\na patron who has it out or put aside or already waits, and a patron at\n`max_open_requests`, which an admin passes with `override_limit`,\nleaving their id on the hold.",
+        "description": "Put a patron in the queue for the title of `book_id`, or put a copy that is in aside for them.\n\n**A member's, an admin's and a station's** (design, section 4). Patrons\nonly (owner, Q198). The copy resolves through the caller's Shelf, so an\nunseen one is 404 and its title is the one the hold names. 409 with\n`lending.HoldRefused`'s code for a title no copy of which may be lent,\na patron who has it out or put aside or already waits, and a patron at\n`max_open_requests`, which an admin passes with `override_limit`,\nleaving their id on the hold. 409 `patron_blocked` for a patron a stored\nblock holds (`_refuse_a_blocked_place`, Q408), which nothing passes.",
         "operationId": "place_hold",
         "requestBody": {
           "content": {
@@ -38998,7 +39778,7 @@
     },
     "/api/imports/marc": {
       "post": {
-        "description": "Apply a MARC21 file another library exported.\n\nMARCXML or ISO 2709 (`.mrc`), told apart by the file's first bytes. ISO 2709\nis read and never written: `enums.ExportFormat` says why.\n\n**Declared `def`, not `async def`, for `import_csv`'s reason**, which is\nload bearing rather than stylistic: everything below blocks, and an `async`\nhandler runs on the event loop, so a running import stops the whole\napplication answering. Measured on a 3000 row file, `GET /api/books` went\nfrom 7ms to 14.4 seconds.\n\n**Nothing personal is written.** A catalogue record carries no reading\nstatus, no rating and no review, so this touches no `user_books` row and\nchanges nothing about what anybody has read. `statuses_updated` comes back\nzero for that reason rather than because nothing needed changing.\n\n**`create_missing` defaults to true, where the CSV importer defaults it to\nfalse.** A reading history is mostly books the household does not own, so\ncreating them by default would fill the shelf; a catalogue transfer that\nadds no records has transferred nothing.\n\nRecords added this way arrive `ownership=unknown`: another institution's\nrecord says that institution holds the book. They are confirmed together\nfrom the library view, which is what the bulk ownership endpoint is for.",
+        "description": "Apply a MARC21 file another library exported.\n\nMARCXML or ISO 2709 (`.mrc`), told apart by the file's first bytes. ISO 2709\nis read and never written: `enums.ExportFormat` says why.\n\n**Declared `def`, not `async def`, for `import_csv`'s reason**, which is\nload bearing rather than stylistic: everything below blocks, and an `async`\nhandler runs on the event loop, so a running import stops the whole\napplication answering. Measured on a 3000 row file, `GET /api/books` went\nfrom 7ms to 14.4 seconds.\n\n**Nothing personal is written.** A catalogue record carries no reading\nstatus, no rating and no review, so this touches no `user_books` row and\nchanges nothing about what anybody has read. `statuses_updated` comes back\nzero for that reason rather than because nothing needed changing.\n\n**`create_missing` defaults to true, where the CSV importer defaults it to\nfalse.** A reading history is mostly books the household does not own, so\ncreating them by default would fill the shelf; a catalogue transfer that\nadds no records has transferred nothing.\n\nA record naming no items arrives `ownership=unknown`: another institution's\nrecord says that institution holds the book. They are confirmed together\nfrom the library view, which is what the bulk ownership endpoint is for.\n**A record naming items (`852`, `876`, Koha's `952`) is the migration**: each\nitem is a copy the library owns, its barcode kept as its existing number,\nand one whose barcode another copy carries is refused and listed (owner,\nQ395 to Q397).",
         "operationId": "import_marc",
         "parameters": [
           {
@@ -41197,7 +41977,7 @@
         ]
       },
       "post": {
-        "description": "Record that a book has gone out.\n\n**A book marked `lending = never` is refused once, not forbidden.** Neither\nextreme is right here. Allowing it silently makes the field decorative, and\na library that took the trouble to mark a copy would find the app had\nquietly ignored it. Forbidding it outright is worse: the same library\nlends that book to a sibling anyway, and an app that will not let them\nrecord what actually happened gets a loan kept in somebody's head instead,\nwhich is the one thing this table exists to replace.\n\nSo the refusal costs one extra deliberate step: a 409 carrying\n`code: not_lendable`, then the same request again with\n`acknowledge_not_lendable`. The other two willingness values are not\nchecked at all. `in_use` means \"come back later\", which is a conversation\nbetween two people rather than a rule, and `happy` is a yes.\n\nThe flag is not stored: see `LoanCreate.acknowledge_not_lendable`.\n\n**A member's lend of a copy on an approval shelf answers 202** with the\n`LoanRequestOut` it filed, and lends nothing until an admin approves it.",
+        "description": "Record that a book has gone out.\n\n**A book marked `lending = never` is refused once, not forbidden.** Neither\nextreme is right here. Allowing it silently makes the field decorative, and\na library that took the trouble to mark a copy would find the app had\nquietly ignored it. Forbidding it outright is worse: the same library\nlends that book to a sibling anyway, and an app that will not let them\nrecord what actually happened gets a loan kept in somebody's head instead,\nwhich is the one thing this table exists to replace.\n\nSo the refusal costs one extra deliberate step: a 409 carrying\n`code: not_lendable`, then the same request again with\n`acknowledge_not_lendable`. The other two willingness values are not\nchecked at all. `in_use` means \"come back later\", which is a conversation\nbetween two people rather than a rule, and `happy` is a yes.\n\nThe flag is not stored: see `LoanCreate.acknowledge_not_lendable`.\n\n**A copy marked damaged asks the same way**, with `damaged` and\n`acknowledge_damaged`, at every lending door (ticket 853, owner Q392).\n\n**A member's lend of a copy on an approval shelf answers 202** with the\n`LoanRequestOut` it filed, and lends nothing until an admin approves it.",
         "operationId": "create_loan",
         "requestBody": {
           "content": {
@@ -42546,6 +43326,43 @@
         ]
       }
     },
+    "/api/loans/desk/book-drop": {
+      "get": {
+        "description": "The days a desk return may be dated, and the one book drop mode starts on (ticket 852).\n\nRead by any member's own session and **not by a station**, which may not\ndate a return (`_dated_back`, owner Q410).",
+        "operationId": "desk_book_drop",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BookDropOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "Desk Book Drop",
+        "tags": [
+          "loans"
+        ]
+      }
+    },
     "/api/loans/desk/card": {
       "post": {
         "description": "Read a scanned card: whose it is, as an id, and whether they owe fees.\n\n**Whoever may check out** (`_desk_lender`): an admin, and in library mode\nevery member, who takes a fee at the desk (Q231) and so needs the mark that\nopens the payment panel; a station may, since a station takes payments. A\nmember already reads the id at the desk search and the balance on the\nbill. The card is in the body and never a path or a query, so the number\nstays out of the access log. The answer names nobody and states no amount\n(`DeskCardOut`). **403** for a member in a household, **404** for an\nunknown card, **409** `card_withdrawn` for a replaced one, as at checkout.",
@@ -42626,7 +43443,7 @@
     },
     "/api/loans/desk/checkout": {
       "post": {
-        "description": "Lend the scanned copy to the patron whose card was scanned, due as the patron's terms say.\n\n**An admin's, and in library mode every member's** (`_desk_lender`). The\ncard resolves to an id and no name, so the screen the queue reads shows\nnobody. A member's checkout of a copy on an approval shelf answers 202\nwith `outcome: requested`, unless an approval put it aside for this patron,\nwhen it lends due as the request asked (`_due_on_collection`). The\nloan itself is `_lend`'s, so the loan limit, digital, withdrawn, not for\nloan and already out refusals hold here exactly as at `POST /api/loans`,\nand so does the admin's `acknowledge_limit`, refused 403 from a station\nwhoever it was enrolled for. A station\nreads a private copy as absent, as `_scanned` says, and refuses a copy on\na reserved or an approval shelf outright, as `_refuse_reserved_at_a_station`\nand `_refuse_approval_at_a_station` say. A\nbalance at the fee limit is a 409 `fees_due` until the same request comes\nagain with `acknowledge_fees_due`, as `_refuse_fees_due` says. A due date\npast the patron's hard due date is shortened to it (`circulation.capped`),\nand `at_hard_due_date` says so. A date the lender picked (`due_at`, ticket\n857) takes the place of the terms' period, held to that date as `_desk_due` says.",
+        "description": "Lend the scanned copy to the patron whose card was scanned, due as the patron's terms say.\n\n**An admin's, and in library mode every member's** (`_desk_lender`). The\ncard resolves to an id and no name, so the screen the queue reads shows\nnobody. A member's checkout of a copy on an approval shelf answers 202\nwith `outcome: requested`, unless an approval put it aside for this patron,\nwhen it lends due as the request asked (`_due_on_collection`). The\nloan itself is `_lend`'s, so the loan limit, digital, withdrawn, not for\nloan and already out refusals hold here exactly as at `POST /api/loans`,\nand so does the admin's `acknowledge_limit`, refused 403 from a station\nwhoever it was enrolled for. A station\nreads a private copy as absent, as `_scanned` says, and refuses a copy on\na reserved or an approval shelf outright, as `_refuse_reserved_at_a_station`\nand `_refuse_approval_at_a_station` say. A\nbalance at the fee limit is a 409 `fees_due` until the same request comes\nagain with `acknowledge_fees_due`, as `_refuse_fees_due` says; a blocked\npatron is a 409 `patron_blocked` nothing passes (`_refuse_a_blocked_patron`). A due date\npast the patron's hard due date is shortened to it (`circulation.capped`),\nand `at_hard_due_date` says so. A date the lender picked (`due_at`, ticket\n857) takes the place of the terms' period, held to that date as `_desk_due` says.",
         "operationId": "desk_checkout",
         "requestBody": {
           "content": {
@@ -43216,13 +44033,13 @@
     },
     "/api/loans/desk/return": {
       "post": {
-        "description": "Take the scanned copy in: close its open loan, find it, or record a use.\n\nA shelf action, as `return_loan` is, so any member may do it, and it\nneeds no patron: a library returns books before it registers anybody. A\nscan naming several copies that are out closes none of them (ticket 25).\n\n**A station takes the return of a private copy that is out**, which\ncheckout and renewal refuse it: the loan is one the member already made,\nand refusing its return would strand the book out. `_returnable` says when.\n\n**A lost copy scanned is found** (ticket 844): back on the shelf as owned,\nanswered `found`, and its lost loan stays lost. Any member and a station may\nrecord it, as a return, of a copy the scanner sees: at a station a private\nlost copy is the 404 an absent one is, as `_returnable` says. A copy on\nloan is preferred to a lost one the same scan names (`_narrowed`).\n\n**A copy a patron waits for is held** (ticket 843): put aside for the\nfirst in its title's queue (`lending.capture`) and answered `held`, naming\nthem by the slip's form, so the desk taps Ready with the book in hand\n(owner, Q200).\n\n**A copy on the shelf scanned is a use recorded** (ticket 860, Koha's\nRecordLocalUseOnReturn): counted as `desk_use` counts it and answered\n`used`, or `held` where its title's queue takes it (`lending.capture`).\nA scan naming several on the shelf asks which. **Still the 409\n`not_out`**: a copy a pickup holds, one back within `_RESCAN_WINDOW`\n(the same return scanned again), and a digital copy, since a file is\nnever read at a table. A station reaches only a copy it sees here,\nsince `_returnable` reads past it only for one that is out.",
+        "description": "Take the scanned copy in: close its open loan, find it, or record a use.\n\nA shelf action, as `return_loan` is, so any member may do it, and it\nneeds no patron: a library returns books before it registers anybody. A\nscan naming several copies that are out closes none of them (ticket 25).\n\n**A station takes the return of a private copy that is out**, which\ncheckout and renewal refuse it: the loan is one the member already made,\nand refusing its return would strand the book out. `_returnable` says when.\n\n**A lost copy scanned is found** (ticket 844): back on the shelf as owned,\nanswered `found`, and its lost loan stays lost. Any member and a station may\nrecord it, as a return, of a copy the scanner sees: at a station a private\nlost copy is the 404 an absent one is, as `_returnable` says. A copy on\nloan is preferred to a lost one the same scan names (`_narrowed`).\n\n**A copy a patron waits for is held** (ticket 843): put aside for the\nfirst in its title's queue (`lending.capture`) and answered `held`, naming\nthem by the slip's form, so the desk taps Ready with the book in hand\n(owner, Q200).\n\n**A copy on the shelf scanned is a use recorded** (ticket 860, Koha's\nRecordLocalUseOnReturn): counted as `desk_use` counts it and answered\n`used`, or `held` where its title's queue takes it (`lending.capture`).\nA scan naming several on the shelf asks which. **Still the 409\n`not_out`**: a copy a pickup holds, one back within `_RESCAN_WINDOW`\n(the same return scanned again), and a digital copy, since a file is\nnever read at a table. A station reaches only a copy it sees here,\nsince `_returnable` reads past it only for one that is out.\n\n**Dated earlier by `returned_on`** (ticket 852): book drop mode's day or\none typed, by a member's own session and never a station (owner, Q391\nand Q410), which answers 403 before it reads the copy. The loan closes at\nthat day's first moment, never before it began or was last renewed, and\nthe late fee and the late count both read it (`_give_back_at_the_desk`).\nA lost copy found and a use recorded stay at now: neither closes a loan.",
         "operationId": "desk_return",
         "requestBody": {
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/DeskScanIn"
+                "$ref": "#/components/schemas/DeskReturnIn"
               }
             }
           },
@@ -43248,6 +44065,16 @@
               }
             },
             "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Forbidden"
           },
           "404": {
             "content": {
@@ -46056,9 +46883,254 @@
         ]
       }
     },
+    "/api/patron-records/{patron_id}/blocks": {
+      "post": {
+        "description": "Block a patron from borrowing, with a reason and a last day, null until lifted (ticket 851).\n\n**Any member in library mode may**, as they add a note: the desk is where\nthe trouble is met, and `lift_patron_block` lifts it as easily. Never at\na station: no `station_route` mark. The reason is staff's and never on the\npatron's screen; the message is what the patron reads at sign in. Every\nlend, hold and request for the patron is then a 409 `patron_blocked`\n(`routers/loans.py::_refuse_a_blocked_patron`, Q408). **422** for a last day\nbefore the library's today, a block that would never hold.",
+        "operationId": "place_patron_block",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "patron_id",
+            "required": true,
+            "schema": {
+              "maximum": 2147483647,
+              "minimum": 1,
+              "title": "Patron Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PatronBlockIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PatronBlockOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "Place Patron Block",
+        "tags": [
+          "patrons"
+        ]
+      }
+    },
+    "/api/patron-records/{patron_id}/blocks/{block_id}": {
+      "delete": {
+        "description": "Delete a block off the record. Admin only, as a note (Q133, Q407).\n\nA member lifts one instead (`lift_patron_block`), which keeps the row.",
+        "operationId": "remove_patron_block",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "block_id",
+            "required": true,
+            "schema": {
+              "maximum": 2147483647,
+              "minimum": 1,
+              "title": "Block Id",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "path",
+            "name": "patron_id",
+            "required": true,
+            "schema": {
+              "maximum": 2147483647,
+              "minimum": 1,
+              "title": "Patron Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "Remove Patron Block",
+        "tags": [
+          "patrons"
+        ]
+      }
+    },
+    "/api/patron-records/{patron_id}/blocks/{block_id}/lift": {
+      "post": {
+        "description": "Lift a block: it ends now and stays on the record, saying when and by whom (ticket 851, Q407).\n\n**Any member in library mode**, as places one: the desk is where it is\nsettled. **Stamped, never deleted**, so the record keeps who ended a\nblock an admin placed. A block lifted already keeps its first stamp and\nis answered as it stands, so a second press changes nothing.",
+        "operationId": "lift_patron_block",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "block_id",
+            "required": true,
+            "schema": {
+              "maximum": 2147483647,
+              "minimum": 1,
+              "title": "Block Id",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "path",
+            "name": "patron_id",
+            "required": true,
+            "schema": {
+              "maximum": 2147483647,
+              "minimum": 1,
+              "title": "Patron Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PatronBlockOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "Lift Patron Block",
+        "tags": [
+          "patrons"
+        ]
+      }
+    },
     "/api/patron-records/{patron_id}/export": {
       "get": {
-        "description": "What this application holds about one patron, as a JSON file, for a right of access request (Q133).\n\nAdmin only. The register's record with contact and account, every loan\nretention keeps, every fee with its settlements, every receipt, refund and\nloan request, every pickup and hold, every title on their private list,\nevery typed card request refused, the\naccount's sessions and codes, the years\nthe patron borrowed in, every notice mailed to them, every report of a\nproblem with a record not yet done, every title they suggested the library\nbuy, and every staff note; the file's `left_out` says\nwhat it does not carry and why. Each loan, each fee on one, each loan\nrequest, each pickup and each hold is titled even where the copy is\nanother member's private book (Q234, Q238).\nNamed by id and date, never by the patron, and never cached.",
+        "description": "What this application holds about one patron, as a JSON file, for a right of access request (Q133).\n\nAdmin only. The register's record with contact and account, every loan\nretention keeps, every fee with its settlements, every receipt, refund and\nloan request, every pickup and hold, every title on their private list,\nevery typed card request refused, the\naccount's sessions and codes, the years\nthe patron borrowed in, every notice mailed to them, every report of a\nproblem with a record not yet done, every title they suggested the library\nbuy, every block with its reason, and every staff note; the file's `left_out` says\nwhat it does not carry and why. Each loan, each fee on one, each loan\nrequest, each pickup and each hold is titled even where the copy is\nanother member's private book (Q234, Q238).\nNamed by id and date, never by the patron, and never cached.",
         "operationId": "export_patron",
         "parameters": [
           {
@@ -48477,7 +49549,7 @@
     },
     "/api/patron/requests": {
       "post": {
-        "description": "Ask for a title to be put aside at the desk, or to wait in its queue, from home or at a Lectern.\n\nThe copy named is how the patron found the title; the library puts aside\nthe first copy in by shelf that a patron may borrow\n(`circulation.copy_to_put_aside`), as a `patron` pickup the fetch inbox\nreads (Q33, Q51). **Where every copy is out the patron joins the title's\nqueue** (ticket 843, Q179), and the answer is `outcome: \"hold\"` with\ntheir place in it. 429 past the patron's hourly asks\n(`ratelimit.PATRON_REQUEST_LIMIT`), counted first. 404 for a copy the\npublic catalogue does not show, for every reason, an unpublished\ncatalogue included, as `routers/public.get_public_book` answers. 409 with\na `code` otherwise: `card_expired`, `fee_blocked`, `already_has_it`,\n`request_limit` and `already_requested` from `circulation.may_file`,\nwhich every patron's door asks; `not_holdable` for a title no copy of\nwhich may be lent; and `no_copy_in` where a copy was taken by another\nrequest at the same moment. The filing is `circulation.file_request`'s,\nwhich the card typed at a Lectern shares.",
+        "description": "Ask for a title to be put aside at the desk, or to wait in its queue, from home or at a Lectern.\n\nThe copy named is how the patron found the title; the library puts aside\nthe first copy in by shelf that a patron may borrow\n(`circulation.copy_to_put_aside`), as a `patron` pickup the fetch inbox\nreads (Q33, Q51). **Where every copy is out the patron joins the title's\nqueue** (ticket 843, Q179), and the answer is `outcome: \"hold\"` with\ntheir place in it. 429 past the patron's hourly asks\n(`ratelimit.PATRON_REQUEST_LIMIT`), counted first. 404 for a copy the\npublic catalogue does not show, for every reason, an unpublished\ncatalogue included, as `routers/public.get_public_book` answers. 409 with\na `code` otherwise: `card_expired`, `patron_blocked`, `fee_blocked`, `already_has_it`,\n`request_limit` and `already_requested` from `circulation.may_file`,\nwhich every patron's door asks; `not_holdable` for a title no copy of\nwhich may be lent; and `no_copy_in` where a copy was taken by another\nrequest at the same moment. The filing is `circulation.file_request`'s,\nwhich the card typed at a Lectern shares.",
         "operationId": "patron_request",
         "requestBody": {
           "content": {
@@ -48704,7 +49776,7 @@
     },
     "/api/patron/sign-in": {
       "post": {
-        "description": "Sign a patron in with their username and password.\n\n401 with one body for every failure; 429 for a name resting or held, said of\na name whether or not an account holds it, for the name and address's own\nminute (`ratelimit.LOGIN_LIMIT`, keyed apart from a member's), and for an\naddress past its hourly failures over every name\n(`ratelimit.PATRON_SIGN_IN_FAILURE_LIMIT`). Never reaches\n`auth_backends.authenticate`: a patron account is held here in every mode.\n\nAt a Lectern its own token travels beside the sign in (`auth.LECTERN_HEADER`):\nthe session is bound to that Lectern and counted there, and its sign in\nrests past `patron_access.LECTERN_REST_AFTER` failures in an hour (429).",
+        "description": "Sign a patron in with their username and password.\n\n401 with one body for every failure; 429 for a name resting or held, said of\na name whether or not an account holds it, for the name and address's own\nminute (`ratelimit.LOGIN_LIMIT`, keyed apart from a member's), and for an\naddress past its hourly failures over every name\n(`ratelimit.PATRON_SIGN_IN_FAILURE_LIMIT`). Never reaches\n`auth_backends.authenticate`: a patron account is held here in every mode.\n\nAt a Lectern its own token travels beside the sign in (`auth.LECTERN_HEADER`):\nthe session is bound to that Lectern and counted there, and its sign in\nrests past `patron_access.LECTERN_REST_AFTER` failures in an hour (429).\n\n403 for a patron the lifecycle locked (ticket 875), said only after the\nright password.",
         "operationId": "patron_sign_in",
         "requestBody": {
           "content": {
@@ -48736,6 +49808,16 @@
               }
             },
             "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Forbidden"
           },
           "404": {
             "content": {
@@ -50433,6 +51515,86 @@
           }
         ],
         "summary": "Invite Patron",
+        "tags": [
+          "patrons"
+        ]
+      }
+    },
+    "/api/patrons/{patron_id}/lock": {
+      "delete": {
+        "description": "Lift the lock the patron lifecycle set (ticket 875): the patron may sign\nin again, and their lapse counts afresh from now (`lifecycle.unlock`).\nAnswers the record. On a patron not locked it only restarts the lapse.\n**409** on an anonymised patron: nobody is left to unlock, and the stamp\nwould only put off the row's deletion.",
+        "operationId": "unlock_patron",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "patron_id",
+            "required": true,
+            "schema": {
+              "maximum": 2147483647,
+              "minimum": 1,
+              "title": "Patron Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PatronOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "Unlock Patron",
         "tags": [
           "patrons"
         ]
@@ -53313,7 +54475,7 @@
         ]
       },
       "put": {
-        "description": "Apply a partial update.\n\nOnly fields actually present are written. That is what lets the admin form\nsubmit without the API key: the browser never received the real value, so\nsending the field back would blank it.",
+        "description": "Apply a partial update.\n\nOnly fields actually present are written. That is what lets the admin form\nsubmit without the API key: the browser never received the real value, so\nsending the field back would blank it.\n\n**Switching the patron lifecycle on, or shortening a stage while it is\non, is refused with a 409 carrying `code: lifecycle_unconfirmed`, the\n`count` of patrons it would change now and each stage's in `counts`**,\nuntil it is sent again with that count as `patron_lifecycle_confirm_count`.",
         "operationId": "update_settings",
         "requestBody": {
           "content": {

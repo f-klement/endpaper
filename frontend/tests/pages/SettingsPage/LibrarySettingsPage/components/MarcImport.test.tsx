@@ -111,6 +111,20 @@ describe("MarcImport", () => {
     expect(screen.getByText(/4 are already on this shelf/)).toBeInTheDocument();
   });
 
+  it("says before the write how many items the records name", () => {
+    renderMarc({ preview: preview({ items: 3 }) });
+    expect(
+      screen.getByText(/3 items are named in the records/),
+    ).toBeInTheDocument();
+  });
+
+  it("says how many items were past the cap and not added", () => {
+    renderMarc({ result: outcome({ copies_over_the_cap: 2 }) });
+    expect(
+      screen.getByText(/2 items were not added, because they are past/),
+    ).toBeInTheDocument();
+  });
+
   it("does not mention what is already held when nothing is", () => {
     // A zero here reads as a warning about nothing, on the screen whose job is
     // to warn about something.
@@ -274,6 +288,48 @@ describe("MarcImport", () => {
     expect(
       screen.getByText(
         "1 description was left as it was: it belongs to a private copy of yours whose description is shared with copies other members can see. Change it from a public copy, where there is one.",
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it("says how many copies the file's items added", () => {
+    renderMarc({ result: outcome({ copies_added: 3 }) });
+    expect(
+      screen.getByText(/3 copies were added from the file's items/),
+    ).toBeInTheDocument();
+  });
+
+  it("lists each barcode another copy already carries", () => {
+    renderMarc({
+      result: outcome({
+        copies_refused: 2,
+        copies_refused_barcodes: ["K-12", "K-13"],
+      }),
+    });
+    expect(
+      screen.getByText(/2 items were not added, because another copy/),
+    ).toBeInTheDocument();
+    expect(
+      screen.getAllByRole("listitem").map((item) => item.textContent),
+    ).toEqual(["K-12", "K-13"]);
+  });
+
+  it("lists each barcode it dropped, so those copies can be labelled again", () => {
+    renderMarc({
+      result: outcome({
+        barcodes_dropped: 1,
+        dropped_barcodes: ["9780552152976"],
+      }),
+    });
+    expect(screen.getByText(/Label them again/)).toBeInTheDocument();
+    expect(screen.getByRole("listitem")).toHaveTextContent("9780552152976");
+  });
+
+  it("says in the singular that one item of a held book was not added", () => {
+    renderMarc({ result: outcome({ copies_not_added: 1 }) });
+    expect(
+      screen.getByText(
+        "1 item of a book already in the catalogue carries no barcode, so it was not added: importing the file again would have added it twice.",
       ),
     ).toBeInTheDocument();
   });

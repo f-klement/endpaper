@@ -3068,11 +3068,22 @@ def _run_purge(purge: Purge) -> bool:
     no purge may stop another, the prune or the next digest. What goes is the
     purge's own.
     """
+    with SessionLocal() as db:
+        return run_purge(db, purge, datetime.now(UTC).replace(tzinfo=None))
+
+
+def run_purge(db: Session, purge: Purge, now: datetime) -> bool:
+    """Run one purge on `db` and commit it, and say whether it succeeded.
+
+    **Never raises**: a failure is logged as the ticker logs one, by type and
+    frames and never a driver's message, and left for the caller to roll
+    back. The prune route runs the patron lifecycle through it after its own
+    commit (ticket 875), so a lifecycle failure undoes none of the prunes.
+    """
     name = f"{purge.__module__}.{purge.__qualname__}"
     try:
-        with SessionLocal() as db:
-            purge(db, datetime.now(UTC).replace(tzinfo=None))
-            db.commit()
+        purge(db, now)
+        db.commit()
     except errors.DATABASE_ERRORS as error:
         return _database_failed(name, error)
     except Exception as error:

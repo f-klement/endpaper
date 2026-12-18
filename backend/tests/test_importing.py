@@ -71,6 +71,7 @@ from models import (
     MAX_ONLINE_LINKS_PER_BOOK,
     TITLE_MAX,
     Book,
+    Harvest,
     Note,
     OnlineLink,
     PrintJob,
@@ -550,6 +551,21 @@ class TestAPrivateMatchKeepsTheFileOutOfASharedDescription:
         db.refresh(book)
 
         assert (book.publisher, result.descriptions_withheld) == (None, 1)
+
+    def test_a_marc_match_gains_none_of_the_records_items(self, db, member, other):
+        """A further copy would be a sibling sharing that description."""
+        self._shared(db, member, other)
+
+        result = MarcImport.for_member(db, member.id).apply(
+            marc.ParsedMarc(
+                records=(Record(source="marc", title="Dune", isbn=self.ISBN),),
+                skipped=0,
+                holdings=((marc.Holding(None, piece_designation="K-12"),),),
+            )
+        )
+
+        assert (result.copies_withheld, result.copies_added) == (1, 0)
+        assert db.query(Book).count() == 2
 
     def test_an_opds_match_leaves_the_shared_description_alone_and_counts_it(self, db, member, other):
         book = self._shared(db, member, other)
@@ -1749,6 +1765,37 @@ class TestTheSpine:
         assert book is matched
         assert filled == [matched]
         assert (tally.matched, tally.created) == (1, 0)
+
+    def test_a_further_copy_of_a_book_this_run_never_settled_is_refused(self):
+        """A further copy shares its Book's description and privacy, so one of a
+        Book the spine never refused or admitted would go round the rule."""
+        with pytest.raises(ValueError, match="not settled"):
+            _settle_one(
+                importing._FurtherCopy(7),
+                importing._Tally(),
+                load=_refuse_to_load,
+                unmatched_title="Small Gods",
+                create=_refuse_to_create,
+                fill_gaps=_refuse_to_fill,
+                create_missing=True,
+            )
+
+    def test_a_further_copy_of_a_created_book_is_built_and_not_counted_as_created(self):
+        tally = importing._Tally(created=1, created_ids={7})
+        another = Book(title="Small Gods")
+
+        copy = _settle_one(
+            importing._FurtherCopy(7),
+            tally,
+            load=_refuse_to_load,
+            unmatched_title="Small Gods",
+            create=lambda: another,
+            fill_gaps=_refuse_to_fill,
+            create_missing=True,
+        )
+
+        assert copy is another
+        assert tally.created == 1
 
 
 #: Each importer applying one record that names Small Gods, as a session and a
@@ -3608,3 +3655,28 @@ class TestAnImportIsLoggedAsItsMember:
         [done] = [r for r in records if r["event"] == "import.completed"]
         assert (done["job"], done["member_id"], done["created"]) == ("import.csv", member.id, 1)
         assert "Zoltranine" not in json.dumps(records)
+
+
+class TestAHarvestReadsNoItems:
+    """What a harvest creates is nobody's, and a repository's items are another
+    library's stock (`importing._Creating.items`)."""
+
+    def test_a_harvested_record_naming_an_item_makes_no_copy(self, db, member):
+        run = Harvest(base_url="http://10.0.9.9/oai", metadata_prefix="marcxml")
+        db.add(run)
+        db.flush()
+
+        result = MarcImport.for_harvest(db, member.id, run).apply(
+            marc.ParsedMarc(
+                records=(Record(source="marc", title="Dune"),),
+                skipped=0,
+                holdings=((marc.Holding(None, piece_designation="K-12"),),),
+            )
+        )
+
+        book = db.query(Book).one()
+        assert (book.ownership, book.existing_number, result.copies_added) == (
+            OwnershipStatus.UNKNOWN,
+            None,
+            0,
+        )

@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Final, cast
 
-from sqlalchemy import String, bindparam, create_engine, event, exc, text
+from sqlalchemy import Select, String, bindparam, create_engine, event, exc, text
 from sqlalchemy.engine import Engine, ExceptionContext, make_url
 from sqlalchemy.engine.default import DefaultDialect
 from sqlalchemy.ext.compiler import compiles
@@ -790,6 +790,19 @@ def hold_instances(db: Session, instance_ids: Collection[int] = (), book_ids: Co
     """
     if (instance_ids or book_ids) and db.get_bind().dialect.name == "postgresql":
         _rows(db, _HOLD_INSTANCES, instances=sorted(instance_ids), books=sorted(book_ids))
+
+
+def hold_the_chosen(db: Session, chosen: Select[int]) -> list[int]:
+    """The ids `chosen` answers, each row held until this transaction ends.
+
+    For the patron lifecycle's tick (`lifecycle._lapsed`): the statement that
+    chooses the rows locks them, so no write lands between the choice and the
+    lock. **Patrons, not Books**: outside the one lock order of
+    `hold_book_ceilings`, since the tick locks no instance and no item.
+    `FOR UPDATE` on Postgres, taken in the statement's own order; SQLite drops
+    it and serialises writers whole.
+    """
+    return list(db.scalars(chosen.with_for_update()))
 
 
 def _rows(db: Session, statement: str, **ids: list[int]) -> list[tuple[Any, ...]]:

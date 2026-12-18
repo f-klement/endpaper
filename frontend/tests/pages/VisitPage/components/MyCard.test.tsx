@@ -86,6 +86,7 @@ beforeEach(() => {
           request_limit: null,
           refused_requests: [],
           paid_by_others: [],
+          restriction: null,
         },
       },
       "GET",

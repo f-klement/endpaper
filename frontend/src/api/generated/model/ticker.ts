@@ -29,4 +29,5 @@ export const Ticker = {
   reports: "reports",
   tallies: "tallies",
   printing: "printing",
+  lifecycle: "lifecycle",
 } as const;

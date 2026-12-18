@@ -41,6 +41,11 @@ class LoanCreate(BaseModel):
     #: about the loan, and a library that lends a never-lent book to a
     #: sibling has not changed its mind about lending it to anybody else.
     acknowledge_not_lendable: bool = False
+    #: "I see it is damaged; lend it anyway." The one way past a copy whose
+    #: condition is DAMAGED, which is a 409 `damaged` without it (ticket 853,
+    #: owner Q392: warned and confirmed, never refused). Not stored, for the
+    #: reason `acknowledge_not_lendable` is not.
+    acknowledge_damaged: bool = False
     #: "Lend it past the borrower's loan limit." An admin's alone, in their own
     #: session: a member or a station sending it is refused 403 whether or not
     #: the borrower is at the limit, so a member never passes their own (design

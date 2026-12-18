@@ -321,6 +321,7 @@ function isNotFound(error: unknown): boolean {
  */
 export type RequestRefusal =
   | "card_expired"
+  | "patron_blocked"
   | "fee_blocked"
   | "request_limit"
   | "already_requested"
@@ -331,6 +332,7 @@ export type RequestRefusal =
 
 const REFUSAL_CODES: ReadonlySet<string> = new Set([
   "card_expired",
+  "patron_blocked",
   "fee_blocked",
   "request_limit",
   "already_requested",

@@ -14,7 +14,7 @@ import desk_holds
 import fees
 import patrons
 from database import engine
-from enums import FeeKind, FeePer, HoldState, PaymentMethod, PickupState, SettlementKind
+from enums import FeeKind, FeePer, HoldState, PatronBlockKind, PaymentMethod, PickupState, SettlementKind
 from models import (
     Book,
     BorrowerYear,
@@ -25,6 +25,7 @@ from models import (
     Loan,
     LoanRequest,
     Patron,
+    PatronBlock,
     PatronCategory,
     PatronField,
     PatronFieldValue,
@@ -249,6 +250,26 @@ class TestErase:
         db.commit()
 
         assert db.scalars(select(PatronNote.patron_id)).all() == [kept.id]
+
+    def test_their_blocks_go_with_them(self, db, lender):
+        patron = _patron(db, "C1", "Pat Lee")
+        kept = _patron(db, "C2", "Kim Ode")
+        for about in (patron, kept):
+            db.add(
+                PatronBlock(
+                    patron_id=about.id,
+                    kind=PatronBlockKind.MANUAL,
+                    reason="A reason.",
+                    placed_by_user_id=lender.id,
+                    placed_at=ERASED_AT,
+                )
+            )
+        db.commit()
+
+        patrons.erase(db, [patron.id], ERASED_AT)
+        db.commit()
+
+        assert db.scalars(select(PatronBlock.patron_id)).all() == [kept.id]
 
     def test_their_desk_hold_codes_go_with_them(self, db, lender):
         patron = _patron(db, "C1", "Pat Lee")
@@ -651,3 +672,18 @@ class TestEachPatronEventIsCounted:
         patrons.count_renewal(db, patron, date(2026, 12, 31), ERASED_AT)
 
         assert _tallied(db, "renewed_card") == []
+
+
+class TestAnonymise:
+    def test_a_child_of_an_anonymised_guarantor_keeps_their_record_and_stands_alone(self, db):
+        """Ticket 875, Q403: a guarantor anonymised names nobody, so the child answers for themselves."""
+        guarantor = _patron(db, "C1", "Lee")
+        child = _patron(db, "C2", "Roe")
+        child.guarantor_id = guarantor.id
+        db.commit()
+
+        patrons.anonymise(db, [guarantor.id], ERASED_AT)
+        db.commit()
+
+        kept = db.get(Patron, child.id)
+        assert (kept.surname, kept.card_number, kept.guarantor_id) == ("Roe", "C2", None)

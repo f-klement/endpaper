@@ -24,14 +24,17 @@ import {
   useDeskCheckout,
   useDeskLost,
   useDeskRenew,
+  useDeskBookDrop,
   useDeskReturn,
   useDeskUse,
 } from "../../api/generated/endpoints/loans/loans";
 import type {
   AccruedFeeOut,
+  BookDropOut,
   DeskCardOut,
   DeskCheckoutIn,
   DeskResultOut,
+  DeskReturnIn,
   HeldScanIn,
   RecordScanOut,
   PatronFeesOut,
@@ -50,6 +53,8 @@ export interface DeskRequest {
   /** The patron's card, read for a check out alone. */
   cardNumber: string;
   acknowledgeNotLendable?: boolean;
+  /** Sent after a 409 `damaged`: the lender saw the copy is damaged (ticket 853). */
+  acknowledgeDamaged?: boolean;
   /** Sent after a 409 `fees_due`: its own flag, as the server keeps it. */
   acknowledgeFeesDue?: boolean;
   /** An admin's acknowledgement of the patron's loan limit; a member's is refused. */
@@ -59,6 +64,11 @@ export interface DeskRequest {
    * for the patron's terms. The server holds it to their hard due date.
    */
   dueAt?: string | null;
+  /**
+   * The day a return is dated, as `YYYY-MM-DD`, from book drop mode (ticket
+   * 852), or none for now. The server holds it to the loan's start.
+   */
+  returnedOn?: string | null;
 }
 
 export interface UseDeskResult {
@@ -92,7 +102,7 @@ export function useDesk(): UseDeskResult {
   const using = useDeskUse(handlers);
   const mutations = [returning, renewing, lending, declaring, using];
   const send: Record<DeskMode, (request: DeskRequest) => void> = {
-    return: (request) => returning.mutate({ data: request.target }),
+    return: (request) => returning.mutate({ data: returnBody(request) }),
     renew: (request) => renewing.mutate({ data: request.target }),
     checkout: (request) => lending.mutate({ data: checkoutBody(request) }),
     lost: (request) => declaring.mutate({ data: request.target }),
@@ -121,10 +131,81 @@ function checkoutBody(request: DeskRequest): DeskCheckoutIn {
     ...request.target,
     card_number: request.cardNumber,
     acknowledge_not_lendable: request.acknowledgeNotLendable ?? false,
+    acknowledge_damaged: request.acknowledgeDamaged ?? false,
     acknowledge_fees_due: request.acknowledgeFeesDue ?? false,
     acknowledge_limit: request.acknowledgeLimit ?? false,
     ...(request.dueAt ? { due_at: request.dueAt } : {}),
   };
+}
+
+/** A return's body: the copy, and the day it is dated where book drop mode dates it. */
+function returnBody(request: DeskRequest): DeskReturnIn {
+  return {
+    ...request.target,
+    ...(request.returnedOn ? { returned_on: request.returnedOn } : {}),
+  };
+}
+
+export interface UseBookDropResult {
+  /** Whether returns are dated: turned on, and the server did not fail to answer. */
+  on: boolean;
+  /**
+   * The day returns are dated while on: the one picked, else the last open
+   * day; empty while off, and until the server has answered.
+   */
+  day: string;
+  /**
+   * On with no day yet, while the server has not answered: a return scanned
+   * now is refused at the desk rather than sent undated.
+   */
+  waiting: boolean;
+  /** The server failed to answer the day: the switch shows off, and says why. */
+  failed: boolean;
+  /** The days a return may be dated, once the server has answered. */
+  window: BookDropOut | undefined;
+  turn: (on: boolean) => void;
+  pick: (day: string) => void;
+}
+
+/**
+ * Book drop mode (ticket 852): every return dated to one earlier day, the
+ * last open day unless another is picked (owner, Q391). **Held by the page,
+ * not by a mode or a patron**, so it stays for the desk session: changing
+ * mode or letting go of a patron leaves it on. Asked of the server only once
+ * turned on, so a desk that never uses it reads nothing more. **Never on
+ * without a day**: until the day arrives a scan is refused (`waiting`), and
+ * once the read fails the switch shows off, so the screen never shows book
+ * drop on while a return goes out dated now. Turning it on again asks again.
+ */
+export function useBookDrop(): UseBookDropResult {
+  const [on, setOn] = useState(false);
+  const [picked, setPicked] = useState("");
+  // No refetch on reconnect: after a failed read the switch shows off, and a
+  // read succeeding on its own would turn book drop on and date returns back
+  // with nobody asking. `turn` asks again by hand.
+  const query = useDeskBookDrop({
+    query: { enabled: on, refetchOnReconnect: false },
+  });
+  const live = on && !query.isError;
+  const day = live ? bookDropDay(picked, query.data) : "";
+  return {
+    on: live,
+    day,
+    waiting: live && day === "",
+    failed: on && query.isError,
+    window: query.data,
+    turn: (next) => {
+      setOn(next);
+      setPicked("");
+      if (next && query.isError) void query.refetch();
+    },
+    pick: setPicked,
+  };
+}
+
+/** The day picked, else the last open day once the server answers, else none. */
+function bookDropDay(picked: string, window: BookDropOut | undefined): string {
+  return picked || (window?.day ?? "");
 }
 
 export interface UseCardReadResult {

@@ -7,6 +7,7 @@ import type {
 import { useTranslation } from "../../../../i18n";
 import {
   ConfirmRow,
+  CopiesImported,
   DescriptionsWithheld,
   FilePicker,
   ImportError,
@@ -129,6 +130,12 @@ function PreviewAndOptions({
   return (
     <>
       <ImportPreview preview={preview} />
+      {/* Before the write: each of these rows becomes an owned copy. */}
+      {(preview.items ?? 0) > 0 && (
+        <p className="text-xs text-paper-600 dark:text-paper-400">
+          {t("import.items", { count: preview.items ?? 0 })}
+        </p>
+      )}
 
       <label className="flex items-center gap-2 cursor-pointer">
         <input
@@ -215,6 +222,7 @@ function ImportResult({
         </p>
       )}
       <DescriptionsWithheld count={result.descriptions_withheld} />
+      <CopiesImported result={result} />
       <TitleList
         heading={t("import.unmatched")}
         titles={result.unmatched_titles}

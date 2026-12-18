@@ -28,6 +28,8 @@ import type {
   HTTPValidationError,
   PatronBatchEdit,
   PatronBatchOut,
+  PatronBlockIn,
+  PatronBlockOut,
   PatronCodeOut,
   PatronCreate,
   PatronExportOut,
@@ -321,6 +323,328 @@ export function useGetPatronRecord<
   return withQueryKey(query, queryOptions.queryKey);
 }
 
+export const getPlacePatronBlockUrl = (patronId: number) => {
+  return `/api/patron-records/${patronId}/blocks`;
+};
+
+/**
+ * Block a patron from borrowing, with a reason and a last day, null until lifted (ticket 851).
+ *
+ * **Any member in library mode may**, as they add a note: the desk is where
+ * the trouble is met, and `lift_patron_block` lifts it as easily. Never at
+ * a station: no `station_route` mark. The reason is staff's and never on the
+ * patron's screen; the message is what the patron reads at sign in. Every
+ * lend, hold and request for the patron is then a 409 `patron_blocked`
+ * (`routers/loans.py::_refuse_a_blocked_patron`, Q408). **422** for a last day
+ * before the library's today, a block that would never hold.
+ * @summary Place Patron Block
+ */
+export const placePatronBlock = async (
+  patronId: number,
+  patronBlockIn: PatronBlockIn,
+  options?: Parameters<typeof customFetch>[1],
+): Promise<PatronBlockOut> => {
+  return customFetch<PatronBlockOut>(getPlacePatronBlockUrl(patronId), {
+    ...options,
+    method: "POST",
+    headers: getHeaders(
+      { "Content-Type": "application/json" },
+      options?.headers,
+    ),
+    body: JSON.stringify(patronBlockIn),
+  });
+};
+
+export const getPlacePatronBlockMutationKey = () =>
+  ["placePatronBlock"] as const;
+
+export const getPlacePatronBlockMutationOptions = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof placePatronBlock>>,
+    TError,
+    PlacePatronBlockMutationVariables,
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof placePatronBlock>>,
+  TError,
+  PlacePatronBlockMutationVariables,
+  TContext
+> => {
+  const mutationKey = getPlacePatronBlockMutationKey();
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof placePatronBlock>>,
+    PlacePatronBlockMutationVariables
+  > = (props) => {
+    const { patronId, data } = props ?? {};
+
+    return placePatronBlock(patronId, data, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type PlacePatronBlockMutationResult = NonNullable<
+  Awaited<ReturnType<typeof placePatronBlock>>
+>;
+export type PlacePatronBlockMutationBody = PatronBlockIn;
+export type PlacePatronBlockMutationError = Refusal | HTTPValidationError;
+export type PlacePatronBlockMutationVariables = {
+  patronId: number;
+  data: PatronBlockIn;
+};
+
+/**
+ * Block a patron from borrowing, with a reason and a last day, null until lifted (ticket 851).
+ *
+ * **Any member in library mode may**, as they add a note: the desk is where
+ * the trouble is met, and `lift_patron_block` lifts it as easily. Never at
+ * a station: no `station_route` mark. The reason is staff's and never on the
+ * patron's screen; the message is what the patron reads at sign in. Every
+ * lend, hold and request for the patron is then a 409 `patron_blocked`
+ * (`routers/loans.py::_refuse_a_blocked_patron`, Q408). **422** for a last day
+ * before the library's today, a block that would never hold.
+ * @summary Place Patron Block
+ */
+export const usePlacePatronBlock = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(
+  options?: {
+    mutation?: UseMutationOptions<
+      Awaited<ReturnType<typeof placePatronBlock>>,
+      TError,
+      PlacePatronBlockMutationVariables,
+      TContext
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseMutationResult<
+  Awaited<ReturnType<typeof placePatronBlock>>,
+  TError,
+  PlacePatronBlockMutationVariables,
+  TContext
+> => {
+  return useMutation(getPlacePatronBlockMutationOptions(options), queryClient);
+};
+export const getRemovePatronBlockUrl = (patronId: number, blockId: number) => {
+  return `/api/patron-records/${patronId}/blocks/${blockId}`;
+};
+
+/**
+ * Delete a block off the record. Admin only, as a note (Q133, Q407).
+ *
+ * A member lifts one instead (`lift_patron_block`), which keeps the row.
+ * @summary Remove Patron Block
+ */
+export const removePatronBlock = async (
+  patronId: number,
+  blockId: number,
+  options?: Parameters<typeof customFetch>[1],
+): Promise<void> => {
+  return customFetch<void>(getRemovePatronBlockUrl(patronId, blockId), {
+    ...options,
+    method: "DELETE",
+  });
+};
+
+export const getRemovePatronBlockMutationKey = () =>
+  ["removePatronBlock"] as const;
+
+export const getRemovePatronBlockMutationOptions = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof removePatronBlock>>,
+    TError,
+    RemovePatronBlockMutationVariables,
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof removePatronBlock>>,
+  TError,
+  RemovePatronBlockMutationVariables,
+  TContext
+> => {
+  const mutationKey = getRemovePatronBlockMutationKey();
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof removePatronBlock>>,
+    RemovePatronBlockMutationVariables
+  > = (props) => {
+    const { patronId, blockId } = props ?? {};
+
+    return removePatronBlock(patronId, blockId, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type RemovePatronBlockMutationResult = NonNullable<
+  Awaited<ReturnType<typeof removePatronBlock>>
+>;
+
+export type RemovePatronBlockMutationError = Refusal | HTTPValidationError;
+export type RemovePatronBlockMutationVariables = {
+  patronId: number;
+  blockId: number;
+};
+
+/**
+ * Delete a block off the record. Admin only, as a note (Q133, Q407).
+ *
+ * A member lifts one instead (`lift_patron_block`), which keeps the row.
+ * @summary Remove Patron Block
+ */
+export const useRemovePatronBlock = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(
+  options?: {
+    mutation?: UseMutationOptions<
+      Awaited<ReturnType<typeof removePatronBlock>>,
+      TError,
+      RemovePatronBlockMutationVariables,
+      TContext
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseMutationResult<
+  Awaited<ReturnType<typeof removePatronBlock>>,
+  TError,
+  RemovePatronBlockMutationVariables,
+  TContext
+> => {
+  return useMutation(getRemovePatronBlockMutationOptions(options), queryClient);
+};
+export const getLiftPatronBlockUrl = (patronId: number, blockId: number) => {
+  return `/api/patron-records/${patronId}/blocks/${blockId}/lift`;
+};
+
+/**
+ * Lift a block: it ends now and stays on the record, saying when and by whom (ticket 851, Q407).
+ *
+ * **Any member in library mode**, as places one: the desk is where it is
+ * settled. **Stamped, never deleted**, so the record keeps who ended a
+ * block an admin placed. A block lifted already keeps its first stamp and
+ * is answered as it stands, so a second press changes nothing.
+ * @summary Lift Patron Block
+ */
+export const liftPatronBlock = async (
+  patronId: number,
+  blockId: number,
+  options?: Parameters<typeof customFetch>[1],
+): Promise<PatronBlockOut> => {
+  return customFetch<PatronBlockOut>(getLiftPatronBlockUrl(patronId, blockId), {
+    ...options,
+    method: "POST",
+  });
+};
+
+export const getLiftPatronBlockMutationKey = () => ["liftPatronBlock"] as const;
+
+export const getLiftPatronBlockMutationOptions = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof liftPatronBlock>>,
+    TError,
+    LiftPatronBlockMutationVariables,
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof liftPatronBlock>>,
+  TError,
+  LiftPatronBlockMutationVariables,
+  TContext
+> => {
+  const mutationKey = getLiftPatronBlockMutationKey();
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof liftPatronBlock>>,
+    LiftPatronBlockMutationVariables
+  > = (props) => {
+    const { patronId, blockId } = props ?? {};
+
+    return liftPatronBlock(patronId, blockId, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type LiftPatronBlockMutationResult = NonNullable<
+  Awaited<ReturnType<typeof liftPatronBlock>>
+>;
+
+export type LiftPatronBlockMutationError = Refusal | HTTPValidationError;
+export type LiftPatronBlockMutationVariables = {
+  patronId: number;
+  blockId: number;
+};
+
+/**
+ * Lift a block: it ends now and stays on the record, saying when and by whom (ticket 851, Q407).
+ *
+ * **Any member in library mode**, as places one: the desk is where it is
+ * settled. **Stamped, never deleted**, so the record keeps who ended a
+ * block an admin placed. A block lifted already keeps its first stamp and
+ * is answered as it stands, so a second press changes nothing.
+ * @summary Lift Patron Block
+ */
+export const useLiftPatronBlock = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(
+  options?: {
+    mutation?: UseMutationOptions<
+      Awaited<ReturnType<typeof liftPatronBlock>>,
+      TError,
+      LiftPatronBlockMutationVariables,
+      TContext
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseMutationResult<
+  Awaited<ReturnType<typeof liftPatronBlock>>,
+  TError,
+  LiftPatronBlockMutationVariables,
+  TContext
+> => {
+  return useMutation(getLiftPatronBlockMutationOptions(options), queryClient);
+};
 export const getExportPatronUrl = (patronId: number) => {
   return `/api/patron-records/${patronId}/export`;
 };
@@ -335,7 +659,7 @@ export const getExportPatronUrl = (patronId: number) => {
  * account's sessions and codes, the years
  * the patron borrowed in, every notice mailed to them, every report of a
  * problem with a record not yet done, every title they suggested the library
- * buy, and every staff note; the file's `left_out` says
+ * buy, every block with its reason, and every staff note; the file's `left_out` says
  * what it does not carry and why. Each loan, each fee on one, each loan
  * request, each pickup and each hold is titled even where the copy is
  * another member's private book (Q234, Q238).
@@ -403,7 +727,7 @@ export type ExportPatronQueryError = Refusal | HTTPValidationError;
  * account's sessions and codes, the years
  * the patron borrowed in, every notice mailed to them, every report of a
  * problem with a record not yet done, every title they suggested the library
- * buy, and every staff note; the file's `left_out` says
+ * buy, every block with its reason, and every staff note; the file's `left_out` says
  * what it does not carry and why. Each loan, each fee on one, each loan
  * request, each pickup and each hold is titled even where the copy is
  * another member's private book (Q234, Q238).
@@ -443,7 +767,7 @@ export function useExportPatron<
  * account's sessions and codes, the years
  * the patron borrowed in, every notice mailed to them, every report of a
  * problem with a record not yet done, every title they suggested the library
- * buy, and every staff note; the file's `left_out` says
+ * buy, every block with its reason, and every staff note; the file's `left_out` says
  * what it does not carry and why. Each loan, each fee on one, each loan
  * request, each pickup and each hold is titled even where the copy is
  * another member's private book (Q234, Q238).
@@ -483,7 +807,7 @@ export function useExportPatron<
  * account's sessions and codes, the years
  * the patron borrowed in, every notice mailed to them, every report of a
  * problem with a record not yet done, every title they suggested the library
- * buy, and every staff note; the file's `left_out` says
+ * buy, every block with its reason, and every staff note; the file's `left_out` says
  * what it does not carry and why. Each loan, each fee on one, each loan
  * request, each pickup and each hold is titled even where the copy is
  * another member's private book (Q234, Q238).
@@ -515,7 +839,7 @@ export function useExportPatron<
  * account's sessions and codes, the years
  * the patron borrowed in, every notice mailed to them, every report of a
  * problem with a record not yet done, every title they suggested the library
- * buy, and every staff note; the file's `left_out` says
+ * buy, every block with its reason, and every staff note; the file's `left_out` says
  * what it does not carry and why. Each loan, each fee on one, each loan
  * request, each pickup and each hold is titled even where the copy is
  * another member's private book (Q234, Q238).
@@ -3317,6 +3641,105 @@ export const useInvitePatron = <
   TContext
 > => {
   return useMutation(getInvitePatronMutationOptions(options), queryClient);
+};
+export const getUnlockPatronUrl = (patronId: number) => {
+  return `/api/patrons/${patronId}/lock`;
+};
+
+/**
+ * Lift the lock the patron lifecycle set (ticket 875): the patron may sign
+ * in again, and their lapse counts afresh from now (`lifecycle.unlock`).
+ * Answers the record. On a patron not locked it only restarts the lapse.
+ * **409** on an anonymised patron: nobody is left to unlock, and the stamp
+ * would only put off the row's deletion.
+ * @summary Unlock Patron
+ */
+export const unlockPatron = async (
+  patronId: number,
+  options?: Parameters<typeof customFetch>[1],
+): Promise<PatronOut> => {
+  return customFetch<PatronOut>(getUnlockPatronUrl(patronId), {
+    ...options,
+    method: "DELETE",
+  });
+};
+
+export const getUnlockPatronMutationKey = () => ["unlockPatron"] as const;
+
+export const getUnlockPatronMutationOptions = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof unlockPatron>>,
+    TError,
+    UnlockPatronMutationVariables,
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof unlockPatron>>,
+  TError,
+  UnlockPatronMutationVariables,
+  TContext
+> => {
+  const mutationKey = getUnlockPatronMutationKey();
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof unlockPatron>>,
+    UnlockPatronMutationVariables
+  > = (props) => {
+    const { patronId } = props ?? {};
+
+    return unlockPatron(patronId, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type UnlockPatronMutationResult = NonNullable<
+  Awaited<ReturnType<typeof unlockPatron>>
+>;
+
+export type UnlockPatronMutationError = Refusal | HTTPValidationError;
+export type UnlockPatronMutationVariables = { patronId: number };
+
+/**
+ * Lift the lock the patron lifecycle set (ticket 875): the patron may sign
+ * in again, and their lapse counts afresh from now (`lifecycle.unlock`).
+ * Answers the record. On a patron not locked it only restarts the lapse.
+ * **409** on an anonymised patron: nobody is left to unlock, and the stamp
+ * would only put off the row's deletion.
+ * @summary Unlock Patron
+ */
+export const useUnlockPatron = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(
+  options?: {
+    mutation?: UseMutationOptions<
+      Awaited<ReturnType<typeof unlockPatron>>,
+      TError,
+      UnlockPatronMutationVariables,
+      TContext
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseMutationResult<
+  Awaited<ReturnType<typeof unlockPatron>>,
+  TError,
+  UnlockPatronMutationVariables,
+  TContext
+> => {
+  return useMutation(getUnlockPatronMutationOptions(options), queryClient);
 };
 export const getSendPatronResetUrl = (patronId: number) => {
   return `/api/patrons/${patronId}/reset`;

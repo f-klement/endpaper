@@ -6,6 +6,7 @@ import type {
   PatronCardOut,
   PatronHoldOut,
   PatronNotices,
+  RestrictionOut,
 } from "../../../api/generated/model";
 import { ErrorState, Spinner } from "../../../components";
 import { useTranslation, type MessageKey, type Translate } from "../../../i18n";
@@ -69,6 +70,7 @@ export default function MyLoans({
   }
   return (
     <div className="space-y-5">
+      <Blocked card={card.card} />
       <Limits card={card.card} />
       <OnLoan card={card} loans={card.card.open} />
       <Waiting signedIn={signedIn} />
@@ -79,6 +81,45 @@ export default function MyLoans({
       {!atLectern && <Mails card={card} notices={card.card.notices} />}
     </div>
   );
+}
+
+/**
+ * The block stopping the patron borrowing (ticket 851), first, so the card
+ * says it before the desk does: until a last day, until lifted, or while loans
+ * are overdue, with the message staff gave them. Never the reason, which the
+ * server does not send.
+ */
+function Blocked({ card }: { card: PatronCardOut }) {
+  const { t, locale } = useTranslation();
+  const restriction = card.restriction;
+  if (restriction === null) return null;
+  return (
+    <div
+      role="status"
+      className="rounded-xl border border-danger-300 px-3 py-2"
+    >
+      <p className="text-sm font-medium text-danger-600">
+        {blockedText(restriction, t, locale)}
+      </p>
+      {restriction.message !== null && (
+        <p className="text-sm whitespace-pre-wrap break-words">
+          {t("patron.blocked.message", { message: restriction.message })}
+        </p>
+      )}
+    </div>
+  );
+}
+
+function blockedText(
+  restriction: RestrictionOut,
+  t: Translate,
+  locale: Locale,
+): string {
+  if (restriction.kind === "overdue") return t("patron.blocked.overdue");
+  if (restriction.ends_on === null) return t("patron.blocked.untilLifted");
+  return t("patron.blocked.until", {
+    date: longMonthDate(restriction.ends_on, locale),
+  });
 }
 
 /**

@@ -17,7 +17,7 @@ from enums import (
     Transport,
 )
 from models import HARVEST_BASE_URL_MAX
-from schemas.common import UtcDateTime
+from schemas.common import MAX_ROW_ID, UtcDateTime
 from targets import TIMEOUT_CEILING_SECONDS
 
 #: The longest library web address an admin may store. A link carries it, the
@@ -40,6 +40,12 @@ MAX_NOTICE_LEAD_DAYS = 30
 #: 1 because a cap of none refuses every pause; the ceiling is a year.
 MIN_HOLD_PAUSE_DAYS = 1
 MAX_HOLD_PAUSE_DAYS = 365
+
+#: How many months without a loan or a sign in each stage of the patron
+#: lifecycle waits for (ticket 875). A month is the shortest lapse a library
+#: means; twenty years is past any registration.
+MIN_LIFECYCLE_MONTHS = 1
+MAX_LIFECYCLE_MONTHS = 240
 
 #: How many hours a returned copy reads as being reshelved before it reads as
 #: on the shelf (ticket 859). 0 turns the state off; the ceiling is a week,
@@ -674,6 +680,15 @@ class SettingsOut(BaseModel):
     #: row, not the one in force**, as `headings_from_vocabulary` is.
     purchase_suggestions_enabled: bool = False
 
+    #: The patron lifecycle (ticket 875, owner Q400): whether a lapsed patron
+    #: is locked, anonymised and deleted, and after how many months with no
+    #: loan or sign in. **The stored row**, as `purchase_suggestions_enabled`
+    #: is; it runs only in library mode (`lifecycle.periods`).
+    patron_lifecycle_enabled: bool = False
+    patron_lock_months: int = Field(default=24, ge=MIN_LIFECYCLE_MONTHS, le=MAX_LIFECYCLE_MONTHS)
+    patron_anonymise_months: int = Field(default=30, ge=MIN_LIFECYCLE_MONTHS, le=MAX_LIFECYCLE_MONTHS)
+    patron_delete_months: int = Field(default=36, ge=MIN_LIFECYCLE_MONTHS, le=MAX_LIFECYCLE_MONTHS)
+
 
 class SourceCredentialIn(BaseModel):
     """A username and a password for one catalogue, on their way to being sealed.
@@ -933,6 +948,20 @@ class SettingsUpdate(BaseModel):
 
     #: Turns patrons' purchase suggestions on or off.
     purchase_suggestions_enabled: bool | None = None
+
+    #: The patron lifecycle. See `SettingsOut`.
+    patron_lifecycle_enabled: bool | None = None
+    patron_lock_months: int | None = Field(default=None, ge=MIN_LIFECYCLE_MONTHS, le=MAX_LIFECYCLE_MONTHS)
+    patron_anonymise_months: int | None = Field(
+        default=None, ge=MIN_LIFECYCLE_MONTHS, le=MAX_LIFECYCLE_MONTHS
+    )
+    patron_delete_months: int | None = Field(default=None, ge=MIN_LIFECYCLE_MONTHS, le=MAX_LIFECYCLE_MONTHS)
+    #: The count of patrons the admin was shown, needed to switch the lifecycle
+    #: on, or shorten a stage while on, where it would change any now, and
+    #: ignored otherwise: the settings route's `_refuse_an_unconfirmed_lifecycle`.
+    #: Never stored. Bounded by `MAX_ROW_ID`, since no count of rows can pass
+    #: the largest row id.
+    patron_lifecycle_confirm_count: int | None = Field(default=None, ge=0, le=MAX_ROW_ID)
 
     @field_validator("oai_admin_email")
     @classmethod

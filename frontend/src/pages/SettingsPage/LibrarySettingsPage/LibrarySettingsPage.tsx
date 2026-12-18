@@ -26,6 +26,7 @@ import LibraryProfileSection from "./components/LibraryProfileSection";
 import LibraryImport from "./components/LibraryImport";
 import MarcImport from "./components/MarcImport";
 import PatronFieldsSection from "./components/PatronFieldsSection";
+import PatronLifecycleSection from "./components/PatronLifecycleSection";
 import PatronValidationSection from "./components/PatronValidation";
 import StoreIdentifiersSection from "./components/StoreIdentifiersSection";
 import StoreImport from "./components/StoreImport";
@@ -505,6 +506,12 @@ function LibraryModeAdminSections({
         onSave={save}
       />
       <PatronValidationSection webAddress={settings.library_web_address} />
+      <PatronLifecycleSection
+        settings={settings}
+        isSaving={isSaving}
+        saveError={saveError}
+        onSave={save}
+      />
     </>
   );
 }

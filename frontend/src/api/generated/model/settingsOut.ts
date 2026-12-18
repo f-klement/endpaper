@@ -73,6 +73,22 @@ export interface SettingsOut {
   overdue_webhook_url?: string;
   /**
    * @minimum 1
+   * @maximum 240
+   */
+  patron_anonymise_months?: number;
+  /**
+   * @minimum 1
+   * @maximum 240
+   */
+  patron_delete_months?: number;
+  patron_lifecycle_enabled?: boolean;
+  /**
+   * @minimum 1
+   * @maximum 240
+   */
+  patron_lock_months?: number;
+  /**
+   * @minimum 1
    * @maximum 30
    */
   pickup_lapsing_lead_days?: number;

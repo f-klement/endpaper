@@ -2,7 +2,7 @@
 
 import contextlib
 from collections.abc import Callable, Container, Mapping
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from typing import Annotated, Any, Final, Literal, cast
 
 import anyio.from_thread
@@ -23,6 +23,7 @@ import config
 import desk_holds
 import fees
 import lending
+import lifecycle
 import notifications
 import patron_access
 import patrons
@@ -34,6 +35,7 @@ from auth import get_current_user, require_admin, station_route
 from database import hold_book_ceilings
 from dependencies import CurrentUser, DbSession, Paging, RowId, library_mode_only
 from enums import (
+    BookCondition,
     HoldSource,
     InboxSort,
     InboxTab,
@@ -105,7 +107,7 @@ from schemas import (
     UserOut,
 )
 from schemas.common import MAX_ROW_ID
-from schemas.desk import DeskLendIn
+from schemas.desk import BookDropOut, DeskLendIn, DeskReturnIn
 from schemas.loan import DeclareLostIn, DueDateIn, LostRunOut, ReplacementOut
 from schemas.patron_record import (
     AccruedFeeOut,
@@ -345,6 +347,12 @@ LOST: Final = "lost"
 #: 896): there is no copy to lend, only the vendor's link (owner Q209).
 LICENSED: Final = "licensed"
 
+#: The `detail.code` on the 409 a copy marked damaged answers with until the
+#: lend comes again with `acknowledge_damaged` (ticket 853, owner Q392): a
+#: warning the lender confirms, never a refusal. A code, as `NOT_LENDABLE`
+#: is, because every lending client branches on it to ask.
+DAMAGED: Final = "damaged"
+
 #: What each copy off the shelf is refused a loan with, at every lending door.
 _OFF_THE_SHELF: Final = {
     OwnershipStatus.WITHDRAWN: ("A withdrawn copy is not lent.", WITHDRAWN),
@@ -413,6 +421,11 @@ PAST_HARD_DUE_DATE: Final = "past_hard_due_date"
 #: at the same doors (`circulation.typed_before_today`; owner, Q387).
 DUE_IN_THE_PAST: Final = "due_in_the_past"
 
+#: The `type` of the 422 a desk return dated outside `circulation.book_drop`'s
+#: window answers with: more than `circulation.BACKDATE_DAYS` back, or after
+#: today (owner, Q391 of ticket 852).
+RETURNED_ON_OUT_OF_RANGE: Final = "returned_on_out_of_range"
+
 
 @router.post(
     "",
@@ -444,6 +457,9 @@ def create_loan(payload: LoanCreate, db: DbSession, current_user: CurrentUser) -
     between two people rather than a rule, and `happy` is a yes.
 
     The flag is not stored: see `LoanCreate.acknowledge_not_lendable`.
+
+    **A copy marked damaged asks the same way**, with `damaged` and
+    `acknowledge_damaged`, at every lending door (ticket 853, owner Q392).
 
     **A member's lend of a copy on an approval shelf answers 202** with the
     `LoanRequestOut` it filed, and lends nothing until an admin approves it.
@@ -487,6 +503,13 @@ def _lend(
     if _asks_an_admin(book, held, current_user):
         asked = payload.model_copy(update={"due_at": _requested_due(payload, terms, db, now)})
         return _file_request(book, asked, db, current_user, now)
+    # The due date's own refusals (a typed date on a reading room copy, one
+    # past the hard due date or before today) come first too.
+    due_at = _due_for(book, held, payload, terms, db, now)
+    # After every refusal and after a request is filed, so the damage is asked
+    # once, of whoever hands the copy over: a confirmation followed by a
+    # refusal, or by a request that lends nothing, would be asked again.
+    _warn_of_damage_unless_acknowledged(book, payload)
 
     loan = Loan(
         book_id=book.id,
@@ -494,7 +517,7 @@ def _lend(
         loaned_to_name=payload.loaned_to_name,
         loaned_to_patron_id=payload.loaned_to_patron_id,
         loaned_by_user_id=current_user.id,
-        due_at=_due_for(book, held, payload, terms, db, now),
+        due_at=due_at,
         lent_past_limit_by_user_id=current_user.id if passed else None,
         in_building=lending.is_reading_room(book),
     )
@@ -545,7 +568,9 @@ def _refuse_to_lend(
     terms = circulation.borrower_terms(
         db, payload.loaned_to_patron_id, payload.loaned_to_user_id, collection_id=book.collection_id
     )
-    # First, as the desk always refused it: a borrower at the limit gets the
+    # A block before the limit: it holds whatever the count, and whichever copy is scanned.
+    _refuse_a_blocked_patron(payload.loaned_to_patron_id, db, now)
+    # Then the limit, as the desk always refused it: a borrower at the limit gets the
     # same answer whichever copy is scanned.
     passed = _refuse_past_the_limit(payload, terms, db, current_user)
     # Before the digital check, since a licensed ebook is a file too and its
@@ -820,6 +845,43 @@ def _may_lend_to_patrons(db: Session, lender: User) -> bool:
     return lender.is_admin or settings_store.library_mode(db)
 
 
+def _refuse_a_blocked_patron(patron_id: int | None, db: Session, now: datetime) -> None:
+    """A 409 `patron_blocked` for a lend to a patron a block stops (ticket 851, Q390).
+
+    **No acknowledgement passes it, an admin's included**, unlike the fee
+    block: a stored block is a decision staff took and lift at the record,
+    and the overdue block ends when a book comes back. At every door that
+    lends to a patron, since `_refuse_to_lend` is the one each passes. The
+    message names no reason and no date: the counter screen faces the queue,
+    and the record says why.
+    """
+    if patron_id is None or circulation.restriction(db, patron_id, now) is None:
+        return
+    raise _blocked()
+
+
+def _refuse_a_blocked_place(patron_id: int, db: Session, now: datetime) -> None:
+    """A 409 `patron_blocked` for a hold placed for a patron a stored block holds (Q408).
+
+    **A stored block only**: the overdue count and the fee block refuse at
+    the lend, so the patron may wait in the queue and settle them by the
+    collection.
+    """
+    if circulation.stored_block(db, patron_id, now) is not None:
+        raise _blocked()
+
+
+def _blocked() -> HTTPException:
+    """The refusal of a blocked patron, naming no reason and no date."""
+    return HTTPException(
+        status_code=status.HTTP_409_CONFLICT,
+        detail={
+            "message": "This patron is blocked from borrowing. See their record.",
+            "code": PATRON_BLOCKED,
+        },
+    )
+
+
 def _refuse_restricted(book: Book) -> None:
     """Refuse a loan of a copy on a restricted shelf with a 409 no acknowledgement passes."""
     if lending.is_restricted(book):
@@ -925,6 +987,20 @@ def _refuse_unless_acknowledged(book: Book, payload: LoanCreate) -> None:
             detail={
                 "message": ("This book is not for loan. Send acknowledge_not_lendable to lend it anyway."),
                 "code": NOT_LENDABLE,
+            },
+        )
+
+
+def _warn_of_damage_unless_acknowledged(book: Book, payload: LoanCreate) -> None:
+    """A 409 `DAMAGED` for a lend of a copy marked damaged, unless the request
+    confirms it (ticket 853, owner Q392). Asked at every door, a station's
+    included: whoever lends the copy is the one who should look at it first."""
+    if book.condition == BookCondition.DAMAGED and not payload.acknowledge_damaged:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "message": "This copy is marked damaged. Send acknowledge_damaged to lend it anyway.",
+                "code": DAMAGED,
             },
         )
 
@@ -1096,6 +1172,7 @@ def run_lost(db: DbSession, current_user: Annotated[User, Depends(require_admin)
 NOT_OUT: Final = "not_out"
 LOAN_LIMIT: Final = "loan_limit"
 FEES_DUE: Final = "fees_due"
+PATRON_BLOCKED: Final = "patron_blocked"
 CARD_WITHDRAWN: Final = patrons.CARD_WITHDRAWN
 RETENTION_UNCONFIRMED: Final = "retention_unconfirmed"
 
@@ -1344,10 +1421,21 @@ def _held_for_out(pickup: Pickup, db: Session) -> HeldForOut:
     )
 
 
+@router.get("/desk/book-drop", response_model=BookDropOut)
+def desk_book_drop(db: DbSession, current_user: CurrentUser) -> BookDropOut:
+    """The days a desk return may be dated, and the one book drop mode starts on (ticket 852).
+
+    Read by any member's own session and **not by a station**, which may not
+    date a return (`_dated_back`, owner Q410).
+    """
+    window = circulation.book_drop(db, _now())
+    return BookDropOut(day=window.day, earliest=window.earliest, today=window.today)
+
+
 @router.post("/desk/return", response_model=DeskResultOut)
-@refuses(404)
+@refuses(403, 404)
 @station_route
-def desk_return(payload: DeskScanIn, db: DbSession, current_user: CurrentUser) -> DeskResultOut:
+def desk_return(payload: DeskReturnIn, db: DbSession, current_user: CurrentUser) -> DeskResultOut:
     """Take the scanned copy in: close its open loan, find it, or record a use.
 
     A shelf action, as `return_loan` is, so any member may do it, and it
@@ -1377,8 +1465,16 @@ def desk_return(payload: DeskScanIn, db: DbSession, current_user: CurrentUser) -
     (the same return scanned again), and a digital copy, since a file is
     never read at a table. A station reaches only a copy it sees here,
     since `_returnable` reads past it only for one that is out.
+
+    **Dated earlier by `returned_on`** (ticket 852): book drop mode's day or
+    one typed, by a member's own session and never a station (owner, Q391
+    and Q410), which answers 403 before it reads the copy. The loan closes at
+    that day's first moment, never before it began or was last renewed, and
+    the late fee and the late count both read it (`_give_back_at_the_desk`).
+    A lost copy found and a use recorded stay at now: neither closes a loan.
     """
     now = _now()
+    back = _dated_back(payload.returned_on, db, now)
     returnable = _returnable(payload, db, current_user)
     books = _applicable(returnable, db, out=True)
     if len(books) > 1:
@@ -1386,23 +1482,58 @@ def desk_return(payload: DeskScanIn, db: DbSession, current_user: CurrentUser) -
     if books[0].ownership == OwnershipStatus.LOST:
         return _find(books[0], db, now, current_user)
     if not lending.is_requested_not_lent(books[0]) and not _on_loan(books, db):
-        return _used_at_return(returnable, db, now, current_user)
-    held, _ = _give_back_at_the_desk(books[0], _open_loan_on(books[0], db), db, now)
+        return _used_at_return(returnable, db, (now, back), current_user)
+    held, _ = _give_back_at_the_desk(books[0], _open_loan_on(books[0], db), db, now, back=back)
     return _came_in("done", books[0], held, db, now)
 
 
-def _used_at_return(returnable: list[Book], db: Session, now: datetime, viewer: User) -> DeskResultOut:
+def _dated_back(day: date | None, db: Session, now: datetime) -> datetime:
+    """When a desk return came back: `now`, or the first moment of the day it
+    was dated (`circulation.returned_moment`), else 422
+    `RETURNED_ON_OUT_OF_RANGE`, shaped as the validation error it is.
+
+    **A station is refused a dated return** (owner, Q410 of ticket 852): at a
+    self service station the borrower holds the scanner, and dating their
+    own late book back would erase its fee and its late count."""
+    if day is None:
+        return now
+    if joined_station(db) is not None:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="A self service station returns a book now; only a desk session dates it earlier.",
+        )
+    moment = circulation.returned_moment(db, day, now)
+    if moment is None:
+        raise RequestValidationError(
+            [
+                {
+                    "type": RETURNED_ON_OUT_OF_RANGE,
+                    "loc": ("body", "returned_on"),
+                    "msg": f"A return is dated today or up to {circulation.BACKDATE_DAYS} days back.",
+                }
+            ]
+        )
+    return moment
+
+
+def _used_at_return(
+    returnable: list[Book], db: Session, clock: tuple[datetime, datetime], viewer: User
+) -> DeskResultOut:
     """A return scan of a copy on the shelf, as `desk_return` says. Commits.
+
+    `clock` is now and the moment the return is dated, which is now unless
+    the desk dated it earlier.
 
     **Captured as every return is**, so a copy a patron's hold waits for goes
     to the hold shelf rather than back to its own. **A copy a live pickup
     holds is no use**: counted, the desk would be told to reshelve the
     patron's copy, which the first scan of a return answered `held` for.
     """
+    now = clock[0]
     books = _on_the_shelf(returnable, db)
     if len(books) > 1:
         return _choose(books, db, now)
-    if _held_or_just_back(books[0], db, now, viewer):
+    if _held_or_just_back(books[0], db, clock, viewer):
         raise _not_out()
     tallies.count_copy(db, tallies.Measure.USED_HERE, books[0], now)
     held = lending.capture(db, books[0], now, library_today=circulation.library_today(db, now))
@@ -1410,27 +1541,50 @@ def _used_at_return(returnable: list[Book], db: Session, now: datetime, viewer: 
     return _came_in("used", books[0], held, db, now)
 
 
-def _held_or_just_back(book: Book, db: Session, now: datetime, viewer: User) -> bool:
-    """Whether a live pickup holds `book`, or a loan of it came back within `_RESCAN_WINDOW`.
+def _held_or_just_back(book: Book, db: Session, clock: tuple[datetime, datetime], viewer: User) -> bool:
+    """Whether a live pickup holds `book`, or a loan of it came back within
+    `_RESCAN_WINDOW` before now or before the moment this return is dated.
 
-    The loan is read through `Loans.seen_by` the viewer, who saw `book`
-    through the Shelf, so this reads nothing a station may not.
+    **Before the dated moment too**: a return dated to yesterday closed its
+    loan yesterday, so the rescan of a copy just taken in from the book drop
+    is the same return rather than a use. **Only before it**, not every loan
+    back since it: a copy returned at the counter between the dated day and
+    now is on the shelf, and its scan records a use. A dated return held to
+    the loan's start closes between the two and is not seen, so its rescan
+    is a use. `clock` is as `_used_at_return` takes it. The loan is read
+    through `Loans.seen_by` the viewer, who saw `book` through the Shelf, so
+    this reads nothing a station may not.
     """
+    now, back = clock
     if lending.live_pickups_on(db, [book.id], now):
         return True
-    return Loans.seen_by(db, viewer.id).back_since(now - _RESCAN_WINDOW).holds_a_loan_of(book.id)
+    seen = Loans.seen_by(db, viewer.id)
+    return any(
+        seen.back_since(moment - _RESCAN_WINDOW, until=moment).holds_a_loan_of(book.id)
+        for moment in {now, back}
+    )
 
 
 def _give_back_at_the_desk(
-    book: Book, loan: Loan, db: Session, now: datetime
+    book: Book, loan: Loan, db: Session, now: datetime, *, back: datetime
 ) -> tuple[Pickup | None, Fee | None]:
     """Close `loan` on `book` at the desk and commit: the pickup a waiting
-    patron's queue put it aside for, and the fee the return charged, each if any."""
+    patron's queue put it aside for, and the fee the return charged, each if any.
+
+    **Closed at `back`**, now or the moment the desk dated the return, held
+    to the loan's start (owner, Q391 of ticket 852) and to its last renewal,
+    whose frozen fee would otherwise stand for days the book was already
+    back, and never past now, so a `loaned_at` a restore put ahead of the
+    clock leaves an undated return at now. The fee and the late count read
+    the day the book came back rather than the day it was scanned.
+    """
+    began = max(loan.loaned_at, loan.renewed_at or loan.loaned_at)
+    back = min(max(back, began), now)
     # Frozen before the return: `give_back` takes a patron who asked to be
     # forgotten off the loan, and `fees.freeze` charges nobody on a loan that
     # names none, so after it their late return would owe nothing.
-    fee = fees.freeze(db, loan, now)
-    lending.give_back(db, loan, now, _door(db, LoanDoor.DESK))
+    fee = fees.freeze(db, loan, now, until=back)
+    lending.give_back(db, loan, now, _door(db, LoanDoor.DESK), back=back)
     held = lending.capture(db, book, now, library_today=circulation.library_today(db, now))
     db.commit()
     return held, fee
@@ -1607,7 +1761,8 @@ def desk_checkout(
     a reserved or an approval shelf outright, as `_refuse_reserved_at_a_station`
     and `_refuse_approval_at_a_station` say. A
     balance at the fee limit is a 409 `fees_due` until the same request comes
-    again with `acknowledge_fees_due`, as `_refuse_fees_due` says. A due date
+    again with `acknowledge_fees_due`, as `_refuse_fees_due` says; a blocked
+    patron is a 409 `patron_blocked` nothing passes (`_refuse_a_blocked_patron`). A due date
     past the patron's hard due date is shortened to it (`circulation.capped`),
     and `at_hard_due_date` says so. A date the lender picked (`due_at`, ticket
     857) takes the place of the terms' period, held to that date as `_desk_due` says.
@@ -1649,6 +1804,7 @@ def _lend_at_the_desk(
         loaned_to_patron_id=patron_id,
         due_at=_desk_due(book, requested, current, payload.due_at, db, now),
         acknowledge_not_lendable=payload.acknowledge_not_lendable,
+        acknowledge_damaged=payload.acknowledge_damaged,
         acknowledge_limit=payload.acknowledge_limit,
     )
     return _lend(book, loan, db, current_user, now, LoanDoor.DESK)
@@ -1870,7 +2026,7 @@ def _returned_on_the_record(books: list[Book], patron_id: int, db: Session, now:
     """Return this patron's one copy of `books`, or ask which, with the fee the return charged."""
     if len(books) > 1:
         return RecordScanOut(outcome="choose", copies=serialisation.desk_copies(books, db, now))
-    held, fee = _give_back_at_the_desk(books[0], _open_loan_on(books[0], db), db, now)
+    held, fee = _give_back_at_the_desk(books[0], _open_loan_on(books[0], db), db, now, back=now)
     copies = serialisation.desk_copies(books, db, now)
     accrued = None
     if fee is not None:
@@ -2506,6 +2662,7 @@ def _rule_out(terms: circulation.Rule) -> LoanRuleIn:
         pickup_hold_days=terms.pickup_hold_days,
         renew_not_before_days=terms.renew_not_before_days,
         hard_due_on=terms.hard_due_on,
+        overdue_block_at=terms.overdue_block_at,
     )
 
 
@@ -2518,6 +2675,7 @@ def _rule_in(payload: LoanRuleIn) -> circulation.Rule:
         pickup_hold_days=payload.pickup_hold_days,
         renew_not_before_days=payload.renew_not_before_days,
         hard_due_on=payload.hard_due_on,
+        overdue_block_at=payload.overdue_block_at,
     )
 
 
@@ -2842,6 +3000,12 @@ def prune_loans(db: DbSession, current_user: AdminUser) -> PruneOut:
     # Outside the docstring, which the committed API schema carries.
     printing.purge(db, at)
     db.commit()
+    # The lapsed patrons locked, anonymised and deleted as on the ticker (ticket
+    # 875), so a cron deployment with the lifecycle on runs it too. **After the
+    # commit and apart**: a failure there is logged and rolled back alone, and
+    # never undoes the prunes above.
+    if not notifications.run_purge(db, lifecycle.run, at):
+        db.rollback()
     # And the print ticker's pass, so batches are released and an outage told
     # there too; without it a batched job waits for ever. Awaited on the loop
     # from this worker thread, as the ticker awaits it; it never raises, so a
@@ -3207,7 +3371,8 @@ def place_hold(payload: HoldCreate, db: DbSession, current_user: CurrentUser) ->
     `lending.HoldRefused`'s code for a title no copy of which may be lent,
     a patron who has it out or put aside or already waits, and a patron at
     `max_open_requests`, which an admin passes with `override_limit`,
-    leaving their id on the hold.
+    leaving their id on the hold. 409 `patron_blocked` for a patron a stored
+    block holds (`_refuse_a_blocked_place`, Q408), which nothing passes.
     """
     book = Shelf.seen_by(db, current_user.id).where(Book.id == payload.book_id).first()
     if book is None:
@@ -3217,6 +3382,7 @@ def place_hold(payload: HoldCreate, db: DbSession, current_user: CurrentUser) ->
     if payload.override_limit and not current_user.is_admin:
         raise HTTPException(status_code=403, detail="Only an admin places a hold past the limit.")
     now = _now()
+    _refuse_a_blocked_place(payload.patron_id, db, now)
     placed = _placed(db, book.instance_id, _placing(payload, db, current_user), now)
     db.commit()
     if isinstance(placed, Pickup):

@@ -23,6 +23,7 @@ from enums import (
     FeePer,
     OverdueSender,
     OwnershipStatus,
+    PatronBlockKind,
     PaymentMethod,
     RefusedRequestReason,
     SettingKey,
@@ -36,6 +37,7 @@ from models import (
     Loan,
     LoanRule,
     Patron,
+    PatronBlock,
     PatronCategory,
     PatronMessage,
     Receipt,
@@ -1446,3 +1448,158 @@ class TestARefusedTypedCardRequest:
         db.commit()
 
         assert [row.sent_at for row in db.query(PatronMessage)] == [NOW - timedelta(days=29)]
+
+
+class TestTheRestrictionInForce:
+    """`circulation.restriction`: the stored block reaching furthest, else the
+    overdue count at the category's `overdue_block_at` (ticket 851, Q390)."""
+
+    @staticmethod
+    def _patron(db) -> int:
+        patron = Patron(card_number="B1", surname="Lee")
+        db.add(patron)
+        db.commit()
+        return patron.id
+
+    @staticmethod
+    def _block(db, patron_id: int, ends_on: date | None, message: str) -> None:
+        db.add(
+            PatronBlock(
+                patron_id=patron_id,
+                kind=PatronBlockKind.MANUAL,
+                reason="Why",
+                message=message,
+                ends_on=ends_on,
+                placed_at=NOW,
+            )
+        )
+        db.commit()
+
+    @staticmethod
+    def _named(db, patron_id: int) -> circulation.Restriction:
+        """The restriction in force at `NOW`, which the arm expects there to be."""
+        restriction = circulation.restriction(db, patron_id, NOW)
+        assert restriction is not None
+        return restriction
+
+    def test_a_patron_with_no_block_is_free(self, db):
+        _library(db)
+        assert circulation.restriction(db, self._patron(db), NOW) is None
+
+    def test_the_block_reaching_furthest_is_the_one_named(self, db):
+        patron = self._patron(db)
+        self._block(db, patron, NOW.date() + timedelta(days=40), "later")
+        self._block(db, patron, NOW.date() + timedelta(days=5), "sooner")
+
+        assert self._named(db, patron).message == "later"
+
+    def test_a_block_until_lifted_outreaches_any_last_day(self, db):
+        patron = self._patron(db)
+        self._block(db, patron, None, "until lifted")
+        self._block(db, patron, NOW.date() + timedelta(days=400), "dated")
+
+        assert self._named(db, patron).message == "until lifted"
+
+    def test_a_block_holds_through_its_last_day_and_not_after(self, db):
+        patron = self._patron(db)
+        self._block(db, patron, NOW.date(), "today")
+
+        held = [circulation.restriction(db, patron, NOW + timedelta(days=d)) is not None for d in (0, 1)]
+
+        assert held == [True, False]
+
+    def test_a_lifted_block_holds_no_more_whatever_its_last_day(self, db):
+        """Q407: a lift ends the block at once and leaves the row on the record."""
+        patron = self._patron(db)
+        self._block(db, patron, None, "until lifted")
+        db.query(PatronBlock).one().lifted_at = NOW - timedelta(minutes=1)
+        db.commit()
+
+        assert circulation.restriction(db, patron, NOW) is None
+
+    def test_the_last_day_is_the_librarys_date(self, db):
+        """Half past ten at night in UTC is already the next day in Vienna."""
+        settings_store.set_value(db, SettingKey.LIBRARY_TIME_ZONE, "Europe/Vienna")
+        patron = self._patron(db)
+        late_evening = datetime(2026, 11, 22, 23, 30)
+        self._block(db, patron, late_evening.date(), "today in UTC")
+
+        assert circulation.restriction(db, patron, late_evening) is None
+
+    def test_a_stored_block_is_named_before_the_overdue_count(self, db, lender):
+        _library(db)
+        circulation.set_rule(db, replace(circulation.DEFAULT_RULE, overdue_block_at=1))
+        patron = self._patron(db)
+        self._late(db, lender, patron)
+        self._block(db, patron, None, "stored")
+
+        assert self._named(db, patron).kind == PatronBlockKind.MANUAL
+
+    def test_the_overdue_count_is_named_with_no_stored_block(self, db, lender):
+        _library(db)
+        circulation.set_rule(db, replace(circulation.DEFAULT_RULE, overdue_block_at=1))
+        patron = self._patron(db)
+        self._late(db, lender, patron)
+
+        assert circulation.restriction(db, patron, NOW) == circulation.Restriction(
+            kind=circulation.OVERDUE_BLOCK, ends_on=None, message=None
+        )
+
+    @staticmethod
+    def _late(db, lender: User, patron_id: int) -> None:
+        book = Book(title="Late")
+        db.add(book)
+        db.flush()
+        db.add(
+            Loan(
+                book_id=book.id,
+                loaned_to_patron_id=patron_id,
+                loaned_by_user_id=lender.id,
+                loaned_at=NOW - timedelta(days=30),
+                due_at=NOW - timedelta(days=2),
+            )
+        )
+        db.commit()
+
+
+#: Monday 7 December 2026, 11:00 in Vienna: the morning a book drop is emptied.
+_EMPTIED = datetime(2026, 12, 7, 10)
+
+
+class TestTheBookDropDay:
+    """`book_drop` and `returned_moment` (ticket 852, owner Q391)."""
+
+    def test_after_a_closed_sunday_it_is_saturday(self, db):
+        _hours(db)
+        assert circulation.book_drop(db, _EMPTIED).day == date(2026, 12, 5)
+
+    def test_a_closed_day_before_the_sunday_is_passed_over_too(self, db):
+        _hours(db, closed=(date(2026, 12, 5),))
+        assert circulation.book_drop(db, _EMPTIED).day == date(2026, 12, 4)
+
+    def test_a_closure_longer_than_the_window_starts_on_its_first_day(self, db):
+        _hours(db, closures=({"first": "2026-11-23", "last": "2026-12-06"},))
+        window = circulation.book_drop(db, _EMPTIED)
+        assert (window.day, window.earliest, window.today) == (
+            date(2026, 11, 30),
+            date(2026, 11, 30),
+            date(2026, 12, 7),
+        )
+
+    def test_with_no_hours_stored_it_is_yesterday(self, db):
+        _library(db)
+        db.commit()
+        assert circulation.book_drop(db, _EMPTIED).day == SUNDAY
+
+    def test_today_is_now(self, db):
+        _hours(db)
+        assert circulation.returned_moment(db, date(2026, 12, 7), _EMPTIED) == _EMPTIED
+
+    def test_an_earlier_day_is_its_first_moment_where_the_library_is(self, db):
+        _hours(db)
+        assert circulation.returned_moment(db, date(2026, 11, 30), _EMPTIED) == datetime(2026, 11, 29, 23)
+
+    def test_eight_days_back_and_tomorrow_are_outside_the_window(self, db):
+        _hours(db)
+        assert circulation.returned_moment(db, date(2026, 11, 29), _EMPTIED) is None
+        assert circulation.returned_moment(db, date(2026, 12, 8), _EMPTIED) is None

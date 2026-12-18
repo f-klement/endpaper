@@ -32567,3 +32567,156 @@ fees and receives the child's notices.
   guarantor.
 - **The migration keeps `patrons`' AUTOINCREMENT** through its SQLite rebuild, for the reason of
   *OpenAthens sign in for library patrons*.
+
+### Migration in: an imported file's items are copies the library owns (2026-12-18)
+
+Ticket 862 phase 1, owner Q395 to Q398.
+
+- **What is read** (owner, Q395): a MARC record's `852`, `876` and Koha `952`, and a CSV row's
+  barcode and location columns. A harvest reads no items. Koha's `952 $c` is an authorised
+  value code (GEN, REF), stored as the location as it stands; `$a` and `$b`, the branch, and
+  `$o`, the call number, are not read.
+- **An unlinked `852` is an item only with `$p` or `$c`** (lead ruling): a copy cataloguing
+  file carries its source library's `852 $a $b $h`, which would otherwise arrive as an owned,
+  labelled copy. An empty item field is no item.
+- **A CSV row's location alone makes a copy only in library mode** (lead ruling). In personal
+  mode a row needs a barcode, and a location alone stays the member's own unconfirmed row.
+- **The copies are the library's** (owner, Q397), the old barcode kept as `existing_number`:
+  `$p`, then `876 $x` where it stands beside no `$p` or beside one of this app's labels
+  (elsewhere `$x` is a note). A number in a shape `accession` refuses (Q72) is dropped, the copy
+  kept and numbered afresh, and the barcode listed.
+- **A duplicate barcode refuses that copy alone** (owner, Q396), asked of the unique index in a
+  savepoint, and is listed in the report; the rest of the record and the file import.
+- **Importing a file twice adds nothing**: a record matched to a Book already here adds only
+  items carrying a kept number, and the unnumbered ones are counted in `copies_not_added`. An
+  import's further copy goes through the spine as its own answer, refused unless the run
+  settled the Book it copies.
+- **Bounded**: a record makes at most a hundred copies and a file at most `marc.MAX_RECORDS`,
+  the rest counted and reported; both previews count the items before the write.
+- **The MARC export writes a holding only for an owned item**, so a round trip no longer turns
+  wanted or unconfirmed items into owned stock.
+- **Not built**: patron import and open loans (owner, Q398), a later ticket if a migrating
+  library asks.
+
+### A patron is blocked from borrowing (2026-12-18)
+
+Ticket 851, owner Q390, Q407 and Q408.
+
+- **One `patron_blocks` table** (owner, Q390) stores the manual block, with its reason and an
+  optional last day, and the suspension (ticket 858), by kind. The overdue count block, per
+  patron category at `overdue_block_at` and off by default, and the fee block are computed at
+  the lend and never stored, so they end the moment a book comes back or a fee is paid. A loan
+  claimed returned does not count towards the overdue block.
+- **A block refuses every lend** with 409 `patron_blocked`, admins included, with no
+  acknowledgement: a stored block is lifted at the record, the overdue block ends with a return.
+  The fee block keeps its ask once.
+- **A block never refuses a renewal or a return** (lead ruling), as the fee block does not: a
+  renewal keeps a book the patron already holds, and a refused return would keep a book out.
+- **A stored block also refuses a new hold or request at every door** (owner, Q408): the desk's
+  and the station's hold, a signed in request and a Lectern's typed card, checked after an
+  expired card. The hold queue passes a blocked patron over and keeps their place, so a
+  returned copy is not set aside for someone the desk would refuse; `circulation.block_holds`
+  and its SQL form in `lending` are one rule and change together. The overdue count and the
+  fee block refuse at the lend only.
+- **A lift is stamped** (owner, Q407): `lifted_at` and the member who lifted it, so the block
+  ends at once and stays on the record. Any member in library mode places and lifts one; only
+  an admin deletes the row, as with notes.
+- **The reason is for staff** (the record and the export) and **the message for the patron**,
+  on their card at sign in. The counter and the station say only that the card is blocked.
+- **The migration keeps `refused_requests`' AUTOINCREMENT** through its SQLite rebuild, as the
+  table was created with it, and its downgrade deletes the `patron_blocked` refusals before
+  narrowing the reasons.
+
+### A lapsed patron is locked, then anonymised, then deleted (2026-12-18)
+
+Ticket 875, owner Q400: locked after 24 months, anonymised at 30, deleted at 36, each an admin
+setting from 1 to 240 months, off until an admin switches it on, and run in library mode only.
+
+- **A lapse is measured from a stamp on the row, `patrons.last_active_at`**, not from the
+  loans, because the loan retention prunes them long before 24 months. A patron is lapsed at a
+  stage when their enrolment, that stamp and every account's last sign in are all before its
+  cutoff, in calendar months. The stamp is set by `lending.patron_seen` wherever the library
+  sees the patron: a loan, a return, a payment, a renewal, a proxy or SIP2 sign in and the
+  admin's unlock. The migration backfills it from the latest loan and the end of the latest
+  `borrower_years` year, never later than now. An anonymised row is never stamped.
+- **Skipped at every stage**: a loan out, a fee owing, a live pickup or a waiting hold, the
+  patron's own or a guaranteed child's; a guarantor is also skipped while a child is not
+  lapsed at that stage.
+- **Deepest stage first**, two hundred patrons a stage a tick, on the hourly ticker and in the
+  prune route for cron deployments; a backlog drains over the ticks. The candidates are read
+  in one statement, locked for update. An admin's months must keep lock before anonymise
+  before delete (409 otherwise).
+- **Lock** stamps `locked_at` and ends live sessions. A locked patron is told so only after
+  the right password, and refused at the proxy and SIP2 door. An admin lifts it, which stamps
+  the patron seen; an anonymised patron cannot be unlocked.
+- **Anonymise keeps the row** with its category, enrolment, stamps and `borrower_years`, so
+  the statistics read them six months longer; it runs the erasure's loan and other table
+  steps, cuts guarantor links both ways, blanks the name and contact, and replaces the card,
+  withdrawing the old number. It is not counted as an erasure. Delete is the erasure.
+- **Switching it on is confirmed against a dry run count** (lead ruling), as the loan
+  retention's shorter period is: 409 `lifecycle_unconfirmed` with the count per stage, applied
+  once sent again with that count, at once where it touches nobody. While on, a write that
+  shortens any stage asks the same (lead ruling); a longer stage, a switch off, or a switch on
+  sent again is not asked. The settings page resends exactly the write it was counted for,
+  never a draft edited since.
+- **The migration keeps `patrons`' AUTOINCREMENT** through its SQLite rebuild, for the reason
+  of *OpenAthens sign in for library patrons*.
+
+### A copy carries an alert, and a damaged copy is asked about once (2026-12-18)
+
+Ticket 853, owner Q392 and Q409.
+
+- **One free text alert and one line of accompanying materials per copy** (owner, Q392), each
+  at most 200 characters and kept on one line. They ride on `DeskCopyOut` and on the book
+  page's loan panel, so every checkout and return shows them, a self service station's
+  included: there the borrower is the only person at the scan, and the materials line is what
+  tells them the CD comes back with the book. Both stay out of every public and patron output.
+- **The alert is written for whoever scans the copy** (owner, Q409): the copy panel's hint
+  under the field says a borrower at a station may read it and that it says nothing about a
+  person. The alert still shows at a station.
+- **A damaged copy is warned about and confirmed, never refused** (owner, Q392): a 409
+  `damaged` with its own `acknowledge_damaged`, as `not_lendable` has, at every lending door, a
+  station's included. It is asked in `_lend` after every refusal, the due date's own 422s
+  among them, and after the approval branch, so a confirmation is never followed by a refusal
+  that asks it again. The server does not ask a member's lend that only files a request; the
+  approval does not ask either, and the collection asks. The book page asks up front all the
+  same, since it cannot tell a request from its collection.
+- **A household is asked too, deliberately.** `create_loan` runs in both modes, and lending a
+  damaged book to a friend asks the same confirmation: one rule, no mode branch, and a damaged
+  copy is worth a look whoever borrows it.
+- **A station may confirm damage though it may not confirm `not_lendable`.** A station is
+  refused a reserved copy with no acknowledgement "because a once refusal is a member's own
+  judgement and a shared device cannot make it" (*A reserved collection lends as never lent*).
+  The damage confirmation is a different act: the borrower accepting the copy's state, which
+  the borrower at a station is the one to judge, and Q392 says damage is never a refusal. Do
+  not "fix" either to match the other.
+
+### A desk return may be dated earlier, for the book drop (2026-12-18)
+
+Ticket 852, owner Q391 and Q410.
+
+- **Who and how far** (owner, Q391): anyone returning at the desk in a member's own session may
+  date a return up to seven days back. A self service station may not (owner, Q410): the server
+  answers 403 to a dated return there, before reading the copy, and the station has no book
+  drop switch and is refused the book drop day.
+- **A dated day means its first moment in the library's zone** (else UTC), so a loan due that
+  day is on time, as a book dropped that evening is. The moment is held to the loan's start or
+  last renewal rather than refused ("never before the loan began"), and never past now. Today
+  means now.
+- **What reads the dated moment**: the loan closes at it, so the fee freeze, the loan days and
+  the late count read it. **The return itself counts at the scan**, since `RETURNED` is the
+  desk's load by the hour and a drop dated to midnight would file a morning's work there. The
+  patron is stamped seen at the scan too (ticket 875), since a dated stamp could move it behind
+  a visit made since. A return dated into last month adds to a month that may already be
+  exported, which is inherent to backdating.
+- **Only the plain desk return is dated**: the record path, the book page, a stocktake's return,
+  a lost copy found and a use recorded stay at now.
+- **Book drop mode starts on the last open day before today**, yesterday where the library keeps
+  no calendar, never before the seven day window, and lives for the desk page: changing mode or
+  letting go of a patron leaves it on, leaving the page turns it off. Until the day arrives a
+  scan is refused; once the read fails the switch shows off and says returns are dated now, and
+  it is never turned back on by itself, a reconnect included, only by hand.
+- **A rescan in the window after a dated return** reads both the window ending now and the one
+  ending at the dated moment, so a copy returned at the counter since is still a repeat. A
+  return held to its loan's start closes between the two windows, so its rescan records a use;
+  accepted, one use counted too many.

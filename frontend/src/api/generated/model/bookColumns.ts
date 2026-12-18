@@ -37,6 +37,7 @@ export interface BookColumns {
   acquisition?: Acquisition | null;
   added_at: string;
   added_by?: UserOut | null;
+  alert?: string | null;
   author: string | null;
   authors?: string[];
   call_number?: string | null;
@@ -59,6 +60,7 @@ export interface BookColumns {
   last_seen_at?: string | null;
   lending?: LendingWillingness | null;
   location?: string | null;
+  materials?: string | null;
   online_links?: OnlineLinkOut[];
   ownership?: OwnershipStatus;
   page_count?: number | null;

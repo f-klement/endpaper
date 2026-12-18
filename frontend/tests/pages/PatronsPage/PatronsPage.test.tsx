@@ -467,6 +467,8 @@ describe("PatronsPage", () => {
         owed_minor: 0,
         blocks_lending: false,
         open_fees: [],
+        restriction: null,
+        blocks: [],
         notes: [],
         refused_requests: [],
         paid_by_others: [],

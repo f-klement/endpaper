@@ -17,9 +17,10 @@ from sqlalchemy.exc import IntegrityError
 import accession
 import csv_import
 import importing
+import settings_store
 import tags
 from database import SessionLocal
-from enums import BookFormat, ReadStatus
+from enums import BookFormat, ReadStatus, SettingKey
 from models import Book, User, UserBook
 from routers.books import merge_books
 from schemas.book import MergeRequest
@@ -416,6 +417,83 @@ class TestImportedBooksAreNotAssumedOwned:
         assert listed[0]["ownership"] == "owned"
 
 
+def library_mode(db, on: bool = True) -> None:
+    settings_store.set_value(db, SettingKey.LIBRARY_MODE, "true" if on else "false")
+
+
+class TestTheCopyColumns:
+    """A row naming a barcode is a copy the library owns, and in library mode a
+    row naming a location too (ticket 862, owner Q395)."""
+
+    def test_a_row_with_a_barcode_and_a_location_arrives_an_owned_copy(self, client, admin, db):
+        res = upload(
+            client, admin["headers"], b"Title,Barcode,Location\nStoner,K-12,Hall\n", create_missing=True
+        )
+
+        book = db.query(Book).one()
+        assert (book.ownership, book.existing_number, book.location) == ("owned", "K-12", "Hall")
+        assert book.accession == accession.mint(book.id)
+        assert res.json()["copies_added"] == 1
+
+    def test_a_barcode_another_copy_carries_is_refused_and_listed(self, client, admin, db, make_book):
+        """The rest of the file imports (owner, Q396)."""
+        held = make_book(admin["headers"], title="Held")
+        db.get(Book, held["id"]).existing_number = "K-12"
+        db.commit()
+
+        res = upload(
+            client,
+            admin["headers"],
+            b"Title,Barcode\nStoner,K-12\nAugustus,K-13\n",
+            create_missing=True,
+        )
+
+        assert (res.json()["copies_refused"], res.json()["copies_refused_barcodes"]) == (1, ["K-12"])
+        assert db.query(Book).filter(Book.existing_number == "K-13").one().title == "Augustus"
+
+    def test_an_export_of_two_copies_imported_into_an_empty_library_keeps_both(self, client, admin, db):
+        """The export writes a row per item and no barcode, so the second row
+        matches the Book the first created and is still that file's copy."""
+        first = Book(title="Stoner", added_by_user_id=admin["user"]["id"], location="Hall")
+        db.add(first)
+        db.flush()
+        db.add(Book(instance=first.instance, added_by_user_id=admin["user"]["id"], location="Attic"))
+        db.commit()
+        library_mode(db)
+        exported = client.get("/api/books/export", headers=admin["headers"]).content
+        db.query(Book).delete()
+        db.commit()
+
+        res = upload(client, admin["headers"], exported, create_missing=True)
+
+        assert (res.json()["created"], res.json()["copies_added"]) == (1, 2)
+        copies = db.query(Book).order_by(Book.id).all()
+        assert [(copy.location, copy.ownership) for copy in copies] == [("Hall", "owned"), ("Attic", "owned")]
+        assert copies[0].instance_id == copies[1].instance_id
+
+    def test_a_location_with_no_barcode_in_personal_mode_stays_unconfirmed(self, client, admin, db):
+        """A member's own export names a location on every row it has one for:
+        that is no evidence of a copy in the house."""
+        res = upload(client, admin["headers"], b"Title,Location\nStoner,Hall\n", create_missing=True)
+
+        book = db.query(Book).one()
+        assert (book.ownership, book.accession, res.json()["copies_added"]) == ("unknown", None, 0)
+
+    @pytest.mark.parametrize(("library", "counted"), [(True, 2), (False, 1)], ids=["library", "personal"])
+    def test_the_preview_counts_the_rows_naming_a_copy(self, client, admin, db, library, counted):
+        """A location alone names a copy only in library mode."""
+        library_mode(db, library)
+        content = b"Title,Barcode,Location\nStoner,K-12,\nAugustus,,Hall\nButcher's Crossing,,\n"
+
+        res = client.post(
+            "/api/imports/preview",
+            files={"file": ("export.csv", content, "text/csv")},
+            headers=admin["headers"],
+        )
+
+        assert res.json()["items"] == counted
+
+
 class TestImportedRatingsAndDates:
     """The two columns the parser always understood and the importer used to
     throw away, because there was nowhere to put them."""
@@ -728,6 +806,7 @@ _ROUND_TRIPPED: dict[str, str] = {
     "Rating": "rating",
     "Date Read": "date_read",
     "Format": "format",
+    "Location": "location",
 }
 
 #: Export columns the importer does not read, and why each one.
@@ -749,7 +828,6 @@ _NOT_READ_BACK: dict[str, str] = {
     # tripping must not be what a new column inherits.
     "Added By": "who owns the row, and reading it back is a write to `visible_to`",
     "Condition": "no importer field",
-    "Location": "a shelf in this house, and no importer field",
     "Collection": "no importer field. `docs/decisions.md`: not an import option",
     "Purchase Price": "no importer field",
     "Purchase Currency": "no importer field",
@@ -760,12 +838,13 @@ _NOT_READ_BACK: dict[str, str] = {
 
 #: Importer fields the export writes no column for.
 #:
-#: One, and it is refused rather than missing. A `Note` row carries
+#: `notes` is refused rather than missing: a `Note` row carries
 #: `note_visible_to`, and the writer holds no viewer predicate, so a `Notes`
 #: column would be this export answering a question it cannot ask. The
-#: importer maps the field, and that is not a reason to fill it.
+#: importer maps the field, and that is not a reason to fill it. `barcode` is missing: see its reason.
 _NOT_EXPORTED: dict[str, str] = {
     "notes": "a note has its own visibility and the writer has no viewer",
+    "barcode": "a copy's old number. The MARC export carries it, as `876 $x`; this one writes none",
 }
 
 
@@ -887,6 +966,7 @@ class TestEndpapersOwnExportSurvivesItsOwnImporter:
             format=BookFormat.PAPERBACK,
             tags=["sci-fi", "translated"],
             notes=None,
+            location="Shelf 2",
         )
 
     def test_a_title_a_spreadsheet_would_run_comes_back_neutralised(self, client, admin, make_book):

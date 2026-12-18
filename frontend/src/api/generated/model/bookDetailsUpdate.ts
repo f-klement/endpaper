@@ -24,6 +24,7 @@ import type { LendingWillingness } from "./lendingWillingness.ts";
  */
 export interface BookDetailsUpdate {
   acquisition?: Acquisition | null;
+  alert?: string | null;
   author?: string | null;
   call_number?: string | null;
   /**
@@ -38,6 +39,7 @@ export interface BookDetailsUpdate {
   format?: BookFormat | null;
   lending?: LendingWillingness | null;
   location?: string | null;
+  materials?: string | null;
   publisher?: string | null;
   purchase_currency?: string | null;
   purchase_price_minor?: number | null;

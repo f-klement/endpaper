@@ -50,13 +50,14 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, time
 from itertools import chain, repeat
-from typing import Any, Final, NewType
+from typing import Any, Final, NewType, cast
 
 import annotated_types
 from sqlalchemy import select
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session, object_session
 
+import accession
 import book_columns
 import csv_import
 import evidence
@@ -65,6 +66,7 @@ import marc
 import pending_headings
 import printing
 import recognition
+import settings_store
 import tags
 import tallies
 from catalogue import Heading, Link, Record
@@ -127,8 +129,17 @@ class _CatalogueIndex:
         )
 
 
+@dataclass(frozen=True, slots=True)
+class _FurtherCopy:
+    """The answer for a further copy of the Book with `book_id`, which this run
+    has already settled: an item of a migrated record past the first
+    (`_Copies`)."""
+
+    book_id: int
+
+
 def _settle_one(
-    answer: recognition.Answer,
+    answer: recognition.Answer | _FurtherCopy,
     tally: _Tally,
     *,
     load: Callable[[int], Book],
@@ -157,6 +168,7 @@ def _settle_one(
     | `Unknown` | created | listed unmatched |
     | `Tied` | listed as ambiguous, nothing created | the same |
     | `InTrash` | listed in the trash, nothing written | the same |
+    | `_FurtherCopy` | another copy built, counted nowhere | the same |
 
     A `Seen` Book's id is recorded before it is loaded, so that a Book deleted
     since the index was read is found by `_a_vanished_match_met_another_change`
@@ -186,6 +198,8 @@ def _settle_one(
     * **the tail**, and where it sits relative to the gap fill.
     """
     match answer:
+        case _FurtherCopy(book_id=book_id):
+            return _settle_further(book_id, tally, create)
         case recognition.Seen(book_id=book_id):
             return _settle_seen(book_id, tally, load=load, fill_gaps=fill_gaps)
         case recognition.InTrash() | recognition.Tied():
@@ -199,6 +213,20 @@ def _settle_one(
 
     _report_title(tally.unmatched, unmatched_title)
     return None
+
+
+def _settle_further(book_id: int, tally: _Tally, create: Callable[[], Book]) -> Book:
+    """`_settle_one`'s `_FurtherCopy` row: another copy of a Book this run settled.
+
+    **Refused unless this run created or loaded that Book**, so the refusal the
+    spine exists for has already run on it: a further copy shares its instance
+    and its privacy, and a copy of a Book the run never settled would put a
+    Book on a description the Member was never shown. Not counted as created,
+    since the report counts it among the copies.
+    """
+    if book_id not in tally.created_ids and book_id not in tally.loaded:
+        raise ValueError(f"Book {book_id} was not settled by this import")
+    return create()
 
 
 def _list_unsettled(answer: recognition.InTrash | recognition.Tied, tally: _Tally, title: str) -> None:
@@ -362,8 +390,13 @@ class Import:
         naming = tags.Naming.for_member(self._db, self._member_id, budget=tags.MAX_NEW_TAGS_PER_IMPORT)
 
         with _a_vanished_match_met_another_change(self._db, self._member_id, tally):
+            copies = _Copies(self._db, self._member_id, self._batch.stamp, tally)
+            library = settings_store.library_mode(self._db)
             for row in parsed.rows:
-                self._apply_one(row, index, tally, naming, create_missing, apply_tags)
+                created_before = tally.created
+                book = self._apply_one(row, index, tally, naming, create_missing, apply_tags)
+                copies.add(book, row_items(row, library=library), created=tally.created > created_before)
+            copies.queue_labels()
             self._db.commit()
 
         return ImportResultOut(
@@ -384,6 +417,14 @@ class Import:
             ambiguous=tally.ambiguous,
             ambiguous_titles=tally.ambiguous_titles,
             descriptions_withheld=tally.descriptions_withheld,
+            copies_added=tally.copies_added,
+            copies_refused=tally.copies_refused,
+            copies_refused_barcodes=tally.copies_refused_barcodes,
+            copies_not_added=tally.copies_not_added,
+            copies_withheld=tally.copies_withheld,
+            copies_over_the_cap=tally.copies_over_the_cap,
+            barcodes_dropped=tally.barcodes_dropped,
+            dropped_barcodes=tally.dropped_barcodes,
         )
 
     def _apply_one(
@@ -394,8 +435,11 @@ class Import:
         naming: tags.Naming,
         create_missing: bool,
         apply_tags: bool,
-    ) -> None:
-        """One row: match it, maybe create it, then write what is personal."""
+    ) -> Book | None:
+        """One row: match it, maybe create it, then write what is personal.
+
+        Answers the Book it settled on, which `_Copies` makes the row's copy of.
+        """
         book = _settle_one(
             index.books.recognise(title=row.title, author=row.author, isbn=row.isbn),
             tally,
@@ -406,7 +450,7 @@ class Import:
             create_missing=create_missing,
         )
         if book is None:
-            return
+            return None
 
         if apply_tags and row.tags:
             tally.tags_dropped += self._apply_tags(book, row.tags, naming)
@@ -416,6 +460,7 @@ class Import:
 
         if row.notes:
             self._keep_review(index, book_id=book.id, text=row.notes)
+        return book
 
     def _create(self, row: csv_import.ImportRow, index: _CatalogueIndex) -> Book:
         """Add a Book the export lists and the catalogue does not have.
@@ -653,6 +698,17 @@ class _Tally:
     #: Matched Books whose gap fill left a gap in the shared description that
     #: the file had a value for (`_kept_back`).
     descriptions_withheld: int = 0
+    #: The file's items `_Copies` kept as copies, refused for a barcode another
+    #: copy carries, left off a matched Book for carrying no number, left off a
+    #: Book whose description is withheld (`_withheld`), and past the caps
+    #: (`MAX_ITEMS_PER_RECORD`, `MAX_ITEMS_PER_FILE`).
+    copies_added: int = 0
+    copies_refused: int = 0
+    copies_not_added: int = 0
+    copies_withheld: int = 0
+    copies_over_the_cap: int = 0
+    #: Copies kept without the barcode the file gave, in a shape no copy may carry.
+    barcodes_dropped: int = 0
     #: Capped at `MAX_UNMATCHED_REPORTED` by the caller, not here: this is a
     #: tally, and where the ceiling comes from is the report's business.
     unmatched: list[str] = field(default_factory=list)
@@ -660,6 +716,10 @@ class _Tally:
     in_trash_titles: list[str] = field(default_factory=list)
     #: Capped the same way, at the same ceiling.
     ambiguous_titles: list[str] = field(default_factory=list)
+    #: Capped the same way, at the same ceiling: the file's own barcodes.
+    copies_refused_barcodes: list[str] = field(default_factory=list)
+    #: Capped the same way, at the same ceiling.
+    dropped_barcodes: list[str] = field(default_factory=list)
     #: Every `Seen` Book a row loaded. **Only those**: a Book the Member could
     #: see when the index was read may be hidden from them since, and checking
     #: any other id the index holds would answer, as 409 against 500, whether
@@ -1155,6 +1215,11 @@ class _Creating:
         if self.batch is not None:
             self.batch.stamp(book)
 
+    def items(self, items: tuple[marc.Holding, ...]) -> tuple[marc.Holding, ...]:
+        """A file's items; none for a harvest, since what a harvest creates is
+        nobody's and a repository's items are another library's stock."""
+        return items if self.harvest is None else ()
+
     def keys(self, db: Session, viewer_id: int) -> HarvestKeys:
         """What a harvest matches first; nothing for a file."""
         return (
@@ -1271,10 +1336,14 @@ class MarcImport:
         tally = _Tally()
 
         with _a_vanished_match_met_another_change(self._db, self._viewer_id, tally):
-            for (record, links), identifier in zip(
+            copies = _Copies(self._db, self._creating.owner_id, self._creating.stamp, tally)
+            for (record, links, items), identifier in zip(
                 parsed.entries(), chain(identifiers, repeat(None)), strict=False
             ):
-                self._apply_one(record, index, tally, create_missing, links, _Keyed(keys, identifier))
+                created_before = tally.created
+                book = self._apply_one(record, index, tally, create_missing, links, _Keyed(keys, identifier))
+                copies.add(book, self._creating.items(items), created=tally.created > created_before)
+            copies.queue_labels()
             self._finish_the_run(tally)
             self._db.commit()
 
@@ -1295,6 +1364,14 @@ class MarcImport:
             ambiguous=tally.ambiguous,
             ambiguous_titles=tally.ambiguous_titles,
             descriptions_withheld=tally.descriptions_withheld,
+            copies_added=tally.copies_added,
+            copies_refused=tally.copies_refused,
+            copies_refused_barcodes=tally.copies_refused_barcodes,
+            copies_not_added=tally.copies_not_added,
+            copies_withheld=tally.copies_withheld,
+            copies_over_the_cap=tally.copies_over_the_cap,
+            barcodes_dropped=tally.barcodes_dropped,
+            dropped_barcodes=tally.dropped_barcodes,
         )
 
     def _apply_one(
@@ -1305,7 +1382,8 @@ class MarcImport:
         create_missing: bool,
         links: Sequence[Link],
         keyed: _Keyed,
-    ) -> None:
+    ) -> Book | None:
+        """One record settled and its headings and links kept; the Book it settled on, for its items."""
         # Once, before anything reads a value: matching and writing have to see
         # the same strings or a truncated record cannot match itself. See
         # `stored_record`.
@@ -1347,13 +1425,13 @@ class MarcImport:
             create_missing=create_missing,
         )
         if book is None:
-            return
+            return None
         # The headings and links hang off the instance, so on a private match
         # whose instance reaches beyond its adder they would publish the file
         # on a sibling (owner, Q207 and Q208): skipped, as its description is.
         # Not counted in `descriptions_withheld`, which counts kept back values.
         if _withheld(book):
-            return
+            return book
 
         # After the create and after the gap fill, so a matched Book gains the
         # headings it lacked as well as a new one getting all of them.
@@ -1361,6 +1439,7 @@ class MarcImport:
             book, record.headings, the_records_own=by_identifier is not None or tally.created > created_before
         )
         _keep_links(book, links, self._db)
+        return book
 
     def _keep_headings(self, book: Book, headings: Sequence[Heading], *, the_records_own: bool) -> None:
         """A file's headings written, or a harvest's raised as suggestions.
@@ -1390,7 +1469,8 @@ class MarcImport:
         is the same one said differently: another institution's record says that
         institution holds the book, not that this one does. Confirmed in bulk
         afterwards, which is what `POST /api/books/bulk` with `SET_OWNERSHIP`
-        is for.
+        is for. **A record naming its items is the exception**: each item is a
+        copy the library owns, and `_Copies` makes this Book the first of them.
 
         **No cover is fetched**, for `Import._create`'s reason: a fetch per
         record over a whole catalogue is thousands of round trips holding one
@@ -1487,6 +1567,250 @@ def _fill_marc_gaps(book: Book, stored: Stored) -> bool:
     values = {attribute: getattr(stored, attribute) for attribute in _MARC_GAP_FIELDS}
     evidence.fill_gaps(book, values, withheld=withheld)
     return _kept_back(book, values, withheld)
+
+
+# ── Copies ────────────────────────────────────────────────────────────────────
+#
+# Ticket 862, owner Q395 to Q397: a file migrating a library names its items,
+# `marc._items` for a MARC file and the copy columns for a CSV, and each one
+# becomes a copy the library owns. The barcode is kept as the copy's existing
+# number, since every scan reads that as a second label; the copy is numbered as
+# every door numbers an owned copy.
+
+#: How much of one barcode a report repeats. A refused number is at most
+#: `accession.EXISTING_NUMBER_MAX` wide, but a dropped one is any cell a file
+#: held, and the report must not grow by the file's widest cell fifty times.
+_BARCODE_REPORTED: Final = 64
+
+#: The most copies one record or row makes. **Without it a file is an
+#: unbounded write**: an empty `952` is about forty bytes, so a 5 MiB upload
+#: could make hundreds of thousands of copies in one transaction holding the
+#: write lock, each with its labels queued. A hundred is the most one press of
+#: "add another copy" makes (`routers.books.COPIES_AT_ONCE_MAX`). Items past it
+#: are counted in `copies_over_the_cap`, never silently dropped.
+MAX_ITEMS_PER_RECORD: Final = 100
+
+#: The most copies one file makes, counted over the items `_Copies` reads.
+#: `marc.MAX_RECORDS`, for that constant's own reason: one upload cannot become
+#: an unbounded import by changing what it carries.
+MAX_ITEMS_PER_FILE: Final = marc.MAX_RECORDS
+
+#: What a further copy takes from the Book it copies, as `POST /{id}/copies`
+#: takes it. **A local tuple rather than the import at the call site**, because
+#: `tests/test_importing.py::TestTheImporterReachesNoColumnOffItsOwnTuple` reads
+#: every `**` into `Book(...)` here as a walk over one of this module's own tuples.
+_COPIED_FROM_THE_BOOK: Final = book_columns.COPIED_FROM_THE_BOOK
+
+
+class _Copies:
+    """One run's items, written onto the Book each record or row settled on.
+
+    **A Book the run created takes the first item it can**, so a record with
+    one item is one copy and not a description beside a copy. Every further
+    item is another copy of the same instance, with its privacy, as `POST
+    /{id}/copies` makes one. A created Book whose every item was refused stays
+    what a record with no items makes: unconfirmed.
+
+    **A matched Book gains only items carrying a number this run keeps.**
+    Importing a file twice is the ordinary accident (`schemas.imports.
+    MarcPreviewOut`), and a second run of a numbered item is refused as a
+    duplicate where an unnumbered one could not be told from a new copy. So
+    it is counted in `copies_not_added` and not added. **A Book an earlier
+    record or row of this run created is no such match**: the second row of
+    an item CSV names the second copy, and a second run creates nothing.
+
+    **A duplicate is asked of the unique index by a flush in a savepoint**, as
+    `routers.books._refuse_a_taken_existing_number` asks it, since a query for
+    the number would read every Book past the Shelf. The savepoint refuses that
+    copy alone and the run goes on (owner, Q396).
+    """
+
+    __slots__ = ("_at", "_db", "_numbered", "_owner_id", "_read", "_stamp", "_tally")
+
+    def __init__(
+        self, db: Session, owner_id: int | None, stamp: Callable[[Book], None], tally: _Tally
+    ) -> None:
+        self._db = db
+        self._owner_id = owner_id
+        self._stamp = stamp
+        self._tally = tally
+        self._numbered: list[int] = []
+        self._read = 0
+        self._at = datetime.now(UTC).replace(tzinfo=None)
+
+    def add(self, book: Book | None, items: Sequence[marc.Holding], *, created: bool) -> None:
+        """Each of `items` as a copy of `book`, which this record or row `created` or matched.
+
+        None where the record or row settled on no Book, in the trash, tied or
+        not created: its items are counted nowhere, as its title is listed.
+        """
+        if book is None or not items:
+            return
+        items = self._within_the_caps(items)
+        if _withheld(book):
+            # A sibling of a private copy whose description reaches beyond its
+            # adder would share that description: skipped, as the gap fill is.
+            self._tally.copies_withheld += len(items)
+            return
+        free = created
+        new = book.id in self._tally.created_ids
+        for item in items:
+            number, dropped = _barcode(item)
+            if free:
+                free = self._take(lambda: book, item, number, dropped, was=OwnershipStatus.UNKNOWN) is None
+            elif new or number is not None:
+                self._another(book, item, number, dropped)
+            else:
+                self._tally.copies_not_added += 1
+
+    def _within_the_caps(self, items: Sequence[marc.Holding]) -> Sequence[marc.Holding]:
+        """As many of `items` as `MAX_ITEMS_PER_RECORD` and what is left of
+        `MAX_ITEMS_PER_FILE` allow, the rest counted in `copies_over_the_cap`."""
+        room = max(0, min(MAX_ITEMS_PER_RECORD, MAX_ITEMS_PER_FILE - self._read))
+        kept = items[:room]
+        self._read += len(kept)
+        self._tally.copies_over_the_cap += len(items) - len(kept)
+        return kept
+
+    def queue_labels(self) -> None:
+        """Queue the labels of every copy this run numbered, on one sheet."""
+        printing.queue_labels(self._db, self._numbered, self._at)
+
+    def _another(self, book: Book, item: marc.Holding, number: str | None, dropped: str | None) -> None:
+        """`item` as a new copy of `book`, stamped with the run's batch once it is kept."""
+        copy = self._take(lambda: self._further(book), item, number, dropped, was=None)
+        if copy is not None:
+            self._stamp(copy)
+
+    def _further(self, book: Book) -> Book:
+        """Another copy of `book`, built through the spine like every Book an import makes.
+
+        The spine's further arm reads neither `load` nor `fill_gaps`, and
+        answers what `create` builds or raises: never None, which the cast says.
+        """
+        return cast(
+            "Book",
+            _settle_one(
+                _FurtherCopy(book.id),
+                self._tally,
+                load=lambda _: book,
+                unmatched_title="",
+                create=lambda: _another_copy(book, self._owner_id),
+                fill_gaps=lambda _: None,
+                create_missing=True,
+            ),
+        )
+
+    def _take(
+        self,
+        make: Callable[[], Book],
+        item: marc.Holding,
+        number: str | None,
+        dropped: str | None,
+        *,
+        was: OwnershipStatus | None,
+    ) -> Book | None:
+        """The copy `make` builds, held with `item`'s location and `number`, or None where
+        another copy carries that number.
+
+        **Built inside the savepoint**: a new copy joins the session through its
+        instance as it is built, so one built before would be flushed by the
+        savepoint's opening and kept with its number refused.
+        """
+        try:
+            with self._db.begin_nested():
+                copy = make()
+                copy.ownership = OwnershipStatus.OWNED
+                copy.location = within_bounds("location", item.shelving_location)
+                copy.existing_number = number
+                self._db.add(copy)
+                self._db.flush()
+        except IntegrityError:
+            # Only a number can be taken; a copy without one refused for
+            # another constraint is a fault, not a duplicate to list.
+            if number is None:
+                raise
+            self._tally.copies_refused += 1
+            _report_title(self._tally.copies_refused_barcodes, number[:_BARCODE_REPORTED])
+            return None
+        if self._took_a_number(copy):
+            self._numbered.append(copy.id)
+        tallies.count_holding(self._db, copy, was, self._at)
+        self._tally.copies_added += 1
+        if dropped is not None:
+            self._tally.barcodes_dropped += 1
+            _report_title(self._tally.dropped_barcodes, dropped[:_BARCODE_REPORTED])
+        return copy
+
+    def _took_a_number(self, copy: Book) -> bool:
+        """Number `copy` in its own savepoint, as the bulk action does
+        (`routers.books._bulk_assign_accession`): a number a merge moved onto
+        another row leaves this copy unnumbered rather than failing the run."""
+        try:
+            with self._db.begin_nested():
+                took = copy.take_accession()
+                self._db.flush()
+        except IntegrityError:
+            return False
+        return took
+
+
+def _another_copy(book: Book, owner_id: int | None) -> Book:
+    """Another copy of `book`, as `POST /{id}/copies` builds one: its instance, its
+    privacy and its tags, and nothing personal.
+
+    Reached only as the spine's `create` (`_Copies._further`), whose further
+    arm refuses a `book` this run did not settle.
+    """
+    return Book(
+        instance=book.instance,
+        **{name: getattr(book, name) for name in _COPIED_FROM_THE_BOOK},
+        is_private=book.is_private,
+        added_by_user_id=owner_id,
+        tags=list(book.tags),
+    )
+
+
+def _barcode(item: marc.Holding) -> tuple[str | None, str | None]:
+    """The number `item` keeps as its existing number, and the barcode it drops where it keeps none.
+
+    `$p`, the barcode, is asked first. **`$x` is read only beside no `$p` or
+    beside a label of this app's own**, which is where this app's export
+    writes the existing number: in MARC 21 `$x` is the nonpublic note, free
+    text in every other system, and a note such as `GIFT` would pass as a
+    number and refuse the next item carrying the same note as a duplicate.
+
+    **A number in a shape `accession.existing_number` refuses is not kept**
+    (owner, Q72): a label's, a card's or an ISBN's shape would make a scan of
+    it read two ways, or resolve a misread to a copy. The copy is kept without
+    it and its `$p` is listed, so the librarian knows which copies to label
+    again; a `$x` is never listed, since outside this app's export it is a
+    note and not a barcode.
+    """
+    barcode = item.piece_designation or None
+    kept = _number_kept(barcode)
+    if kept is None and (barcode is None or accession.is_accession(barcode)):
+        kept = _number_kept(item.nonpublic_note)
+    return kept, barcode if kept is None else None
+
+
+def _number_kept(text: str | None) -> str | None:
+    """`text` as an existing number a copy may carry, or None."""
+    return accession.existing_number(text) if text else None
+
+
+def row_items(row: csv_import.ImportRow, *, library: bool) -> tuple[marc.Holding, ...]:
+    """A CSV row's copy, where its copy columns name one: one row, at most one copy.
+    A seam for the preview's count of items (`routers.imports`).
+
+    A barcode names a copy in either mode; **a location alone, only in library
+    mode**. A member's own export writes a location on every row it has one
+    for: read as copies in personal mode, each would arrive owned and
+    labelled, where a reading history is no evidence of possession
+    (`TestImportedBooksAreNotAssumedOwned`)."""
+    if row.barcode is None and (row.location is None or not library):
+        return ()
+    return (marc.Holding(None, shelving_location=row.location, piece_designation=row.barcode),)
 
 
 # ── OPDS ──────────────────────────────────────────────────────────────────────

@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 
 import {
+  BookCondition,
   LendingWillingness,
   type BookDetailsUpdate,
   type BookOut,
@@ -45,6 +46,7 @@ interface LoanPanelProps {
     borrower: Borrower,
     dueAt: string | null,
     acknowledgeNotLendable: boolean,
+    acknowledgeDamaged: boolean,
   ) => void;
   onMarkReturned: (loanId: number) => void;
 }
@@ -91,6 +93,11 @@ function chosenBorrower(
  * this wall clock as a UTC clock and the deadline lands late by the viewer's
  * offset.
  */
+/** Whether a question the lend asks is answered: not asked, or confirmed. */
+function answered(asked: boolean, confirmed: boolean): boolean {
+  return !asked || confirmed;
+}
+
 function dueToSend(isReadingRoom: boolean, dueAt: string): string | null {
   return isReadingRoom ? null : endOfDayInstant(dueAt);
 }
@@ -113,20 +120,28 @@ function useLendForm(
   const [picked, setPicked] = useState<PickedPatron | null>(null);
   const [dueAt, setDueAt] = useState("");
   const [acknowledged, setAcknowledged] = useState(false);
+  const [damageSeen, setDamageSeen] = useState(false);
 
   // A copy on a reserved shelf asks the same question a never lent copy does,
   // and the server answers both with the same `not_lendable`.
   const isNeverLent = book.lending === LendingWillingness.never || isReserved;
+  // A copy marked damaged is asked about once too, with its own
+  // acknowledgement (ticket 853): the server answers it `damaged`.
+  const isDamaged = book.condition === BookCondition.damaged;
 
   // Untick when the book stops being one that needs the confirmation, and when
   // the loan completes. A checkbox left ticked from the last lend would make
   // the next one a single click again, which is the whole thing this guards.
   useEffect(() => {
     setAcknowledged(false);
-  }, [book.id, book.lending, isReserved, book.active_loan?.id]);
+    setDamageSeen(false);
+  }, [book.id, book.lending, book.condition, isReserved, book.active_loan?.id]);
 
   const borrower = chosenBorrower(kind, target, externalName.trim(), picked);
-  const canLend = borrower !== null && (!isNeverLent || acknowledged);
+  const canLend =
+    borrower !== null &&
+    answered(isNeverLent, acknowledged) &&
+    answered(isDamaged, damageSeen);
 
   function lend() {
     if (borrower === null) return;
@@ -137,6 +152,7 @@ function useLendForm(
       // server refuses a never-lent book without it, and accepts it as noise
       // on any other book.
       isNeverLent && acknowledged,
+      isDamaged && damageSeen,
     );
   }
 
@@ -154,6 +170,9 @@ function useLendForm(
     acknowledged,
     setAcknowledged,
     isNeverLent,
+    isDamaged,
+    damageSeen,
+    setDamageSeen,
     isReserved,
     asksApproval,
     isReadingRoom,
@@ -221,23 +240,59 @@ function LendingSelect({
  * and the server asks for the same acknowledgement whatever the client does.
  */
 function NeverLentNotice({ form }: { form: LendForm }) {
+  return (
+    <LendAnywayNotice
+      warning={
+        form.isReserved ? "lending.reservedWarning" : "lending.neverWarning"
+      }
+      label="lending.lendAnyway"
+      checked={form.acknowledged}
+      onCheck={form.setAcknowledged}
+    />
+  );
+}
+
+/**
+ * The confirmation a copy marked damaged asks for (ticket 853, owner Q392):
+ * warned and confirmed, never refused. Its own box, as the server keeps its
+ * own flag, so confirming one question never answers the other.
+ */
+function DamagedNotice({ form }: { form: LendForm }) {
+  return (
+    <LendAnywayNotice
+      warning="lending.damagedWarning"
+      label="lending.lendDamaged"
+      checked={form.damageSeen}
+      onCheck={form.setDamageSeen}
+    />
+  );
+}
+
+/** A warning above the lend button, with the box that confirms it. */
+function LendAnywayNotice({
+  warning,
+  label,
+  checked,
+  onCheck,
+}: {
+  warning: MessageKey;
+  label: MessageKey;
+  checked: boolean;
+  onCheck: (checked: boolean) => void;
+}) {
   const { t } = useTranslation();
   return (
     <div className="mb-3 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 dark:border-amber-500/40 dark:bg-amber-500/10">
-      <p className="text-xs text-paper-700 dark:text-paper-200">
-        {form.isReserved
-          ? t("lending.reservedWarning")
-          : t("lending.neverWarning")}
-      </p>
+      <p className="text-xs text-paper-700 dark:text-paper-200">{t(warning)}</p>
       <label className="mt-1.5 flex items-center gap-2 cursor-pointer select-none">
         <input
           type="checkbox"
-          checked={form.acknowledged}
-          onChange={(event) => form.setAcknowledged(event.target.checked)}
+          checked={checked}
+          onChange={(event) => onCheck(event.target.checked)}
           className="w-4 h-4 rounded border-paper-300 text-accent-600"
         />
         <span className="text-xs font-medium text-paper-700 dark:text-paper-200">
-          {t("lending.lendAnyway")}
+          {t(label)}
         </span>
       </label>
     </div>
@@ -358,6 +413,8 @@ function LendControls({
 
       {form.isNeverLent && <NeverLentNotice form={form} />}
 
+      {form.isDamaged && <DamagedNotice form={form} />}
+
       <BorrowerKinds form={form} kinds={kinds} />
 
       <div className="flex gap-2">
@@ -412,6 +469,30 @@ function DueField({ form }: { form: LendForm }) {
   );
 }
 
+/**
+ * The copy's alert and what goes out with it (ticket 853, owner Q392), above
+ * the lend and the return alike: this panel is a checkout and a checkin as
+ * much as the desk is, so whoever hands the copy over or takes it back reads
+ * them here too.
+ */
+function CopyNotes({ book }: { book: BookOut }) {
+  const { t } = useTranslation();
+  return (
+    <>
+      {book.alert && (
+        <p className="mb-2 text-sm font-medium text-amber-800 dark:text-amber-300">
+          {t("desk.copyAlert", { alert: book.alert })}
+        </p>
+      )}
+      {book.materials && (
+        <p className="mb-2 text-sm text-paper-700 dark:text-paper-200">
+          {t("desk.materials", { materials: book.materials })}
+        </p>
+      )}
+    </>
+  );
+}
+
 /** Lend the book, or record its return. Used only by BookDetail. */
 export default function LoanPanel({
   book,
@@ -447,6 +528,8 @@ export default function LoanPanel({
         isSavingDetails={isSavingDetails}
         onSaveLending={onSaveLending}
       />
+
+      <CopyNotes book={book} />
 
       {activeLoan ? (
         <button

@@ -667,6 +667,7 @@ describe("BookDetail", () => {
             // False, not absent, on a book nobody said not to lend. The server
             // reads it only on a book marked "never lent".
             acknowledge_not_lendable: false,
+            acknowledge_damaged: false,
           }),
         { timeout: 5000 },
       );
@@ -702,6 +703,7 @@ describe("BookDetail", () => {
             loaned_to_patron_id: null,
             due_at: null,
             acknowledge_not_lendable: false,
+            acknowledge_damaged: false,
           }),
         { timeout: 5000 },
       );
@@ -2293,6 +2295,46 @@ describe("BookDetail lending with a due date", () => {
   });
 });
 
+describe("BookDetail lending a copy marked damaged since the page loaded", () => {
+  it("asks for the confirmation once the lend is refused", async () => {
+    stubLoad();
+    renderDetail(OWNER);
+    await openSection("Lending this copy");
+    const user = userEvent.setup();
+    await user.selectOptions(
+      await screen.findByLabelText("Loan to"),
+      String(OTHER.id),
+    );
+
+    // Somebody marks the copy damaged while this page holds the book from
+    // before, and the server answers the lend with the code on the wire.
+    api.on(/\/api\/books\/1$/, {
+      body: makeBook({
+        id: 1,
+        added_by: OWNER,
+        condition: BookCondition.damaged,
+      }),
+    });
+    api.on(/\/api\/loans$/, {
+      status: 409,
+      body: {
+        detail: {
+          message: "This copy is marked damaged.",
+          code: "damaged",
+        },
+      },
+    });
+    await user.click(screen.getByRole("button", { name: "Loan" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      en["lending.refusedDamaged"],
+    );
+    expect(
+      await screen.findByRole("checkbox", { name: en["lending.lendDamaged"] }),
+    ).toBeInTheDocument();
+  });
+});
+
 describe("BookDetail lending a copy on a reading room shelf", () => {
   it("offers no due date for a book filed in a reading room collection", async () => {
     stubLoad({ book: makeBook({ id: 1, added_by: OWNER, collection_id: 8 }) });
@@ -2692,7 +2734,7 @@ describe("BookDetail sections", () => {
       title,
       screen.getByRole("checkbox", { name: /Private/ }),
       screen.getByRole("button", { name: "Move to Trash" }),
-      screen.getByText(/borrower/),
+      screen.getByText("Loaned to borrower"),
       screen.getByRole("button", { name: "Find more details" }),
     ];
     for (const id of BOOK_SECTIONS) {

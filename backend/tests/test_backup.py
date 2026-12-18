@@ -3525,7 +3525,13 @@ class TestLoanTermsSurvive:
         assert set(limits.values()) == {None}
 
     @pytest.mark.parametrize(
-        "edit", [{"max_concurrent_loans": 2}, {"hard_due_on": "2027-01-31"}, {"collection_id": 999}]
+        "edit",
+        [
+            {"max_concurrent_loans": 2},
+            {"overdue_block_at": 2},
+            {"hard_due_on": "2027-01-31"},
+            {"collection_id": 999},
+        ],
     )
     def test_a_hand_edited_collections_terms_row_is_refused_with_a_400(self, client, admin, db, edit):
         """A limit or a hard due date on a collection's row, or a collection the archive lacks."""

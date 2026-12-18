@@ -14,6 +14,7 @@ import accession
 import circulation
 import fees
 import labels
+import lifecycle
 import mailer
 import patron_access
 import patron_data
@@ -41,6 +42,7 @@ from models import (
     LoanRequest,
     Patron,
     PatronAccount,
+    PatronBlock,
     PatronCode,
     PatronField,
     PatronFieldValue,
@@ -94,6 +96,7 @@ ROUTES = [
     ("post", f"{URL}/1/card", None),
     ("put", f"{URL}/1/guarantor", {"card_number": "C2"}),
     ("delete", f"{URL}/1/guarantor", None),
+    ("delete", f"{URL}/1/lock", None),
     ("post", f"{URL}/1/invite", {"delivery": "slip"}),
     ("post", f"{URL}/1/reset", {"delivery": "slip"}),
     ("delete", f"{URL}/1/account", None),
@@ -155,6 +158,7 @@ class TestOnlyAnAdminReachesIt:
             ("post", f"{URL}/{{patron_id}}/card"),
             ("put", f"{URL}/{{patron_id}}/guarantor"),
             ("delete", f"{URL}/{{patron_id}}/guarantor"),
+            ("delete", f"{URL}/{{patron_id}}/lock"),
             ("delete", f"{URL}/{{patron_id}}"),
             ("post", f"{URL}/{{patron_id}}/invite"),
             ("post", f"{URL}/{{patron_id}}/reset"),
@@ -1011,6 +1015,39 @@ class TestTheRecordListsOpenLoans:
 
 def _guarantor(client, admin, child: dict, card: str):
     return client.put(f"{URL}/{child['id']}/guarantor", json={"card_number": card}, headers=admin["headers"])
+
+
+class TestLiftingTheLifecyclesLock:
+    """An admin lifts the lock the patron lifecycle set (ticket 875, owner Q400)."""
+
+    def test_the_record_reads_unlocked_and_the_next_tick_does_not_lock_them_again(self, client, admin, db):
+        patron = _register(client, admin)
+        settings_store.set_value(db, SettingKey.LIBRARY_MODE, "true")
+        settings_store.set_value(db, SettingKey.PATRON_LIFECYCLE_ENABLED, "true")
+        row = db.get(Patron, patron["id"])
+        long_ago = datetime(2020, 1, 1)
+        row.enrolled_at, row.locked_at = long_ago, long_ago
+        db.commit()
+
+        res = client.delete(f"{URL}/{patron['id']}/lock", headers=admin["headers"])
+        lifecycle.run(db, datetime.now(UTC).replace(tzinfo=None))
+        db.commit()
+
+        assert (res.status_code, res.json()["locked_at"]) == (200, None)
+        assert db.get(Patron, patron["id"]).locked_at is None
+
+    def test_an_anonymised_patron_is_not_unlocked_and_their_deletion_is_not_put_off(self, client, admin, db):
+        patron = _register(client, admin)
+        row = db.get(Patron, patron["id"])
+        long_ago = datetime(2020, 1, 1)
+        row.locked_at, row.anonymised_at, row.last_active_at = long_ago, long_ago, long_ago
+        db.commit()
+
+        res = client.delete(f"{URL}/{patron['id']}/lock", headers=admin["headers"])
+        db.expire_all()
+
+        assert res.status_code == 409
+        assert db.get(Patron, patron["id"]).last_active_at == long_ago
 
 
 class TestTheGuarantor:
@@ -1871,6 +1908,161 @@ class TestTheStaffNotes:
             client.patch(f"{URL}/{patron['id']}", json={"surname": "Lee"}, headers=admin["headers"]),
             _find(client, member, "pat"),
             client.get("/api/loans", headers=admin["headers"]),
+        ]
+
+        assert [res.status_code for res in answers] == [200] * len(answers)
+        assert [res.request.url.path for res in answers if "Zebra" in res.text] == []
+
+
+def _block(client, caller, patron_id: int, **body):
+    return client.post(
+        f"{RECORDS}/{patron_id}/blocks",
+        json={"reason": "Damaged two books"} | body,
+        headers=caller["headers"],
+    )
+
+
+class TestThePatronBlocks:
+    """Staff place and lift a block at the record, any member in library mode as
+    with notes, and only an admin deletes one (Q407); the reason is staff's, the
+    message the patron's (ticket 851, Q390)."""
+
+    def test_a_member_places_a_block_and_reads_it_on_the_record(self, client, admin, member, library):
+        patron = _register(client, admin)
+        ends = (datetime.now(UTC).date() + timedelta(days=30)).isoformat()
+
+        placed = _block(client, member, patron["id"], message="  Please see the desk.  ", ends_on=ends)
+        record = _staff_record(client, member, patron["id"]).json()
+
+        assert placed.status_code == 201, placed.text
+        assert [
+            (row["reason"], row["message"], row["ends_on"], row["holds"], row["placed_by"])
+            for row in record["blocks"]
+        ] == [("Damaged two books", "Please see the desk.", ends, True, member["user"]["username"])]
+        assert record["restriction"] == {"kind": "manual", "ends_on": ends, "message": "Please see the desk."}
+
+    def test_a_blank_message_is_stored_as_none(self, client, admin, library):
+        patron = _register(client, admin)
+
+        assert _block(client, admin, patron["id"], message="   ").json()["message"] is None
+
+    def test_a_blank_reason_is_refused(self, client, admin, library):
+        patron = _register(client, admin)
+
+        assert _block(client, admin, patron["id"], reason="   ").status_code == 422
+
+    def test_a_last_day_before_today_is_refused_as_block_ended(self, client, admin, library):
+        patron = _register(client, admin)
+        yesterday = (datetime.now(UTC).date() - timedelta(days=2)).isoformat()
+
+        res = _block(client, admin, patron["id"], ends_on=yesterday)
+
+        assert (res.status_code, res.json()["detail"][0]["type"]) == (422, patrons_router.BLOCK_ENDED)
+        assert _staff_record(client, admin, patron["id"]).json()["blocks"] == []
+
+    def test_a_member_lifts_a_block_which_ends_and_stays_on_the_record(self, client, admin, member, library):
+        patron = _register(client, admin)
+        placed = _block(client, admin, patron["id"]).json()
+
+        res = client.post(f"{RECORDS}/{patron['id']}/blocks/{placed['id']}/lift", headers=member["headers"])
+        record = _staff_record(client, member, patron["id"]).json()
+
+        assert res.status_code == 200, res.text
+        assert [(row["holds"], row["lifted_by"]) for row in record["blocks"]] == [
+            (False, member["user"]["username"])
+        ]
+        assert record["blocks"][0]["lifted_at"] is not None
+        assert record["restriction"] is None
+
+    def test_a_second_lift_keeps_the_first_stamp(self, client, admin, member, library):
+        patron = _register(client, admin)
+        placed = _block(client, admin, patron["id"]).json()
+        lift = f"{RECORDS}/{patron['id']}/blocks/{placed['id']}/lift"
+
+        first = client.post(lift, headers=member["headers"]).json()
+        second = client.post(lift, headers=admin["headers"]).json()
+
+        assert (second["lifted_by"], second["lifted_at"]) == (first["lifted_by"], first["lifted_at"])
+
+    def test_a_member_may_not_delete_a_block(self, client, admin, member, library):
+        patron = _register(client, admin)
+        placed = _block(client, admin, patron["id"]).json()
+
+        res = client.delete(f"{RECORDS}/{patron['id']}/blocks/{placed['id']}", headers=member["headers"])
+
+        assert res.status_code == 403
+        assert len(_staff_record(client, admin, patron["id"]).json()["blocks"]) == 1
+
+    def test_an_admin_deletes_a_block_off_the_record(self, client, admin, library):
+        patron = _register(client, admin)
+        placed = _block(client, admin, patron["id"]).json()
+
+        res = client.delete(f"{RECORDS}/{patron['id']}/blocks/{placed['id']}", headers=admin["headers"])
+        record = _staff_record(client, admin, patron["id"]).json()
+
+        assert res.status_code == 204
+        assert (record["blocks"], record["restriction"]) == ([], None)
+
+    def test_a_block_is_not_reached_through_another_patron(self, client, admin, library):
+        patron = _register(client, admin, card_number="C1")
+        other = _register(client, admin, card_number="C2")
+        placed = _block(client, admin, patron["id"]).json()
+
+        res = client.delete(f"{RECORDS}/{other['id']}/blocks/{placed['id']}", headers=admin["headers"])
+
+        assert res.status_code == 404
+        assert len(_staff_record(client, admin, patron["id"]).json()["blocks"]) == 1
+
+    def test_a_member_in_a_household_may_neither_place_nor_lift_one(self, client, admin, member, db):
+        settings_store.set_value(db, SettingKey.LIBRARY_MODE, "true")
+        db.commit()
+        patron = _register(client, admin)
+        placed = _block(client, admin, patron["id"]).json()
+        settings_store.set_value(db, SettingKey.LIBRARY_MODE, "false")
+        db.commit()
+
+        answers = [
+            _block(client, member, patron["id"]).status_code,
+            client.post(
+                f"{RECORDS}/{patron['id']}/blocks/{placed['id']}/lift", headers=member["headers"]
+            ).status_code,
+        ]
+
+        assert answers == [404, 404]
+
+    def test_no_session_may_place_one(self, client, admin, library):
+        patron = _register(client, admin)
+
+        res = client.post(f"{RECORDS}/{patron['id']}/blocks", json={"reason": "Any"})
+
+        assert res.status_code == 401
+
+    def test_an_ended_block_stays_listed_and_holds_nothing(self, client, admin, db, library):
+        patron = _register(client, admin)
+        _block(client, admin, patron["id"])
+        db.scalars(select(PatronBlock)).one().ends_on = datetime.now(UTC).date() - timedelta(days=2)
+        db.commit()
+
+        record = _staff_record(client, admin, patron["id"]).json()
+
+        assert ([row["holds"] for row in record["blocks"]], record["restriction"]) == ([False], None)
+
+    def test_the_export_carries_each_block_with_its_reason(self, client, admin, library):
+        patron = _register(client, admin)
+        _block(client, admin, patron["id"], reason="Shouted at staff")
+
+        blocks = _export(client, admin, patron["id"]).json()["blocks"]
+
+        assert [row["reason"] for row in blocks] == ["Shouted at staff"]
+
+    def test_the_reason_reaches_no_other_payload(self, client, admin, member, library):
+        patron = _register(client, admin)
+        _block(client, member, patron["id"], reason="Zebra crossing remark")
+
+        answers = [
+            _search(client, admin, {"q": "pat"}),
+            client.get(f"{URL}/{patron['id']}", headers=admin["headers"]),
+            _find(client, member, "pat"),
         ]
 
         assert [res.status_code for res in answers] == [200] * len(answers)

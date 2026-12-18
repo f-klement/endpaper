@@ -32,6 +32,7 @@ from enums import (
     WithdrawalReason,
 )
 from models import (
+    ALERT_MAX,
     AUTHOR_LINE_MAX,
     BLANK_IS_NULL,
     BOOK_COLUMNS,
@@ -44,6 +45,7 @@ from models import (
     ISBN_MAX,
     LANGUAGE_MAX,
     LOCATION_MAX,
+    MATERIALS_MAX,
     MAX_PAGE_NUMBER_IN_A_BOOK,
     MAX_SERIES_INDEX,
     MAX_YEAR,
@@ -160,6 +162,11 @@ CallNumber = Annotated[str | None, Field(max_length=CALL_NUMBER_MAX), AfterValid
 #: Which volume or part a copy is, as a member types it (`models.Book.volume`):
 #: one line, and a blank clears it.
 Volume = Annotated[str | None, Field(max_length=VOLUME_MAX), AfterValidator(a_line_or_nothing)]
+
+#: The alert on a copy, and what goes out with it, as a member types each
+#: (`models.Book.alert`, `models.Book.materials`): one line, a blank clears it.
+Alert = Annotated[str | None, Field(max_length=ALERT_MAX), AfterValidator(a_line_or_nothing)]
+Materials = Annotated[str | None, Field(max_length=MATERIALS_MAX), AfterValidator(a_line_or_nothing)]
 
 #: More names than a credit line could ever hold: one character each, with
 #: `authors.CREDIT_SEPARATOR` between them, in `AUTHOR_LINE_MAX`. Derived rather
@@ -900,6 +907,10 @@ class CopyCreate(BaseModel):
     call_number: CallNumber = None
     #: Which volume or part of its title this copy is, such as `Bd. 3`.
     volume: Volume = None
+    #: The alert the desk shows with this copy, and what goes out with it
+    #: (`models.Book.alert`, `models.Book.materials`): a copy's own, never its sibling's.
+    alert: Alert = None
+    materials: Materials = None
 
     @field_validator("purchase_currency")
     @classmethod
@@ -1026,6 +1037,12 @@ class BookColumns(BaseModel):
     #: Which volume or part of its title this copy is, such as `Bd. 3` or
     #: `Disc 2`; null for a copy that is the whole work (`models.Book.volume`).
     volume: str | None = None
+    #: The alert the desk shows with this copy at the scan, the checkout and the
+    #: return among them; null for none (`models.Book.alert`).
+    alert: str | None = None
+    #: What goes out with this copy, such as `1 CD, 1 map`; null for nothing
+    #: (`models.Book.materials`).
+    materials: str | None = None
     #: Where the record came from, null for a row written before anybody asked.
     record_origin: RecordOrigin | None = None
     #: Whether anything here changed the record since it arrived, null likewise.
@@ -1579,6 +1596,12 @@ class BookDetailsUpdate(BaseModel):
     #: Which volume or part of its title this copy is (`models.Book.volume`);
     #: a blank or a null clears it.
     volume: Volume = None
+    #: The alert the desk shows with this copy at the scan (`models.Book.alert`);
+    #: a blank or a null clears it.
+    alert: Alert = None
+    #: What goes out with this copy, such as `1 CD, 1 map`
+    #: (`models.Book.materials`); a blank or a null clears it.
+    materials: Materials = None
 
     #: The subjects on this book, replaced wholesale. **An empty list clears
     #: them, and this is the only removal in the product that is not deleting

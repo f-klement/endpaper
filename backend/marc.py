@@ -414,7 +414,7 @@ def _credited_names(author: str | None) -> list[str]:
 
 @dataclass(frozen=True, slots=True)
 class Holding:
-    """One item an exported record names, as the export route read it.
+    """One item a record names: as the export route read it, or as `_items` read a file.
 
     **Values rather than the Book**, so this module never reads a copy column:
     `tests/test_sru.py::TestTheRecordCarriesNoColumnThePublicPayloadWithholds`
@@ -510,7 +510,7 @@ def _record_element(
     | `655 #7 $a $0 $2` | a `gnd` content or carrier term | `Fields.controlled_subjects` |
     | `700 0# $a $4` | every credited name after the first | `Fields.authors` |
     | `856 4# $u $y` | an `online_links` row, never a file reference | `Fields.online_links` |
-    | `852`, `876` | `holdings`, by `_holdings` | nothing: an import is one Book a record |
+    | `852`, `876` | `holdings`, by `_holdings` | `_items`, into `ParsedMarc.holdings` |
 
     **`100` and `700` carry first indicator `0`, "forename".** That is the
     specification's name for a personal name in direct order, which is what
@@ -880,18 +880,22 @@ class ParsedMarc:
     #: (owner's ruling, 2026-10-15), and a `Record` field would join every
     #: catalogue merge and fold that never reads one. Empty means none for all.
     links: tuple[tuple[Link, ...], ...] = ()
+    #: Each record's items (`_items`), at the same position as the record and
+    #: beside it for the links' reason. Empty means none for all.
+    holdings: tuple[tuple[Holding, ...], ...] = ()
 
     def __post_init__(self) -> None:
-        if self.links and len(self.links) != len(self.records):
-            raise ValueError("one tuple of links per record, or none at all")
+        if any(len(each) not in (0, len(self.records)) for each in (self.links, self.holdings)):
+            raise ValueError("one tuple of links and of holdings per record, or none at all")
 
     @property
     def total(self) -> int:
         return len(self.records) + self.skipped
 
-    def entries(self) -> Iterator[tuple[Record, tuple[Link, ...]]]:
-        """Each record with its links."""
-        return zip(self.records, self.links or ((),) * len(self.records), strict=True)
+    def entries(self) -> Iterator[tuple[Record, tuple[Link, ...], tuple[Holding, ...]]]:
+        """Each record with its links and its items."""
+        none = ((),) * len(self.records)
+        return zip(self.records, self.links or none, self.holdings or none, strict=True)
 
 
 #: How much of the file is sniffed for the two shapes that are refused outright.
@@ -1092,6 +1096,84 @@ def _record(fields: Fields) -> Record | None:
     )
 
 
+# ── Holdings in ───────────────────────────────────────────────────────────────
+
+
+def _items(fields: Fields) -> tuple[Holding, ...]:
+    """The items a record says its library holds, one `Holding` a field (owner, Q395).
+
+    Read off three shapes, in this order:
+
+    * **Each `876`** is one item: its barcode in `$p`, a number it carried
+      before in `$x` (what `_holdings` writes), and its location from the `852`
+      its `$8` links to.
+    * **Each `852` no `876` links to** is one item of its own, `$c` its
+      location and `$p` its barcode, which MARC 21 defines on the `852` too,
+      **where it carries either** (`_names_an_item`). An `852` an `876`
+      links to is that item's location and no second item.
+    * **Each `952`** is one Koha item: `$c` its shelving location, `$p` its
+      barcode. Koha writes it on every record it exports with items.
+
+    `item_id` is None on every one: an id names an item in the system that
+    wrote the file, and the copy this import makes is given its own. **A
+    field carrying no value is no item** (`_carrying`).
+    """
+    locations = {_link_number(entry): entry for entry in fields.get("852") if entry.get("8")}
+    linked: set[str] = set()
+    items: list[Holding] = []
+    for entry in _carrying(fields, "876"):
+        link = _link_number(entry)
+        location = locations.get(link) if link else None
+        if location is not None:
+            linked.add(link)
+        items.append(
+            Holding(
+                None,
+                shelving_location=location.get("c") if location is not None else None,
+                piece_designation=entry.get("p"),
+                nonpublic_note=entry.get("x"),
+            )
+        )
+    items += [
+        Holding(None, shelving_location=entry.get("c"), piece_designation=entry.get("p"))
+        for entry in _carrying(fields, "852")
+        if _link_number(entry) not in linked and _names_an_item(entry)
+    ]
+    items += [
+        Holding(None, shelving_location=entry.get("c"), piece_designation=entry.get("p"))
+        for entry in _carrying(fields, "952")
+    ]
+    return tuple(items)
+
+
+def _carrying(fields: Fields, tag: str) -> list[Subfields]:
+    """Each `tag` field carrying a value. `Fields` keeps an empty datafield as
+    an entry, and an empty `952` is forty bytes: read as an item, every one
+    would be an owned copy, numbered and labelled."""
+    return [entry for entry in fields.get(tag) if any(value.strip() for value in entry.values())]
+
+
+def _names_an_item(entry: Subfields) -> bool:
+    """Whether an unlinked `852` carries a barcode, `$p`, or a location, `$c`.
+
+    A copy cataloguing file carries the record's source library's `852`,
+    typically `$a $b $h` (institution, sublocation, call number) and nothing
+    else. Read as an item, it would arrive as an owned, labelled copy of a
+    book this library does not hold.
+    """
+    return any((entry.get(code) or "").strip() for code in ("p", "c"))
+
+
+def _link_number(entry: Subfields) -> str:
+    """The linking number of a field's `$8`, the part before its first `.` or `\\`.
+
+    `1.1\\x` on an `876` and `1` on its `852` both answer `1`, which is how an
+    item finds its location. Empty where the field carries no `$8`, which links
+    nothing: an `852` with none is never taken for a linked one.
+    """
+    return re.split(r"[.\\]", entry.get("8") or "", maxsplit=1)[0]
+
+
 #: A local copy's answer to `marc_fields.Fields.copy_questions`: the questions
 #: it confirms, asked once for a whole file.
 type CopyLookup = Callable[[set[CopyQuestion]], frozenset[CopyQuestion]]
@@ -1138,6 +1220,7 @@ def read(
     """
     records = []
     links = []
+    items = []
     skipped = 0
     refused = 0
     for nodes, unreadable in _chunks(content, charset):
@@ -1158,13 +1241,16 @@ def read(
             else:
                 records.append(record)
                 links.append(tuple(fields.online_links()))
+                items.append(_items(fields))
     if skipped:
         logger.info(
             "Skipped %d MARC records with no title",
             skipped,
             extra=logs.event("marc_record.skipped", count=skipped, reason="no_title"),
         )
-    return ParsedMarc(records=tuple(records), skipped=skipped + refused, links=tuple(links))
+    return ParsedMarc(
+        records=tuple(records), skipped=skipped + refused, links=tuple(links), holdings=tuple(items)
+    )
 
 
 def _held(copies: CopyLookup | None, asked: set[CopyQuestion]) -> frozenset[CopyQuestion]:

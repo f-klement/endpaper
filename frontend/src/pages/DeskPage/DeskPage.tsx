@@ -34,6 +34,7 @@ import {
   useDesk,
   useDeskHold,
   type DeskTarget,
+  type UseBookDropResult,
   type UseCardReadResult,
   type UseDeskHoldResult,
   type UseDeskResult,
@@ -51,6 +52,7 @@ const REFUSALS: Record<string, MessageKey> = {
   reading_room: "desk.refused.readingRoom",
   no_loan_period: "desk.refused.noLoanPeriod",
   not_lendable: "desk.refused.notLendable",
+  damaged: "desk.refused.damaged",
   digital_copy: "desk.refused.digitalCopy",
   reserved_at_a_station: "desk.refused.reservedAtAStation",
   restricted: "desk.refused.restricted",
@@ -59,6 +61,7 @@ const REFUSALS: Record<string, MessageKey> = {
   wanted: "desk.refused.wanted",
   claimed_returned: "desk.refused.claimedReturned",
   fees_due: "desk.refused.feesDue",
+  patron_blocked: "desk.refused.patronBlocked",
   already_out: "desk.refused.alreadyOut",
   held_for_another: "desk.refused.heldForAnother",
 };
@@ -71,13 +74,15 @@ const REFUSALS: Record<string, MessageKey> = {
  * reads as the general error, since there it means something else. Checkout
  * words a 422, the one a picked due date draws (ticket 857): past the
  * patron's hard due date, or a reading room copy, which is lent for the day.
+ * Return words its own, the one a book drop day outside the last week draws
+ * (ticket 852).
  */
 const SHARED_BY_STATUS: Record<number, MessageKey> = {
   400: "desk.refused.unreadable",
   404: "desk.refused.notFound",
 };
 const BY_STATUS: Record<DeskMode, Record<number, MessageKey>> = {
-  return: SHARED_BY_STATUS,
+  return: { ...SHARED_BY_STATUS, 422: "desk.refused.returnedOn" },
   renew: { ...SHARED_BY_STATUS, 403: "desk.refused.notYours" },
   checkout: { ...SHARED_BY_STATUS, 422: "desk.refused.dueDate" },
   lost: SHARED_BY_STATUS,
@@ -108,7 +113,7 @@ const MODES: {
   { mode: "use", label: "desk.mode.use", library: true },
 ];
 
-interface DeskPageProps {
+export interface DeskPageProps {
   canCheckOut: boolean;
   /** Whether the session is an admin's: only an admin passes a loan limit. */
   isAdmin?: boolean;
@@ -120,6 +125,12 @@ interface DeskPageProps {
    * person's decision and the trace would name somebody who was not there.
    */
   atStation?: boolean;
+  /**
+   * Book drop mode (ticket 852), handed in by `MembersDesk`; none at a
+   * station, which may not date a return (owner, Q410) and whose screen
+   * never reaches the route that reads the book drop day.
+   */
+  bookDrop?: UseBookDropResult;
 }
 
 /**
@@ -151,6 +162,7 @@ export default function DeskPage({
   isAdmin = false,
   modes,
   atStation = false,
+  bookDrop,
 }: DeskPageProps) {
   const { t } = useTranslation();
   const desk = useDesk();
@@ -160,9 +172,16 @@ export default function DeskPage({
   const held = useHeldCard();
   const cardRead = useCardRead();
   const holding = useDeskHold();
-  const scan = useDeskScans(mode, held, desk, cardRead, holding);
+  const scan = useDeskScans(
+    mode,
+    held,
+    desk,
+    cardRead,
+    holding,
+    returnedOn(bookDrop),
+  );
   const [camera, setCamera] = useState(false);
-  const canDeclare = isAdmin || atStation;
+  const { canDeclare, mayPassALimit } = deskRights(isAdmin, atStation);
   const codeField = useRef<HTMLInputElement>(null);
 
   // A mode chosen under a hold lets go of it: a held scan returns or lends by
@@ -220,6 +239,9 @@ export default function DeskPage({
             codeField={codeField}
           />
         )}
+        {mode === "return" && bookDrop !== undefined && (
+          <BookDropFields bookDrop={bookDrop} next={codeField} />
+        )}
         <TextField
           label={t("desk.code")}
           value={code}
@@ -250,7 +272,7 @@ export default function DeskPage({
         local={scan.local}
         desk={desk}
         card={held.card}
-        mayPassALimit={isAdmin && !atStation}
+        mayPassALimit={mayPassALimit}
         onPick={(bookId) => scan.sendCopy({ book_id: bookId })}
       />
       <DeclareQuestion
@@ -260,6 +282,18 @@ export default function DeskPage({
       />
     </div>
   );
+}
+
+/**
+ * What the session may do at the desk: an admin, or anyone at a station,
+ * declares a loan lost (Q233); an admin alone passes a loan limit, and never
+ * at a station, where the server refuses the acknowledgement.
+ */
+function deskRights(isAdmin: boolean, atStation: boolean) {
+  return {
+    canDeclare: isAdmin || atStation,
+    mayPassALimit: isAdmin && !atStation,
+  };
 }
 
 /**
@@ -323,6 +357,32 @@ function asksFirst(mode: DeskMode, target: DeskTarget): target is AskedCopy {
 }
 
 /**
+ * The day a return is dated, as `useDeskScans` takes it: empty for now (book
+ * drop off, or none at a station), or null while book drop is on and its day
+ * has not arrived (ticket 852).
+ */
+function returnedOn(bookDrop: UseBookDropResult | undefined): string | null {
+  if (bookDrop?.waiting) return null;
+  return bookDrop?.day ?? "";
+}
+
+/**
+ * The refusal the desk makes before sending a copy, if any: a check out with
+ * no card held, or a return while book drop's day is still on its way, which
+ * sent would go out dated now while the switch shows it dated.
+ */
+function refusedBeforeSending(
+  mode: DeskMode,
+  card: string,
+  droppedOn: string | null,
+): MessageKey | null {
+  if (mode === "checkout" && card === "") return "desk.refused.cardFirst";
+  if (mode === "return" && droppedOn === null)
+    return "desk.refused.bookDropWaiting";
+  return null;
+}
+
+/**
  * What a read does at the desk, in the mode given: a card is held, a copy is
  * sent, and a refusal the desk makes before sending anything is `local`, shown
  * over the server's.
@@ -333,6 +393,7 @@ function useDeskScans(
   desk: UseDeskResult,
   cardRead: UseCardReadResult,
   holding: UseDeskHoldResult,
+  droppedOn: string | null,
 ) {
   const [local, setLocal] = useState<MessageKey | null>(null);
   const lastRead = useRef({ code: "", at: 0 });
@@ -372,13 +433,15 @@ function useDeskScans(
   }
 
   // Refused here rather than by the server's 422, so the desk says what to do.
-  // A copy refused so was never sent, so its rescan once the card is held is
-  // no repeat: forgetting it keeps the repeat window from swallowing that.
+  // A copy refused so was never sent, so its rescan once the card is held, or
+  // once the book drop day has arrived, is no repeat: forgetting it keeps the
+  // repeat window from swallowing that.
   function sendCopy(target: DeskTarget) {
     setLocal(null);
-    if (mode === "checkout" && held.card === "") {
+    const refusal = refusedBeforeSending(mode, held.card, droppedOn);
+    if (refusal !== null) {
       lastRead.current = { code: "", at: 0 };
-      setLocal("desk.refused.cardFirst");
+      setLocal(refusal);
     } else if (asksFirst(mode, target)) setAsking(target);
     else
       desk.act({
@@ -386,6 +449,7 @@ function useDeskScans(
         target,
         cardNumber: held.card,
         dueAt: dueAtFor(mode, dueOn),
+        returnedOn: mode === "return" ? droppedOn : null,
       });
   }
 
@@ -518,7 +582,12 @@ function CheckoutFields({
       />
       <FeesMark card={card} cardRead={cardRead} />
       {holding.until === null && (
-        <DueField value={dueOn} onChange={onDueOn} next={codeField} />
+        <DayField
+          label="desk.dueDate"
+          value={dueOn}
+          onChange={onDueOn}
+          next={codeField}
+        />
       )}
     </>
   );
@@ -569,15 +638,24 @@ function CardField({
  * retyping one segment of a date already set makes a full date at its first
  * digit, and the second would land in `next`. A year counts as full only at
  * four digits and no leading zero.
+ *
+ * The day a book drop return is dated (ticket 852) is the same field, for
+ * the same wedge, held to the days the server allows by `min` and `max`.
  */
-function DueField({
+function DayField({
+  label,
   value,
   onChange,
   next,
+  min,
+  max,
 }: {
+  label: MessageKey;
   value: string;
   onChange: (value: string) => void;
   next: RefObject<HTMLInputElement | null>;
+  min?: string;
+  max?: string;
 }) {
   const { t } = useTranslation();
   const field = useRef<HTMLInputElement>(null);
@@ -586,8 +664,8 @@ function DueField({
   // calendar pick would wait as if typed.
   const typed = useRef(false);
   // The wait for a typed date to settle, restarted by every key and change in
-  // the field, so a key restarts it. The date is read when it ends, so a
-  // segment still being retyped then moves nothing.
+  // the field, so a key restarts it. The date is read when the wait ends, so
+  // a date cleared or left partial by then moves nothing.
   const wait = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const settle = () => {
     clearTimeout(wait.current);
@@ -598,10 +676,12 @@ function DueField({
   useEffect(() => () => clearTimeout(wait.current), []);
   return (
     <label className="block">
-      <span className="text-sm">{t("desk.dueDate")}</span>
+      <span className="text-sm">{t(label)}</span>
       <input
         ref={field}
         type="date"
+        min={min}
+        max={max}
         className="w-full rounded-lg border border-paper-300 p-2"
         value={value}
         onChange={(event) => {
@@ -654,6 +734,51 @@ const FULL_DATE = /^[1-9]\d{3}-\d{2}-\d{2}$/;
 
 /** How long a full due date waits without a key before the focus moves on. */
 const DUE_SETTLES_MS = 1000;
+
+/**
+ * Book drop mode (ticket 852): a switch, and while on, the day every return
+ * is dated, the last open day until another is picked within the last week
+ * (owner, Q391). The switch hands focus back to the code field, so the
+ * wedge's next scan is a copy rather than a keypress on the box. Emptying
+ * the day goes back to the last open day rather than to now: only the
+ * switch dates returns now again. A day the server failed to give leaves the
+ * switch off and says so.
+ */
+function BookDropFields({
+  bookDrop,
+  next,
+}: {
+  bookDrop: UseBookDropResult;
+  next: RefObject<HTMLInputElement | null>;
+}) {
+  const { t } = useTranslation();
+  return (
+    <>
+      <label className="flex items-center gap-2 text-sm">
+        <input
+          type="checkbox"
+          checked={bookDrop.on}
+          onChange={(event) => {
+            bookDrop.turn(event.target.checked);
+            next.current?.focus();
+          }}
+        />
+        {t("desk.bookDrop")}
+      </label>
+      {bookDrop.failed && <p role="alert">{t("desk.bookDropFailed")}</p>}
+      {bookDrop.on && bookDrop.window !== undefined && (
+        <DayField
+          label="desk.returnedOn"
+          value={bookDrop.day}
+          onChange={bookDrop.pick}
+          next={next}
+          min={bookDrop.window.earliest}
+          max={bookDrop.window.today}
+        />
+      )}
+    </>
+  );
+}
 
 /**
  * The held card's fees due mark, once the server has answered for this card.
@@ -933,11 +1058,13 @@ function wayPast(
   mayPassALimit: boolean,
 ):
   | "acknowledgeNotLendable"
+  | "acknowledgeDamaged"
   | "acknowledgeFeesDue"
   | "acknowledgeLimit"
   | "ask"
   | null {
   if (refusal === "desk.refused.notLendable") return "acknowledgeNotLendable";
+  if (refusal === "desk.refused.damaged") return "acknowledgeDamaged";
   if (refusal === "desk.refused.feesDue") return "acknowledgeFeesDue";
   if (refusal !== "desk.refused.loanLimit") return null;
   return mayPassALimit ? "acknowledgeLimit" : "ask";

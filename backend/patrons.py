@@ -412,6 +412,82 @@ def erase(db: Session, patron_ids: Collection[int], now: datetime) -> int:
     ids = sorted(set(patron_ids))
     if not ids:
         return 0
+    anonymised = _off_their_loans(db, ids, now)
+    # Counted after `_off_their_loans` holds each patron, not before: a read and
+    # an upsert ahead of the hold meet a payment already holding one, and SQLite
+    # refuses the erasure with `database is locked` rather than waiting.
+    _count_erased(db, ids, now)
+    _off_everything_else(db, ids, now)
+    # The years they borrowed in (Q215 B): the one statistic keyed by them.
+    tallies.forget_borrowers(db, ids)
+    # A child whose guarantor goes stands alone again, keeping every loan and
+    # fee: the debt was always the child's, and their notices go back to them.
+    db.execute(
+        update(Patron)
+        .where(Patron.guarantor_id.in_(ids))
+        .values(guarantor_id=None)
+        .execution_options(synchronize_session=False)
+    )
+    db.execute(delete(Patron).where(Patron.id.in_(ids)).execution_options(synchronize_session=False))
+    db.expire_all()
+    return anonymised
+
+
+def anonymise(db: Session, patron_ids: Collection[int], now: datetime) -> None:
+    """Leave these patrons' rows with no person in them, for the lifecycle (ticket 875, Q400).
+
+    **Everything `erase` takes, but the row and its years**: the loans and the
+    ledger lose them, every personal and transient table and the account go,
+    and the row keeps only what the statistics read (its category, enrolment
+    and the years they borrowed in) and the lifecycle's own stamps, until
+    `erase` deletes it. Their names, contact and expiry are cleared, the card
+    number is withdrawn for a fresh one nobody holds, so neither a search nor
+    a scan finds the row, and any guarantor link either way is cut. Not
+    counted as an erasure: the deletion is. Flushes and does not commit.
+    """
+    ids = sorted(set(patron_ids))
+    if not ids:
+        return
+    _off_their_loans(db, ids, now)
+    _off_everything_else(db, ids, now)
+    db.execute(
+        update(Patron)
+        .where(or_(Patron.id.in_(ids), Patron.guarantor_id.in_(ids)))
+        .values(guarantor_id=None)
+        .execution_options(synchronize_session=False)
+    )
+    db.expire_all()
+    for patron in db.scalars(select(Patron).where(Patron.id.in_(ids))):
+        _scrub(db, patron, now)
+
+
+def _scrub(db: Session, patron: Patron, now: datetime) -> None:
+    """Clear the person out of one row and withdraw its card number. Flushes."""
+    patron.surname = ""
+    for column in _PERSONAL_COLUMNS:
+        setattr(patron, column, None)
+    patron.anonymised_at = now
+    replace_card(db, patron, now)
+
+
+#: The columns of `patrons` that `_scrub` clears, beside the surname, which
+#: may not be null and is emptied. Every one names, reaches or places the person.
+_PERSONAL_COLUMNS: Final = (
+    "given_names",
+    "preferred_name",
+    "email",
+    "phone",
+    "street",
+    "house_number",
+    "postcode",
+    "city",
+    "expires_on",
+    "expiry_notified_on",
+)
+
+
+def _off_their_loans(db: Session, ids: list[int], now: datetime) -> int:
+    """Take these patrons off every loan and write off what they owe. Returns the loans changed."""
     # A DML statement's result is a cursor result; the session types it wider.
     anonymised = cast(
         CursorResult[Any],
@@ -423,10 +499,11 @@ def erase(db: Session, patron_ids: Collection[int], now: datetime) -> int:
         ),
     )
     fees.write_off(db, ids, now)
-    # Counted after `write_off` holds each patron, not before: a read and an
-    # upsert ahead of the hold meet a payment already holding one, and SQLite
-    # refuses the erasure with `database is locked` rather than waiting.
-    _count_erased(db, ids, now)
+    return anonymised.rowcount
+
+
+def _off_everything_else(db: Session, ids: list[int], now: datetime) -> None:
+    """Take these patrons off the ledger and delete every other row about them but the statistic."""
     db.execute(
         update(Fee)
         .where(Fee.patron_id.in_(ids))
@@ -454,19 +531,6 @@ def erase(db: Session, patron_ids: Collection[int], now: datetime) -> int:
     # Their account and every code they were handed, in this transaction, so
     # erasure stays one function and leaves no sign in behind the record.
     forget_accounts(db, ids)
-    # The years they borrowed in (Q215 B): the one statistic keyed by them.
-    tallies.forget_borrowers(db, ids)
-    # A child whose guarantor goes stands alone again, keeping every loan and
-    # fee: the debt was always the child's, and their notices go back to them.
-    db.execute(
-        update(Patron)
-        .where(Patron.guarantor_id.in_(ids))
-        .values(guarantor_id=None)
-        .execution_options(synchronize_session=False)
-    )
-    db.execute(delete(Patron).where(Patron.id.in_(ids)).execution_options(synchronize_session=False))
-    db.expire_all()
-    return anonymised.rowcount
 
 
 #: Why `guarantor_refusal` refuses a pair, each the `detail` of a 409.

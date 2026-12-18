@@ -499,6 +499,12 @@ describe("the copy request agrees with the API", () => {
     volume:
       "which volume a copy is, is typed on the book page's copy panel; a new " +
       "copy starts with none, since another object may be another volume.",
+    alert:
+      "the alert the desk shows with a copy is typed on the book page's copy " +
+      "panel; a new copy starts with none, never its sibling's.",
+    materials:
+      "what goes out with a copy is typed on the book page's copy panel; a " +
+      "new copy starts with none, since another object may carry other parts.",
   };
 
   it("sends no field the endpoint does not accept", () => {

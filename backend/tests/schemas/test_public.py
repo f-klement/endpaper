@@ -133,6 +133,14 @@ WITHHELD: dict[str, str] = {
         "which part of the work this household's copy is, a detail of one copy "
         "as `condition` is, and withheld for its reason"
     ),
+    "alert": (
+        "what the household asks whoever scans this copy to check, a detail of "
+        "one copy as `condition` is, and withheld for its reason"
+    ),
+    "materials": (
+        "what goes out with this household's copy, a detail of one copy as "
+        "`condition` is, and withheld for its reason"
+    ),
     "added_at": "when this household acquired it",
     "accession": (
         "the number on this household's label for the object, which is how it "

@@ -148,7 +148,7 @@ caught would prove nothing about the new one. What is *still* not caught:
   `dependencies.py` first; `unavailable_on` and `live_pickups_on` read, and
   `store_lapses` writes, pickups by ids for the same reason, and
   `reshelving_on` reads returned loans by ids for it too.
-  `open_loans_held_by` and `count_closed_before` read
+  `open_loans_held_by`, `overdue_loans_held_by` and `count_closed_before` read
   the whole table through the private `_whole_table`, and
   `prune_closed_before` and `count_out` delete through `_delete_counting`, for
   the desk's per patron limit, for retention and for a purge: each counts or
@@ -2027,6 +2027,15 @@ RELATIONSHIP_READERS: Final = {
             "a query already chose, and choose no row themselves. `Loans` applies them to a query it "
             "has already scoped, and `routers/loans.py` to the viewer scoped overdue query; a query "
             "they are handed to chooses the rows.",
+        ),
+        (
+            "late = ( _whole_table(db) .open() ._query.filter( Loan.loaned_to_patron_id == patron_id, "
+            "Loan.claimed_returned_at.is_(None), Loan.due_at < now, "
+            "Loan.book.has(Book.deleted_at.is_(None)), ) )",
+            "`overdue_loans_held_by`, the count the overdue block reads (ticket 851): an EXISTS asking "
+            "only whether a loan's own copy is trashed, so a late loan of a trashed copy blocks nobody. "
+            "A count of one patron's loans, read at the lend and on the patron's card and record, and "
+            "no row or column of a Book leaves.",
         ),
         (
             "return ( _whole_table(db) .open() ._query.filter( Loan.claimed_returned_at.is_(None), "

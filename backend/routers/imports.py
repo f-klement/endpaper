@@ -51,7 +51,7 @@ from dependencies import CurrentUser, DbSession
 from enums import RecordCharset
 from errors import a_lost_race_answers_409
 from import_readers import ImportReader
-from importing import HarvestKeys, Import, MarcImport, recognise_stored, stored_record
+from importing import HarvestKeys, Import, MarcImport, recognise_stored, row_items, stored_record
 from models import HARVEST_BASE_URL_MAX, HARVEST_SET_SPEC_MAX, Book, Harvest, ImportBatch, User
 from ratelimit import import_limiter
 from refusals import refuses
@@ -152,6 +152,7 @@ def preview_import(
     # corrects a mapping cannot see the corrected result, which defeats the
     # point of looking before anything is written.
     parsed = _parse(_read_upload(file), _parse_overrides(overrides), reader)
+    library = settings_store.library_mode(db)
 
     return ImportPreviewOut(
         headers=parsed.headers,
@@ -165,6 +166,7 @@ def preview_import(
         # A count of this file rather than "often hundreds", so the warning
         # about bringing tags across is about the file in hand.
         distinct_tags=len({tag.lower() for row in parsed.rows for tag in row.tags}),
+        items=sum(len(row_items(row, library=library)) for row in parsed.rows),
         rows=[
             ImportPreviewRow(
                 title=row.title,
@@ -357,11 +359,18 @@ def preview_marc(
     _require_library_mode(db)
     import_limiter.check(current_user.username)
 
-    return _previewed(db, current_user.id, _read_marc(db, _read_upload(file), charset))
+    parsed = _read_marc(db, _read_upload(file), charset)
+    # A harvest reads no items (`importing._Creating.items`), so only a file counts them.
+    return _previewed(db, current_user.id, parsed, items=sum(map(len, parsed.holdings)))
 
 
 def _previewed(
-    db: Session, viewer_id: int, parsed: marc.ParsedMarc, keyed: Sequence[recognition.Answer | None] = ()
+    db: Session,
+    viewer_id: int,
+    parsed: marc.ParsedMarc,
+    keyed: Sequence[recognition.Answer | None] = (),
+    *,
+    items: int = 0,
 ) -> MarcPreviewOut:
     """`preview_marc`'s counts and rows over records already read, as `viewer_id`
     sees the shelf. The harvest preview asks through here too, so a file and a
@@ -392,6 +401,7 @@ def _previewed(
         already_held=answers[recognition.Seen],
         in_trash=answers[recognition.InTrash],
         ambiguous=answers[recognition.Tied],
+        items=items,
         rows=[
             MarcPreviewRow(
                 title=record.title or "",
@@ -438,9 +448,13 @@ def import_marc(
     creating them by default would fill the shelf; a catalogue transfer that
     adds no records has transferred nothing.
 
-    Records added this way arrive `ownership=unknown`: another institution's
+    A record naming no items arrives `ownership=unknown`: another institution's
     record says that institution holds the book. They are confirmed together
     from the library view, which is what the bulk ownership endpoint is for.
+    **A record naming items (`852`, `876`, Koha's `952`) is the migration**: each
+    item is a copy the library owns, its barcode kept as its existing number,
+    and one whose barcode another copy carries is refused and listed (owner,
+    Q395 to Q397).
     """
     _require_library_mode(db)
     import_limiter.check(current_user.username)

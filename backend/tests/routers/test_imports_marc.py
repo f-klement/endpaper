@@ -19,9 +19,10 @@ from xml.sax.saxutils import escape
 import pytest
 from fastapi.responses import StreamingResponse
 from fastapi.testclient import TestClient
-from sqlalchemy import delete
+from sqlalchemy import delete, func, select
 from sqlalchemy.exc import IntegrityError, NoResultFound
 
+import accession
 import importing
 import iso2709
 import main
@@ -47,10 +48,13 @@ from models import (
     Classification,
     Instance,
     OnlineLink,
+    TallyMonth,
 )
 from routers import books as books_router
 from schemas.classification import MAX_CLASSIFICATIONS_PER_BOOK
+from tallies import Measure
 from tests.corpus import application_modules
+from tests.routers.test_books_accession import both_labels, labels_queued
 from tests.routers.test_imports import batch_rows
 from tests.test_errors import postgres_shaped_error
 from tests.test_iso2709 import TitleConverter
@@ -340,9 +344,13 @@ class TestTheExportIsOneRecordPerInstance:
         assert "Diary" not in res.text
         assert res.text.count("<record>") == 1
 
-    @pytest.mark.parametrize("ownership", [OwnershipStatus.WITHDRAWN, OwnershipStatus.LOST])
-    def test_a_withdrawn_or_lost_item_is_no_holding(self, client, admin, db, ownership):
-        """Stock gone is not carried into the next system as held; the title still is."""
+    @pytest.mark.parametrize(
+        "ownership",
+        [OwnershipStatus.WITHDRAWN, OwnershipStatus.LOST, OwnershipStatus.NOT_OWNED, OwnershipStatus.UNKNOWN],
+    )
+    def test_only_an_owned_item_is_a_holding(self, client, admin, db, ownership):
+        """Stock gone, wanted or unconfirmed is not carried into the next system
+        as held, where an import would read it back as owned; the title still is."""
         library_mode(db)
         kept = Book(title="Stoner", added_by_user_id=admin["user"]["id"])
         db.add(kept)
@@ -364,19 +372,27 @@ class TestTheExportIsOneRecordPerInstance:
         assert subfields_of(record, "852") == []
         assert len(subfields_of(record, "876")) == 1
 
-    def test_the_import_reads_an_instance_record_back_as_one_book(self, client, admin, member, db, mixed):
-        """The round trip after the split: the holdings are not read, and the
-        description comes back once rather than once a copy."""
+    def test_an_export_imported_into_an_empty_catalogue_keeps_every_copy(
+        self, client, admin, member, db, mixed
+    ):
+        """The round trip (ticket 862): the description once, and each item a copy of it
+        the library owns, on its shelf. A label of this app's own is no number the
+        next catalogue keeps, so each copy is numbered afresh and the old one listed."""
         exported = client.get("/api/books/export", params={"format": "marcxml"}, headers=member["headers"])
         db.query(Book).delete()
         db.commit()
 
         res = upload(client, admin["headers"], exported.content)
 
-        assert res.json()["created"] == 1
-        book = db.query(Book).one()
-        assert (book.title, book.isbn) == ("Stoner", "9780099561545")
-        assert (book.location, book.accession) == (None, None)
+        assert (res.json()["created"], res.json()["copies_added"]) == (1, 2)
+        assert res.json()["dropped_barcodes"] == ["200047116", "200000018"]
+        copies = db.query(Book).order_by(Book.id).all()
+        assert [(copy.title, copy.location, copy.ownership) for copy in copies] == [
+            ("Stoner", "Hall", OwnershipStatus.OWNED),
+            ("Stoner", "Bedside drawer", OwnershipStatus.OWNED),
+        ]
+        assert copies[0].instance_id == copies[1].instance_id
+        assert [copy.accession for copy in copies] == [accession.mint(copy.id) for copy in copies]
 
 
 class TestTheExportIsPagedRatherThanWhole:
@@ -1920,3 +1936,249 @@ class TestAMarcImportIsABatch:
         )
 
         assert batch_rows(client, admin["headers"]) == [("marc_import", "admin", 2, 2)]
+
+
+def a_koha_book(title: str, *items: tuple[str, str]) -> str:
+    """A Koha record with one `952` an item: its barcode in `$p`, its location in `$c`."""
+    return record(
+        field("245", ("a", title)), *(field("952", ("p", barcode), ("c", shelf)) for barcode, shelf in items)
+    )
+
+
+class TestAMigrationKeepsEveryCopy:
+    """Ticket 862, owner Q395 to Q397: each item a file names is a copy the
+    library owns, its barcode its existing number, and a barcode another copy
+    carries refuses that copy alone."""
+
+    def test_each_koha_item_is_an_owned_copy_by_its_barcode(self, client, admin, db):
+        library_mode(db)
+
+        res = upload(
+            client, admin["headers"], collection(a_koha_book("Stoner", ("K-12", "Hall"), ("K-13", "Attic")))
+        )
+
+        assert (res.json()["created"], res.json()["copies_added"]) == (1, 2)
+        copies = db.query(Book).order_by(Book.id).all()
+        assert [(copy.existing_number, copy.location, copy.ownership) for copy in copies] == [
+            ("K-12", "Hall", OwnershipStatus.OWNED),
+            ("K-13", "Attic", OwnershipStatus.OWNED),
+        ]
+
+    def test_a_duplicate_barcode_is_listed_and_the_rest_imports(self, client, admin, db, make_book):
+        library_mode(db)
+        held = make_book(admin["headers"], title="Held")
+        db.get(Book, held["id"]).existing_number = "K-12"
+        db.commit()
+
+        res = upload(
+            client,
+            admin["headers"],
+            collection(
+                a_koha_book("Stoner", ("K-12", "Hall"), ("K-13", "Attic")),
+                a_koha_book("Mort", ("K-14", "Hall")),
+            ),
+        )
+
+        assert (res.json()["copies_refused"], res.json()["copies_refused_barcodes"]) == (1, ["K-12"])
+        numbered = db.query(Book).filter(Book.existing_number.is_not(None)).order_by(Book.id).all()
+        assert [(copy.title, copy.existing_number) for copy in numbered] == [
+            ("Held", "K-12"),
+            ("Stoner", "K-13"),
+            ("Mort", "K-14"),
+        ]
+        # The created Stoner took K-13 once K-12 was refused, so no unconfirmed
+        # description is left beside its copy.
+        assert db.query(Book).filter(Book.ownership == OwnershipStatus.UNKNOWN).count() == 0
+
+    def test_importing_the_file_twice_adds_no_copy(self, client, admin, db):
+        """The ordinary accident: every numbered item is a duplicate the second time."""
+        library_mode(db)
+        file = collection(a_koha_book("Stoner", ("K-12", "Hall"), ("K-13", "Attic")))
+        upload(client, admin["headers"], file)
+
+        res = upload(client, admin["headers"], file)
+
+        assert (res.json()["matched"], res.json()["copies_refused"]) == (1, 2)
+        assert db.query(Book).count() == 2
+
+    def test_an_existing_number_comes_back_through_export_and_import(
+        self, client, admin, member, db, make_book
+    ):
+        library_mode(db)
+        book = make_book(admin["headers"], title="Stoner")
+        db.get(Book, book["id"]).existing_number = "K-12"
+        db.commit()
+        exported = client.get("/api/books/export", params={"format": "marcxml"}, headers=admin["headers"])
+        db.query(Book).delete()
+        db.commit()
+
+        res = upload(client, member["headers"], exported.content)
+
+        assert res.json()["dropped_barcodes"] == []
+        assert db.query(Book).one().existing_number == "K-12"
+
+    def test_a_barcode_in_an_isbn_shape_is_dropped_and_the_copy_kept(self, client, admin, db):
+        """Owner Q72: an ISBN's shape would make a scan of it read two ways."""
+        library_mode(db)
+
+        res = upload(client, admin["headers"], collection(a_koha_book("Stoner", ("9780099561545", "Hall"))))
+
+        assert res.json()["dropped_barcodes"] == ["9780099561545"]
+        copy = db.query(Book).one()
+        assert (copy.existing_number, copy.location, copy.ownership) == (None, "Hall", OwnershipStatus.OWNED)
+
+    def test_a_barcode_twice_in_one_file_is_refused_the_second_time_and_listed(self, client, admin, db):
+        library_mode(db)
+
+        res = upload(
+            client, admin["headers"], collection(a_koha_book("Stoner", ("K-12", "Hall"), ("K-12", "Attic")))
+        )
+
+        assert (res.json()["copies_added"], res.json()["copies_refused_barcodes"]) == (1, ["K-12"])
+        assert db.query(Book).one().location == "Hall"
+
+    def test_an_item_of_a_matched_book_with_no_barcode_is_counted_and_not_added(
+        self, client, admin, db, make_book
+    ):
+        library_mode(db)
+        make_book(admin["headers"], title="Stoner", author="An Author")
+
+        stoner = record(
+            field("245", ("a", "Stoner")), field("100", ("a", "An Author")), field("952", ("c", "Hall"))
+        )
+
+        res = upload(client, admin["headers"], collection(stoner))
+
+        assert (res.json()["matched"], res.json()["copies_not_added"]) == (1, 1)
+        assert db.query(Book).count() == 1
+
+    def test_this_apps_own_export_imported_twice_adds_nothing_the_second_time(
+        self, client, admin, db, make_book
+    ):
+        """Its holdings carry this app's labels, which no copy keeps, so the
+        second run's items are unnumbered items of a matched Book."""
+        library_mode(db)
+        book = make_book(admin["headers"], title="Stoner")
+        client.post(f"/api/books/{book['id']}/copies", json={}, headers=admin["headers"])
+        exported = client.get("/api/books/export", params={"format": "marcxml"}, headers=admin["headers"])
+        db.query(Book).delete()
+        db.commit()
+        upload(client, admin["headers"], exported.content)
+
+        res = upload(client, admin["headers"], exported.content)
+
+        assert (res.json()["copies_added"], res.json()["copies_not_added"]) == (0, 2)
+        assert db.query(Book).count() == 2
+
+    def test_a_wanted_item_exported_comes_back_as_no_copy(self, client, admin, db):
+        library_mode(db)
+        owned = Book(title="Stoner", added_by_user_id=admin["user"]["id"], location="Hall")
+        db.add(owned)
+        db.flush()
+        db.add(
+            Book(
+                instance=owned.instance,
+                added_by_user_id=admin["user"]["id"],
+                ownership=OwnershipStatus.NOT_OWNED,
+            )
+        )
+        db.commit()
+        exported = client.get("/api/books/export", params={"format": "marcxml"}, headers=admin["headers"])
+        db.query(Book).delete()
+        db.commit()
+
+        res = upload(client, admin["headers"], exported.content)
+
+        assert res.json()["copies_added"] == 1
+        assert [(copy.location, copy.ownership) for copy in db.query(Book)] == [
+            ("Hall", OwnershipStatus.OWNED)
+        ]
+
+    def test_an_empty_item_field_makes_no_copy(self, client, admin, db):
+        """An empty `952` is forty bytes; read as an item, a file of them is an unbounded write."""
+        library_mode(db)
+
+        res = upload(
+            client, admin["headers"], collection(record(field("245", ("a", "Stoner")), field("952")))
+        )
+
+        assert (res.json()["created"], res.json()["copies_added"]) == (1, 0)
+        assert db.query(Book).one().ownership == OwnershipStatus.UNKNOWN
+
+    def test_a_record_past_the_cap_adds_the_cap_and_counts_the_rest(self, client, admin, db, monkeypatch):
+        library_mode(db)
+        monkeypatch.setattr(importing, "MAX_ITEMS_PER_RECORD", 2)
+
+        res = upload(
+            client,
+            admin["headers"],
+            collection(a_koha_book("Stoner", ("K-12", "Hall"), ("K-13", "Hall"), ("K-14", "Hall"))),
+        )
+
+        assert (res.json()["copies_added"], res.json()["copies_over_the_cap"]) == (2, 1)
+        assert db.query(Book).count() == 2
+
+    def test_a_file_past_the_cap_adds_the_cap_and_counts_the_rest(self, client, admin, db, monkeypatch):
+        library_mode(db)
+        monkeypatch.setattr(importing, "MAX_ITEMS_PER_FILE", 3)
+
+        res = upload(
+            client,
+            admin["headers"],
+            collection(
+                a_koha_book("Stoner", ("K-12", "Hall"), ("K-13", "Hall")),
+                a_koha_book("Mort", ("K-14", "Hall"), ("K-15", "Hall")),
+            ),
+        )
+
+        assert (res.json()["copies_added"], res.json()["copies_over_the_cap"]) == (3, 1)
+
+    def test_a_note_beside_a_barcode_is_never_the_number(self, client, admin, db):
+        """`876 $x` is a nonpublic note outside this app's export."""
+        library_mode(db)
+
+        upload(
+            client,
+            admin["headers"],
+            collection(record(field("245", ("a", "Stoner")), field("876", ("p", "K-12"), ("x", "K-99")))),
+        )
+
+        assert db.query(Book).one().existing_number == "K-12"
+
+    def test_a_note_beside_a_refused_barcode_is_not_kept_and_the_barcode_is_listed(self, client, admin, db):
+        """Read as a number, the second `GIFT` would refuse its copy as a duplicate."""
+        library_mode(db)
+        item = field("876", ("p", "9780099561545"), ("x", "GIFT"))
+
+        res = upload(client, admin["headers"], collection(record(field("245", ("a", "Stoner")), item, item)))
+
+        assert (res.json()["copies_added"], res.json()["copies_refused"]) == (2, 0)
+        assert res.json()["dropped_barcodes"] == ["9780099561545", "9780099561545"]
+        assert [copy.existing_number for copy in db.query(Book)] == [None, None]
+
+    def test_each_copy_is_labelled_stamped_with_the_batch_and_counted_as_added(self, client, admin, db):
+        library_mode(db)
+        settings_store.set_value(db, SettingKey.PRINT_LABELS_AT_ACCESSION, "true")
+        db.commit()
+
+        upload(
+            client, admin["headers"], collection(a_koha_book("Stoner", ("K-12", "Hall"), ("K-13", "Attic")))
+        )
+
+        ids = [copy.id for copy in db.query(Book).order_by(Book.id)]
+        assert labels_queued(db) == both_labels(*ids)
+        assert batch_rows(client, admin["headers"]) == [("marc_import", "admin", 2, 2)]
+        added = db.scalar(select(func.sum(TallyMonth.value)).where(TallyMonth.measure == Measure.ADDED))
+        assert added == 2
+
+    def test_the_preview_counts_the_items(self, client, admin, db):
+        library_mode(db)
+
+        res = upload(
+            client,
+            admin["headers"],
+            collection(a_koha_book("Stoner", ("K-12", "Hall"), ("K-13", "Attic")), a_marc_book("Mort")),
+            path="/api/imports/marc/preview",
+        )
+
+        assert res.json()["items"] == 2

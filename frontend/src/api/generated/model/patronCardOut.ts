@@ -9,6 +9,7 @@ import type { PaidByAnotherOut } from "./paidByAnotherOut.ts";
 import type { PatronCardLoanOut } from "./patronCardLoanOut.ts";
 import type { PatronNotices } from "./patronNotices.ts";
 import type { RefusedRequestOut } from "./refusedRequestOut.ts";
+import type { RestrictionOut } from "./restrictionOut.ts";
 
 /**
  * A patron's loans: those out, and those back that the library still keeps.
@@ -27,6 +28,9 @@ import type { RefusedRequestOut } from "./refusedRequestOut.ts";
  *
  * `paid_by_others` is every payment another person brought to the desk for
  * this patron, newest first, a voided one left out (Q161).
+ *
+ * `restriction` is the block stopping them borrowing, null for none, read
+ * at sign in so the card says it before the desk does.
  */
 export interface PatronCardOut {
   forgets_returned_loans: boolean;
@@ -39,4 +43,5 @@ export interface PatronCardOut {
   paid_by_others: PaidByAnotherOut[];
   refused_requests: RefusedRequestOut[];
   request_limit: number | null;
+  restriction: RestrictionOut | null;
 }

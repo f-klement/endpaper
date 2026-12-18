@@ -18,6 +18,7 @@ export type RefusedRequestReason =
 
 export const RefusedRequestReason = {
   card_expired: "card_expired",
+  patron_blocked: "patron_blocked",
   fee_blocked: "fee_blocked",
   already_has_it: "already_has_it",
   request_limit: "request_limit",

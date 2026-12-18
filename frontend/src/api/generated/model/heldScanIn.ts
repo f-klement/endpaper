@@ -10,6 +10,7 @@
  * A scan on a device holding a patron: the record's scan, with the device's hold.
  */
 export interface HeldScanIn {
+  acknowledge_damaged?: boolean;
   acknowledge_fees_due?: boolean;
   acknowledge_held_for_another?: boolean;
   acknowledge_limit?: boolean;

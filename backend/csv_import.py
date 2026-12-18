@@ -191,6 +191,12 @@ COLUMN_GUESSES: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
         "notes",
         ("my review", "review content", "review", "private notes", "notes", "comments"),
     ),
+    # The copy columns (ticket 862): a row naming a barcode, or in library mode
+    # a location, is one copy the library owns, its barcode kept as the copy's
+    # existing number (`importing._Copies`, `importing.row_items`). `location`
+    # is also this app's own export column.
+    ("barcode", ("barcode", "item barcode", "existing number")),
+    ("location", ("location", "shelf location", "shelving location")),
 )
 
 #: The author columns known to hold a credit line in display order, as
@@ -310,6 +316,9 @@ class ImportRow:
     format: BookFormat | None = None
     tags: list[str] = field(default_factory=list)
     notes: str | None = None
+    #: The copy columns: see `COLUMN_GUESSES`.
+    barcode: str | None = None
+    location: str | None = None
 
 
 @dataclass
@@ -912,7 +921,15 @@ def _row_from(raw: dict[str, str], mapping: dict[str, str | None], display_order
         format=_match_format(cell("format")),
         tags=_split_tags(cell("tags")),
         notes=cell("notes") or None,
+        barcode=_present(cell("barcode")),
+        location=_present(cell("location")),
     )
+
+
+def _present(value: str) -> str | None:
+    """A cell's text, or None where it is empty. Kept out of `_row_from`, whose
+    complexity score each such branch would raise."""
+    return value or None
 
 
 def _infer_status_from_the_date(row: ImportRow) -> None:

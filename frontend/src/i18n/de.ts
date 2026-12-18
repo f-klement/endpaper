@@ -1986,6 +1986,7 @@ export const de: Messages = {
     "Die Bestellung ist nicht angekommen. Bitte an der Ausleihe fragen.",
   "refusedRequests.line": "{date}: {why}",
   "refusedRequests.card_expired": "der Ausweis war abgelaufen",
+  "refusedRequests.patron_blocked": "der Ausweis war für Ausleihen gesperrt",
   "refusedRequests.fee_blocked": "auf dem Ausweis waren Gebühren offen",
   "refusedRequests.request_limit":
     "die Grenze offener Bestellungen war erreicht",
@@ -2735,6 +2736,8 @@ export const de: Messages = {
   "patron.tooMany":
     "Zu viele Versuche. Später erneut versuchen oder an der Theke fragen.",
   "patron.notOffered": "Diese Bibliothek bietet keine Zugänge an.",
+  "patron.locked":
+    "Dieser Zugang wurde nach langer Zeit ohne Nutzung gesperrt. Bitte an der Theke fragen.",
   "patron.couldNotSignIn": "Die Anmeldung ist fehlgeschlagen.",
   "patron.hello": "Hallo, {name}",
   "patron.helloNoName": "Hallo",
@@ -2824,6 +2827,13 @@ export const de: Messages = {
     "Die Gebühr wird bei der Rückgabe oder Verlängerung berechnet und kann bis dahin wachsen.",
 
   "patron.loans.title": "Ausgeliehen",
+  // Ticket 851: die geltende Sperre mit der Nachricht des Personals, nie dem Grund.
+  "patron.blocked.until": "Ausleihen gesperrt bis einschließlich {date}.",
+  "patron.blocked.untilLifted":
+    "Ausleihen gesperrt, bis die Bibliothek die Sperre der Karte aufhebt.",
+  "patron.blocked.overdue":
+    "Ausleihen gesperrt, solange Medien überfällig sind. Die Rückgabe hebt die Sperre auf.",
+  "patron.blocked.message": "Von der Bibliothek: {message}",
   "patron.limits.both":
     "Ausleihen: bis zu {loans}. Anfragen: bis zu {requests}.",
   "patron.limits.loans": "Ausleihen: bis zu {loans}.",
@@ -3088,6 +3098,36 @@ export const de: Messages = {
   "patronNotes.deleteConfirm":
     "Diese Notiz löschen? Das lässt sich nicht rückgängig machen.",
   "patronNotes.couldNotSave": "Die Notiz konnte nicht gespeichert werden.",
+  // Ticket 851 (Q390): der Grund ist für das Personal, die Nachricht liest die Person bei der Anmeldung.
+  "patronBlocks.title": "Sperren",
+  "patronBlocks.none": "Keine Sperren.",
+  "patronBlocks.inForce.until":
+    "Für Ausleihen gesperrt bis einschließlich {date}.",
+  "patronBlocks.inForce.untilLifted":
+    "Für Ausleihen gesperrt, bis die Sperre aufgehoben wird.",
+  "patronBlocks.inForce.overdue":
+    "Für Ausleihen gesperrt, solange Ausleihen überfällig sind.",
+  "patronBlocks.kind.manual": "Sperre",
+  "patronBlocks.kind.suspension": "Ausleihsperre wegen Verspätung",
+  "patronBlocks.through": "bis einschließlich {date}",
+  "patronBlocks.untilLifted": "bis zur Aufhebung",
+  "patronBlocks.ended": "Abgelaufen",
+  "patronBlocks.patronReads": "Die Person liest: {message}",
+  "patronBlocks.byline": "{placer}, {date}",
+  "patronBlocks.lift": "Aufheben",
+  "patronBlocks.remove": "Entfernen",
+  "patronBlocks.liftConfirm":
+    "Diese Sperre aufheben? Die Sperre endet sofort und bleibt im Datensatz.",
+  "patronBlocks.lifted": "Aufgehoben von {lifter}, {date}",
+  "patronBlocks.liftedOn": "Aufgehoben am {date}",
+  "patronBlocks.removeConfirm": "Diese Sperre aus dem Datensatz löschen?",
+  "patronBlocks.add": "Ausleihen sperren",
+  "patronBlocks.reason": "Grund, für das Personal",
+  "patronBlocks.message":
+    "Nachricht, die die Person bei der Anmeldung liest (optional)",
+  "patronBlocks.endsOn": "Letzter Tag (leer für eine Sperre bis zur Aufhebung)",
+  "patronBlocks.place": "Sperre setzen",
+  "patronBlocks.couldNotSave": "Die Sperre konnte nicht gespeichert werden.",
 
   // ── Autorinnen und Autoren ──────────────────────────────────────────────
   "authors.title": "Autorinnen und Autoren",
@@ -3412,6 +3452,12 @@ export const de: Messages = {
   "copy.callNumberPlaceholder": "Leer lassen für die Signatur des Titels",
   "copy.volume": "Band oder Teil",
   "copy.volumePlaceholder": "Bd. 3, CD 2",
+  "copy.alert": "Hinweis beim Scannen",
+  "copy.alertPlaceholder": "Prüfen, ob die Karte in der Tasche ist",
+  "copy.alertHint":
+    "Wird allen gezeigt, die das Exemplar scannen, an einer Station auch Ausleihenden. Nichts über eine Person schreiben.",
+  "copy.materials": "Beilagen",
+  "copy.materialsPlaceholder": "1 CD, 1 Karte",
   "copy.existingNumber": "Bisherige Nummer",
   "copy.existingNumberHint":
     "Die Nummer, die schon in diesem Exemplar steht oder gestempelt ist. Ein Scan findet das Exemplar auch darüber.",
@@ -3754,6 +3800,11 @@ export const de: Messages = {
   "lending.reservedWarning":
     "Dieses Buch gehört zum Präsenzbestand und ist nicht ausleihbar.",
   "lending.lendAnyway": "Trotzdem herborgen",
+  "lending.damagedWarning":
+    "Dieses Exemplar ist als beschädigt markiert. Vor dem Herborgen bitte ansehen.",
+  "lending.lendDamaged": "Beschädigt herborgen",
+  "lending.refusedDamaged":
+    'Dieses Exemplar ist als beschädigt markiert. Wer es trotzdem herborgen will, kreuzt "Beschädigt herborgen" an und borgt es noch einmal her.',
   "lending.approvalWarning":
     "Dieses Exemplar wird nur mit Freigabe durch Admins ausgeliehen. Das Verleihen schickt eine Anfrage an die Admins; nach der Freigabe wird das Exemplar an der Ausleihe zur Abholung zurückgelegt.",
   "lending.refusedNotForLoan":
@@ -3804,6 +3855,8 @@ export const de: Messages = {
   "import.fieldPages": "Seiten",
   "import.fieldFormat": "Format",
   "import.fieldTags": "Schlagwörter",
+  "import.fieldBarcode": "Barcode",
+  "import.fieldLocation": "Standort",
   "import.createMissing": "Bücher anlegen, die noch nicht im Katalog sind",
   "import.createMissingHint":
     "Diese Bücher kommen als nicht bestätigt an: ein Export sagt, was jemand gelesen hat, nicht, was im Regal steht.",
@@ -3831,6 +3884,28 @@ export const de: Messages = {
     "{count} Zeilen nennen ein Buch im Papierkorb, und für sie wurde nichts geschrieben. Wird es zurückgelegt oder von dem Mitglied, das es hinzugefügt hat (oder von einem Admin, wenn es niemand hinzugefügt hat), endgültig gelöscht, lassen sie sich erneut importieren:",
   "import.ambiguous":
     "{count} Zeilen passen zu zwei oder mehr Büchern in diesem Regal, und für sie wurde nichts geschrieben, statt zwischen ihnen zu raten:",
+  "import.copiesAdded":
+    "{count} Exemplare wurden aus den Exemplardaten der Datei hinzugefügt. Jedes gehört der Bibliothek. Ein Barcode aus der Datei bleibt als bisherige Nummer erhalten.",
+  "import.copiesAddedOne":
+    "1 Exemplar wurde aus den Exemplardaten der Datei hinzugefügt. Es gehört der Bibliothek. Ein Barcode aus der Datei bleibt als bisherige Nummer erhalten.",
+  "import.copiesNotAdded":
+    "{count} Exemplare von Büchern, die schon im Katalog stehen, tragen keinen Barcode und wurden nicht hinzugefügt: ein erneuter Import der Datei hätte sie doppelt angelegt.",
+  "import.copiesNotAddedOne":
+    "1 Exemplar eines Buchs, das schon im Katalog steht, trägt keinen Barcode und wurde nicht hinzugefügt: ein erneuter Import der Datei hätte es doppelt angelegt.",
+  "import.copiesWithheld":
+    "{count} Exemplare eines privaten Buchs, dessen Beschreibung andere Exemplare teilen, wurden nicht hinzugefügt, wie auch die übrigen Angaben der Datei nicht übernommen wurden.",
+  "import.copiesWithheldOne":
+    "1 Exemplar eines privaten Buchs, dessen Beschreibung andere Exemplare teilen, wurde nicht hinzugefügt, wie auch die übrigen Angaben der Datei nicht übernommen wurden.",
+  "import.copiesOverTheCap":
+    "{count} Exemplare wurden nicht hinzugefügt, weil sie über der Höchstzahl an Exemplaren liegen, die ein Datensatz oder eine Datei anlegen darf.",
+  "import.copiesOverTheCapOne":
+    "1 Exemplar wurde nicht hinzugefügt, weil es über der Höchstzahl an Exemplaren liegt, die ein Datensatz oder eine Datei anlegen darf.",
+  "import.items":
+    "{count} Zeilen nennen ein Exemplar mit Barcode oder Standort. Der Import fügt sie als Exemplare der Bibliothek hinzu.",
+  "import.copiesRefused":
+    "{count} Exemplare wurden nicht hinzugefügt, weil ein anderes Exemplar denselben Barcode bereits trägt:",
+  "import.barcodesDropped":
+    "{count} Exemplare wurden ohne den bisherigen Barcode aus der Datei hinzugefügt, da er wie eine ISBN, ein Bibliotheksausweis oder ein eigenes Etikett dieser Bibliothek aussieht. Jedes braucht ein neues Etikett:",
 
   // ── MARC (Bibliotheksmodus) ─────────────────────────────────────────────
   "marc.title": "Einen Katalog übernehmen",
@@ -3849,6 +3924,8 @@ export const de: Messages = {
     "{count} passen zu zwei oder mehr Büchern in diesem Regal und bleiben unangetastet, statt zwischen ihnen zu raten.",
   "marc.skipped":
     "{count} Datensätze haben keinen Titel und bleiben unberücksichtigt.",
+  "marc.items":
+    "{count} Exemplare werden in den Datensätzen genannt. Der Import fügt sie als Exemplare der Bibliothek hinzu.",
   "marc.createMissing":
     "Die {count} Datensätze anlegen, die dieser Katalog nicht hat",
   "marc.createMissingHint":
@@ -4251,6 +4328,8 @@ export const de: Messages = {
     "Der Bibliotheksausweis ist abgelaufen. Bitte an der Theke fragen.",
   "public.request.refused.fee_blocked":
     "Auf dem Ausweis sind Gebühren offen. Bitte an der Theke fragen.",
+  "public.request.refused.patron_blocked":
+    "Der Ausweis ist für Ausleihen gesperrt. Bitte an der Theke fragen.",
   "public.request.refused.request_limit":
     "Das Limit für offene Anfragen ist erreicht. Bitte an der Theke fragen.",
   "public.request.refused.already_requested":
@@ -4527,6 +4606,28 @@ export const de: Messages = {
   "libraryCard.validUntil": "Ende der Anmeldung drucken",
   "libraryCard.validUntilHint":
     "Nur auf Ausweisen von Personen, die bis zu einem Datum angemeldet sind. Ein Ausweis wird über eine Verlängerung hinaus behalten, und ein gedrucktes Datum wirkt dann abgelaufen.",
+  "patronLifecycle.title": "Lange inaktive Benutzer:innen",
+  "patronLifecycle.explain":
+    "Wer so viele Monate weder ausgeliehen noch sich angemeldet hat und nicht neu eingeschrieben wurde, wird gesperrt, dann anonymisiert, dann gelöscht. Wer noch etwas ausgeliehen hat oder Gebühren schuldet, selbst oder für ein Kind, für das die Person bürgt, wird übersprungen, bis das erledigt ist.",
+  "patronLifecycle.enabled":
+    "Lange inaktive Benutzer:innen sperren, anonymisieren und löschen",
+  "patronLifecycle.enabledHint":
+    "Aus, bis es eingeschaltet wird. Danach löscht der nächste stündliche Lauf alle, die schon über die letzte Stufe hinaus sind.",
+  "patronLifecycle.lock": "Sperren nach (Monaten)",
+  "patronLifecycle.anonymise": "Anonymisieren nach (Monaten)",
+  "patronLifecycle.delete": "Löschen nach (Monaten)",
+  "patronLifecycle.save": "Monate speichern",
+  "patronLifecycle.confirmCounts":
+    "Benutzer:innen, die es in den nächsten Stunden erfasst: {lock} gesperrt, {anonymise} anonymisiert, {delete} gelöscht. Eine Löschung lässt sich nicht rückgängig machen.",
+  "patronLifecycle.confirm": "Einschalten",
+  "patronLifecycle.confirmMonths": "Bestätigen und Monate speichern",
+  "patronLifecycle.lockedOn":
+    "Am {date} nach langer Zeit ohne Nutzung gesperrt: die Anmeldung wird abgewiesen.",
+  "patronLifecycle.anonymisedOn":
+    "Am {date} nach langer Zeit ohne Nutzung anonymisiert; gelöscht wird bei der letzten Stufe.",
+  "patronLifecycle.unlock": "Entsperren",
+  "patronLifecycle.couldNotUnlock":
+    "Die Sperre konnte nicht aufgehoben werden.",
   "libraryAddress.title": "Webadresse der Bibliothek",
   "libraryAddress.explain":
     "Die Adresse, unter der Benutzer:innen diese Bibliothek erreichen, etwa https://bibliothek.example.org. Einladungsmail und Einladungszettel tragen einen Link, der daraus gebaut wird. Bleibt sie leer, tragen sie nur den Code.",
@@ -4687,6 +4788,11 @@ export const de: Messages = {
   "desk.card": "Ausweisnummer",
   "desk.cardHeld": "Ausweis mit Endung {last}",
   "desk.dueDate": "Rückgabedatum, falls nicht das übliche",
+  "desk.bookDrop":
+    "Buchrückgabekasten: Rückgaben auf einen früheren Tag datieren",
+  "desk.returnedOn": "Zurückgegeben am",
+  "desk.bookDropFailed":
+    "Der Tag für den Buchrückgabekasten konnte nicht gelesen werden, Rückgaben werden auf heute datiert.",
   "desk.cameraOn": "Kamera verwenden",
   "desk.cameraOff": "Kamera schließen",
   "desk.done": "Erledigt.",
@@ -4710,12 +4816,18 @@ export const de: Messages = {
   "desk.in": "Im Regal",
   "desk.reshelving": "Auf dem Weg ins Regal",
   "desk.out": "Ausgeliehen",
+  "desk.copyAlert": "Hinweis: {alert}",
+  "desk.materials": "Dazu gehört: {materials}",
   "desk.overdue": "Überfällig",
   "desk.failed": "Das hat nicht geklappt. Bitte erneut versuchen.",
   "desk.lendAnyway": "Trotzdem ausleihen",
   "desk.askAnAdmin":
     "Nur ein Admin kann über das Ausleihlimit hinaus ausleihen.",
   "desk.refused.notOut": "Dieses Exemplar ist nicht ausgeliehen.",
+  "desk.refused.returnedOn":
+    "Eine Rückgabe kann auf heute oder bis zu 7 Tage zurück datiert werden.",
+  "desk.refused.bookDropWaiting":
+    "Der Tag für den Buchrückgabekasten lädt noch. Das Exemplar gleich noch einmal scannen.",
   "desk.refused.dueDate":
     "Dieses Rückgabedatum ist nicht möglich: Es liegt vor heute oder nach dem festen Rückgabedatum der Kategorie, oder das Exemplar wird für den Tag im Lesesaal verliehen.",
   "desk.refused.loanLimit":
@@ -4736,6 +4848,8 @@ export const de: Messages = {
     "Die Ausleihregel legt keine Leihfrist fest, also gibt es nichts zu verlängern.",
   "desk.refused.notLendable":
     "Dieses Exemplar ist als nicht ausleihbar markiert.",
+  "desk.refused.damaged":
+    "Dieses Exemplar ist als beschädigt markiert. Bitte ansehen und, wenn es hinaus kann, trotzdem ausleihen.",
   "desk.refused.digitalCopy":
     "Ein digitales Exemplar wird nicht am Tresen ausgeliehen.",
   "desk.refused.reservedAtAStation":
@@ -4762,6 +4876,8 @@ export const de: Messages = {
     "Diese Ausleihe wurde gerade erst verlängert und daher nicht noch einmal.",
   "desk.refused.feesDue":
     "Auf dieser Karte sind Gebühren bis zur Grenze der Bibliothek offen. Trotzdem ausleihen erst nach Rückfrage.",
+  "desk.refused.patronBlocked":
+    "Diese Karte ist für Ausleihen gesperrt. Der Grund steht im Datensatz der Person.",
   "desk.fees.due": "Gebühren offen",
   "desk.fees.open": "Gebühren bezahlen",
   "desk.fees.panel": "Zahlung",
@@ -5077,6 +5193,8 @@ export const de: Messages = {
   "settings.circulation.limit": "Ausleihen pro Person (leer für unbegrenzt)",
   "settings.circulation.requestLimit":
     "Offene Anfragen pro Person (leer für unbegrenzt)",
+  "settings.circulation.overdueBlock":
+    "Überfällige Ausleihen, ab denen eine Person nichts mehr ausleihen kann (leer für keine Sperre)",
   "settings.circulation.saveRule": "Ausleihregel speichern",
   "settings.circulation.keptForever":
     "Zurückgegebene Ausleihen werden unbegrenzt aufbewahrt.",
@@ -5373,6 +5491,8 @@ export const de: Messages = {
     "Diese Person hat schon ein Exemplar dieses Titels ausgeliehen oder zurückgelegt.",
   "holds.refused.alreadyWaiting":
     "Diese Person steht schon in der Warteschlange dieses Titels.",
+  "holds.refused.patronBlocked":
+    "Diese Person ist für Ausleihen gesperrt. Der Grund steht im Datensatz.",
   "holds.refused.requestLimit":
     "Diese Person hat so viele offene Anfragen, wie die Ausleihregel erlaubt.",
   "holds.refused.lostRace":

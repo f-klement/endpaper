@@ -48,6 +48,12 @@ class DeskCopyOut(BaseModel):
     #: The open loan is a reading room loan (`models.Loan.in_building`), due
     #: back by `due_at`, the day's closing; false when the copy is in.
     in_building: bool = False
+    #: The copy's alert (`models.Book.alert`), shown with it at every scan, a
+    #: station's included (ticket 853, owner Q392); null for none.
+    alert: str | None = None
+    #: What goes out with the copy (`models.Book.materials`), shown with it at
+    #: every scan, a station's included (ticket 853, owner Q392); null for none.
+    materials: str | None = None
 
 
 class DeskScanIn(BaseModel):
@@ -68,6 +74,27 @@ class DeskScanIn(BaseModel):
         return self
 
 
+class DeskReturnIn(DeskScanIn):
+    """A copy to take in, with the day it came back where that was earlier (ticket 852)."""
+
+    #: The day the copy came back, in the library's zone: book drop mode's
+    #: day, or one typed. None, or today, is now. At most
+    #: `circulation.BACKDATE_DAYS` back and never in the future, else 422
+    #: `returned_on_out_of_range`; never before the loan began, to which an
+    #: earlier day is held (owner, Q391).
+    returned_on: date | None = None
+
+
+class BookDropOut(BaseModel):
+    """The days a desk return may be dated, and the one book drop mode starts on (ticket 852)."""
+
+    #: The last open day before today, by the hours and closed days, else
+    #: yesterday; never before `earliest`.
+    day: date
+    earliest: date
+    today: date
+
+
 class DeskLendIn(DeskScanIn):
     """A copy to lend, with the gestures that pass a refusal the desk asks once.
 
@@ -76,6 +103,8 @@ class DeskLendIn(DeskScanIn):
 
     #: As `LoanCreate.acknowledge_not_lendable`: the one way past `lending = never`.
     acknowledge_not_lendable: bool = False
+    #: As `LoanCreate.acknowledge_damaged`: the one way past a damaged copy.
+    acknowledge_damaged: bool = False
     #: The one way past a balance at the fee limit, sent after a 409 `fees_due`.
     acknowledge_fees_due: bool = False
     #: As `LoanCreate.acknowledge_limit`: an admin lending past the patron's loan limit.
@@ -149,6 +178,7 @@ class LoanRuleIn(BaseModel):
     pickup_hold_days: int = Field(default=PICKUP_HOLD_DEFAULT_DAYS, ge=1, le=LOAN_PERIOD_MAX_DAYS)
     renew_not_before_days: int | None = Field(default=None, ge=1, le=LOAN_PERIOD_MAX_DAYS)
     hard_due_on: date | None = None
+    overdue_block_at: int | None = Field(default=None, ge=1, le=RENEWALS_MAX * 10)
 
 
 class MemberCategory(BaseModel):

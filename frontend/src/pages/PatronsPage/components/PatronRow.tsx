@@ -14,6 +14,7 @@ import type { UsePatronAccountResult } from "../hooks";
 import AccountBox from "./AccountBox";
 import FeesBox from "./FeesBox";
 import GuarantorBox from "./GuarantorBox";
+import LifecycleLine from "./LifecycleLine";
 
 interface PatronRowProps {
   patron: PatronOut;
@@ -119,6 +120,7 @@ export default function PatronRow({
       ))}
 
       <ExpiryLine patron={patron} today={today} />
+      <LifecycleLine patron={patron} />
 
       {patron.card_fee_due === true && (
         <p className="text-xs font-medium text-paper-900 mt-0.5 dark:text-paper-100">

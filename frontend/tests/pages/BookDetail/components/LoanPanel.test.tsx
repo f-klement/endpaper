@@ -10,6 +10,7 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
+  BookCondition,
   type BookDetailsUpdate,
   type BookOut,
   LendingWillingness,
@@ -147,7 +148,49 @@ describe("lending a book marked never lent", () => {
       { kind: "member", userId: 9 },
       null,
       true,
+      false,
     );
+  });
+});
+
+describe("lending a copy marked damaged", () => {
+  const damaged = { condition: BookCondition.damaged };
+
+  it("keeps the lend button disabled until the damage is confirmed", async () => {
+    renderPanel(damaged);
+    await pickBorrower();
+
+    expect(
+      screen.getByText(
+        "This copy is marked damaged. Look it over before it goes out.",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Loan" })).toBeDisabled();
+  });
+
+  it("sends the confirmation with the loan, and no other", async () => {
+    const { onLend } = renderPanel(damaged);
+    const user = userEvent.setup();
+    await pickBorrower();
+    await user.click(screen.getByRole("checkbox", { name: "Lend it damaged" }));
+
+    await user.click(screen.getByRole("button", { name: "Loan" }));
+
+    expect(onLend).toHaveBeenCalledWith(
+      { kind: "member", userId: 9 },
+      null,
+      false,
+      true,
+    );
+  });
+
+  it("asks for both on a damaged copy marked never lent", async () => {
+    renderPanel({ ...damaged, lending: LendingWillingness.never });
+    const user = userEvent.setup();
+    await pickBorrower();
+    await user.click(screen.getByRole("checkbox", { name: "Lend it damaged" }));
+
+    expect(screen.getByRole("button", { name: "Loan" })).toBeDisabled();
   });
 });
 
@@ -185,6 +228,7 @@ describe("lending a book on a reserved shelf", () => {
       { kind: "member", userId: 9 },
       null,
       true,
+      false,
     );
   });
 });
@@ -212,6 +256,7 @@ describe("lending any other book", () => {
       { kind: "member", userId: 9 },
       null,
       false,
+      false,
     );
   });
 });
@@ -237,6 +282,7 @@ describe("lending a book on a reading room shelf", () => {
     expect(onLend).toHaveBeenCalledWith(
       { kind: "member", userId: 9 },
       null,
+      false,
       false,
     );
   });
@@ -276,11 +322,32 @@ describe("lending a book on a reading room shelf", () => {
       { kind: "member", userId: 9 },
       null,
       false,
+      false,
     );
   });
 });
 
 describe("a loan and its return", () => {
+  it.each([
+    ["lend", null, "Loan"],
+    ["return", makeLoan(), "Mark as Returned"],
+  ])(
+    "shows the copy's alert and what goes with it at the %s",
+    (_, active_loan, button) => {
+      renderPanel({
+        alert: "Check the map is in the pocket",
+        materials: "1 CD",
+        active_loan,
+      });
+
+      expect(screen.getByRole("button", { name: button })).toBeInTheDocument();
+      expect(
+        screen.getByText("Alert: Check the map is in the pocket"),
+      ).toBeInTheDocument();
+      expect(screen.getByText("Goes with it: 1 CD")).toBeInTheDocument();
+    },
+  );
+
   it("keeps the borrower picked before the loan once it is returned", async () => {
     const book = makeBook();
     const member = makeUser({ id: 9, username: "ana" });

@@ -101,6 +101,8 @@ COPY_DETAIL: Final[tuple[str, ...]] = (
     "acquisition",
     "call_number",
     "volume",
+    "alert",
+    "materials",
 )
 
 #: What this row claims about the library's relation to the object, asserted by

@@ -36,6 +36,7 @@ from enums import (
     HoldState,
     LendingWillingness,
     OwnershipStatus,
+    PatronBlockKind,
     PaymentMethod,
     PickupSource,
     PickupState,
@@ -52,6 +53,7 @@ from models import (
     Loan,
     Patron,
     PatronAccount,
+    PatronBlock,
     PatronCategory,
     PatronListEntry,
     PatronMessage,
@@ -378,6 +380,15 @@ class TestSigningIn:
         res = client.post(SIGN_IN, json={"username": "anna.k", "password": GOOD}, headers=headers)
 
         assert res.status_code == (200 if mode == "ldap_mode" else 404)
+
+    def test_a_patron_the_lifecycle_locked_is_told_so_only_after_the_right_password(self, client, db, joined):
+        """Ticket 875: the wrong password is answered as for anybody, so the lock is no roster."""
+        db.get(Patron, joined).locked_at = now()
+        db.commit()
+
+        wrong, right = _sign_in(client, password="wrong-guess"), _sign_in(client)
+
+        assert (wrong.status_code, right.status_code) == (401, 403)
 
 
 def _rested_body(client) -> bytes:
@@ -1425,6 +1436,59 @@ def _limit(db, requests: int) -> None:
     db.commit()
 
 
+class TestTheCardSaysABlock:
+    """The card names the block stopping the patron borrowing, with the message
+    staff gave them and never the reason (ticket 851, Q390)."""
+
+    @staticmethod
+    def _block(db, patron_id: int, **fields) -> None:
+        values = {"reason": "Shouted at staff", "message": None, "ends_on": None} | fields
+        db.add(PatronBlock(patron_id=patron_id, kind=PatronBlockKind.MANUAL, placed_at=now(), **values))
+        db.commit()
+
+    def test_a_block_reads_with_its_message_and_last_day(self, client, admin, db, two):
+        ends = now().date() + timedelta(days=30)
+        self._block(db, two[0], message="Please see the desk.", ends_on=ends)
+
+        card = client.get(CARD, headers=_session(client, "anna.k")).json()
+
+        expected = {"kind": "manual", "ends_on": ends.isoformat(), "message": "Please see the desk."}
+        assert card["restriction"] == expected
+
+    def test_the_reason_never_reaches_the_card(self, client, admin, db, two):
+        self._block(db, two[0])
+
+        res = client.get(CARD, headers=_session(client, "anna.k"))
+
+        assert "Shouted" not in res.text
+
+    def test_another_patrons_block_reads_nothing(self, client, admin, db, two):
+        self._block(db, two[1])
+
+        assert client.get(CARD, headers=_session(client, "anna.k")).json()["restriction"] is None
+
+    def test_the_overdue_count_reads_as_its_own_kind(self, client, admin, db, two):
+        category = db.get(Patron, two[0]).category_id
+        circulation.set_rule(db, dataclasses.replace(_rule(14), overdue_block_at=1), category)
+        late = db.get(Loan, _lend(db, admin["user"]["id"], two[0], "Late"))
+        late.due_at = now() - timedelta(days=3)
+        db.commit()
+
+        card = client.get(CARD, headers=_session(client, "anna.k")).json()
+
+        assert card["restriction"] == {"kind": "overdue", "ends_on": None, "message": None}
+
+    def test_a_blocked_patron_still_renews_on_the_card(self, client, admin, db, two):
+        circulation.set_rule(db, _rule(10))
+        loan = _lend(db, admin["user"]["id"], two[0], "Out")
+        self._block(db, two[0])
+
+        res = client.post(f"{CARD}/{loan}/renew", headers=_session(client, "anna.k"))
+
+        db.expire_all()
+        assert (res.status_code, db.get(Loan, loan).renewals) == (200, 1)
+
+
 class TestAPatronAsksForATitle:
     """A signed in patron's request (ticket 825 phase 27): the first copy in by
     shelf is put aside for them, under `circulation.may_file`'s two rules."""
@@ -1591,6 +1655,23 @@ class TestAPatronAsksForATitle:
         res = _ask(client, atlas["near"])
 
         assert (res.status_code, res.json()["detail"]["code"]) == (409, "fee_blocked")
+        assert _put_aside(db) == []
+
+    def test_a_patron_a_block_holds_is_refused(self, client, db, joined, atlas):
+        """Q408: a stored block refuses a request, not the lend alone."""
+        db.add(
+            PatronBlock(
+                patron_id=joined,
+                kind=PatronBlockKind.MANUAL,
+                reason="Damaged two books",
+                placed_at=now() - timedelta(days=1),
+            )
+        )
+        db.commit()
+
+        res = _ask(client, atlas["near"])
+
+        assert (res.status_code, res.json()["detail"]["code"]) == (409, "patron_blocked")
         assert _put_aside(db) == []
 
     @staticmethod

@@ -3506,7 +3506,7 @@ export const getPatronRequestUrl = () => {
  * (`ratelimit.PATRON_REQUEST_LIMIT`), counted first. 404 for a copy the
  * public catalogue does not show, for every reason, an unpublished
  * catalogue included, as `routers/public.get_public_book` answers. 409 with
- * a `code` otherwise: `card_expired`, `fee_blocked`, `already_has_it`,
+ * a `code` otherwise: `card_expired`, `patron_blocked`, `fee_blocked`, `already_has_it`,
  * `request_limit` and `already_requested` from `circulation.may_file`,
  * which every patron's door asks; `not_holdable` for a title no copy of
  * which may be lent; and `no_copy_in` where a copy was taken by another
@@ -3588,7 +3588,7 @@ export type PatronRequestMutationVariables = { data: PatronRequestIn };
  * (`ratelimit.PATRON_REQUEST_LIMIT`), counted first. 404 for a copy the
  * public catalogue does not show, for every reason, an unpublished
  * catalogue included, as `routers/public.get_public_book` answers. 409 with
- * a `code` otherwise: `card_expired`, `fee_blocked`, `already_has_it`,
+ * a `code` otherwise: `card_expired`, `patron_blocked`, `fee_blocked`, `already_has_it`,
  * `request_limit` and `already_requested` from `circulation.may_file`,
  * which every patron's door asks; `not_holdable` for a title no copy of
  * which may be lent; and `no_copy_in` where a copy was taken by another
@@ -3973,6 +3973,9 @@ export const getPatronSignInUrl = () => {
  * At a Lectern its own token travels beside the sign in (`auth.LECTERN_HEADER`):
  * the session is bound to that Lectern and counted there, and its sign in
  * rests past `patron_access.LECTERN_REST_AFTER` failures in an hour (429).
+ *
+ * 403 for a patron the lifecycle locked (ticket 875), said only after the
+ * right password.
  * @summary Patron Sign In
  */
 export const patronSignIn = async (
@@ -4050,6 +4053,9 @@ export type PatronSignInMutationVariables = { data: PatronSignIn };
  * At a Lectern its own token travels beside the sign in (`auth.LECTERN_HEADER`):
  * the session is bound to that Lectern and counted there, and its sign in
  * rests past `patron_access.LECTERN_REST_AFTER` failures in an hour (429).
+ *
+ * 403 for a patron the lifecycle locked (ticket 875), said only after the
+ * right password.
  * @summary Patron Sign In
  */
 export const usePatronSignIn = <

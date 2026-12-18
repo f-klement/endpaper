@@ -19,7 +19,18 @@ import notifications
 import settings_store
 from database import Base
 from enums import BookFormat, LoanDoor, LoanRequestStatus, OwnershipStatus, PickupState, SettingKey
-from models import Book, BorrowerYear, DigitalReference, Hold, Loan, LoanRequest, Patron, Pickup, TallyMonth
+from models import (
+    Book,
+    BorrowerYear,
+    DigitalReference,
+    Hold,
+    Loan,
+    LoanRequest,
+    Patron,
+    Pickup,
+    TallyHour,
+    TallyMonth,
+)
 from shelf import Shelf
 from tests.corpus import application_sources
 from tests.helpers import a_minute_ago, a_pickup, licensed, rendered_records
@@ -1635,6 +1646,21 @@ class TestTheCountedVerbs:
 
         assert self._counted(db)["returned_late"] == 1
 
+    def test_a_return_dated_earlier_is_late_and_out_until_then_and_counted_as_desk_work_at_the_scan(
+        self, db, admin
+    ):
+        """Ticket 852: due Monday evening, dated Monday's first moment, scanned
+        Wednesday morning, with no zone chosen (UTC)."""
+        monday = datetime(2026, 3, 2)
+        wednesday_morning = monday + timedelta(days=2, hours=10)
+        row = _book_with_a_loan(db, admin["user"]["id"], title="Out", due=monday + timedelta(hours=18))
+        row.loaned_at = monday - timedelta(days=7)
+
+        lending.give_back(db, row, wednesday_morning, LoanDoor.DESK, back=monday)
+
+        hours = {(row.measure, row.weekday, row.hour) for row in db.query(TallyHour)}
+        assert (self._counted(db), hours) == ({"returned": 1, "loan_days": 7}, {("returned", 3, 10)})
+
     def test_close_alone_counts_nothing(self, db, admin):
         """`close_as_lost` closes a loan through it, and that is no return."""
         row = _book_with_a_loan(db, admin["user"]["id"], title="Out")
@@ -1886,6 +1912,60 @@ class TestCapture:
         assert pickup is not None
         assert pickup.loaned_to_patron_id == here.patron_id
         assert lending.positions(db, [lapsed.id], now()) == {lapsed.id: 1}
+
+    @staticmethod
+    def _blocked(db, patron_id: int, **stamp) -> None:
+        """A manual block on the patron, with no last day unless `stamp` gives one; `stamp` may lift it."""
+        from enums import PatronBlockKind
+        from models import PatronBlock
+
+        db.add(
+            PatronBlock(
+                patron_id=patron_id,
+                kind=PatronBlockKind.MANUAL,
+                reason="Damaged two books",
+                placed_at=now() - timedelta(days=1),
+                **stamp,
+            )
+        )
+        db.commit()
+
+    def test_a_patron_a_block_holds_is_skipped_and_keeps_their_place(self, db, title):
+        """Q408: the desk would refuse the collection, so the copy goes to the next in line."""
+        instance_id, copies = title
+        blocked = _waiting_hold(db, instance_id, _a_patron(db, "C1"), now() - timedelta(hours=2))
+        self._blocked(db, blocked.patron_id)
+        here = _waiting_hold(db, instance_id, _a_patron(db, "C2"), now() - timedelta(hours=1))
+        pickup = lending.capture(db, self._back(db, copies[0]), now(), library_today=now().date())
+        assert pickup is not None
+        assert pickup.loaned_to_patron_id == here.patron_id
+        assert lending.positions(db, [blocked.id], now()) == {blocked.id: 1}
+
+    def test_a_patron_whose_block_was_lifted_is_taken(self, db, title):
+        instance_id, copies = title
+        hold = _waiting_hold(db, instance_id, _a_patron(db), now())
+        self._blocked(db, hold.patron_id, lifted_at=now() - timedelta(hours=1))
+        pickup = lending.capture(db, self._back(db, copies[0]), now(), library_today=now().date())
+        assert pickup is not None
+        assert pickup.loaned_to_patron_id == hold.patron_id
+
+    def test_a_patron_whose_block_ended_yesterday_is_taken(self, db, title):
+        instance_id, copies = title
+        hold = _waiting_hold(db, instance_id, _a_patron(db), now())
+        self._blocked(db, hold.patron_id, ends_on=now().date() - timedelta(days=1))
+        pickup = lending.capture(db, self._back(db, copies[0]), now(), library_today=now().date())
+        assert pickup is not None
+        assert pickup.loaned_to_patron_id == hold.patron_id
+
+    def test_a_patron_whose_block_ends_today_is_skipped(self, db, title):
+        """A block holds through its last day, as the desk's `circulation.block_holds` reads it."""
+        instance_id, copies = title
+        blocked = _waiting_hold(db, instance_id, _a_patron(db, "C1"), now() - timedelta(hours=2))
+        self._blocked(db, blocked.patron_id, ends_on=now().date())
+        here = _waiting_hold(db, instance_id, _a_patron(db, "C2"), now() - timedelta(hours=1))
+        pickup = lending.capture(db, self._back(db, copies[0]), now(), library_today=now().date())
+        assert pickup is not None
+        assert pickup.loaned_to_patron_id == here.patron_id
 
     def test_a_patron_whose_card_runs_to_today_is_taken(self, db, title):
         from models import Patron

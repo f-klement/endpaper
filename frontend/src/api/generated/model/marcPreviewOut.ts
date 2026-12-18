@@ -49,6 +49,11 @@ export interface MarcPreviewOut {
    */
   in_trash?: number;
   /**
+   * Items the records name (852, 876, Koha's 952), each of which the import adds as a copy the library owns
+   * @minimum 0
+   */
+  items?: number;
+  /**
    * Records with a title this app can store
    * @minimum 0
    */

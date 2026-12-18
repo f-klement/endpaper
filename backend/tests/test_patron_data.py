@@ -25,6 +25,7 @@ from enums import (
     FeeKind,
     FeePer,
     HoldState,
+    PatronBlockKind,
     PatronMessageKind,
     PaymentMethod,
     PrintRole,
@@ -40,6 +41,7 @@ from models import (
     LoanRequest,
     Patron,
     PatronAccount,
+    PatronBlock,
     PatronCode,
     PatronField,
     PatronFieldValue,
@@ -62,6 +64,11 @@ from tests.helpers import a_pickup
 PATRON_DATA = Path(patron_data.__file__)
 AT = datetime(2026, 3, 1, 10, 0)
 ERASED_AT = datetime(2026, 11, 20, 9, 30)
+
+#: Both ways a patron's rows go: the erasure, and the lifecycle's anonymising,
+#: which takes every row the erasure takes but the statistic and the patron's own
+#: (ticket 875).
+WIPES = pytest.mark.parametrize("wipe", [patrons.erase, patrons.anonymise], ids=["erased", "anonymised"])
 
 
 @pytest.fixture
@@ -94,8 +101,8 @@ def _keys(db, declared: PatronTable, where=None) -> set[tuple[object, ...]]:
     return {tuple(row) for row in db.execute(query if where is None else query.where(where))}
 
 
-def _erase_one(db, kind: Kind, erased: Patron, staying: Patron) -> None:
-    """Erase `erased` and assert what becomes of every table of `kind`.
+def _erase_one(db, kind: Kind, erased: Patron, staying: Patron, wipe=patrons.erase) -> None:
+    """Erase `erased`, or `wipe` them otherwise, and assert what becomes of every table of `kind`.
 
     Before: every table of the class holds a row of each patron's, so no table
     is passed for want of a row. After: none selects a row of the erased
@@ -113,7 +120,7 @@ def _erase_one(db, kind: Kind, erased: Patron, staying: Patron) -> None:
     }
     assert [name for name, (theirs, others) in before.items() if not theirs or not others] == []
 
-    patrons.erase(db, [erased_id], ERASED_AT)
+    wipe(db, [erased_id], ERASED_AT)
     db.commit()
 
     for declared in tables:
@@ -125,7 +132,8 @@ def _erase_one(db, kind: Kind, erased: Patron, staying: Patron) -> None:
 
 
 class TestErasureLeavesNoRowOfThePatrons:
-    def test_a_personal_table_keeps_no_row_of_theirs(self, db, lender, two):
+    @WIPES
+    def test_a_personal_table_keeps_no_row_of_theirs(self, db, lender, two, wipe):
         field = PatronField(name="School", name_folded="school", created_at=AT)
         db.add(field)
         db.flush()
@@ -138,6 +146,9 @@ class TestErasureLeavesNoRowOfThePatrons:
                     RefusedRequest(patron_id=who, title="Atlas", reason=refused, refused_at=AT),
                     LoanRequest(book_id=book.id, requested_by_user_id=lender.id, loaned_to_patron_id=who),
                     PatronNote(patron_id=who, body="A note.", written_by_user_id=lender.id, written_at=AT),
+                    PatronBlock(
+                        patron_id=who, kind=PatronBlockKind.MANUAL, reason="Torn atlas.", placed_at=AT
+                    ),
                     PatronMessage(patron_id=who, kind=PatronMessageKind.DUE_SOON, sent_at=AT),
                     PatronListEntry(patron_id=who, instance_id=book.instance_id, added_at=AT),
                     RecordReport(book_id=book.id, patron_id=who, body="Wrong year.", reported_at=AT),
@@ -148,9 +159,10 @@ class TestErasureLeavesNoRowOfThePatrons:
             db.commit()
             a_pickup(db, _book(db, f"Put aside for {patron.card_number}").id, patron_id=patron.id)
 
-        _erase_one(db, Kind.PERSONAL, *two)
+        _erase_one(db, Kind.PERSONAL, two[0], two[1], wipe)
 
-    def test_a_ledger_table_keeps_its_rows_and_names_them_on_none(self, db, lender, two):
+    @WIPES
+    def test_a_ledger_table_keeps_its_rows_and_names_them_on_none(self, db, lender, two, wipe):
         rule = fees.set_rule(db, (None, None), FeeTermsIn(amount_minor=50, per=FeePer.DAY), lender.id, AT)
         for patron in two:
             book = _book(db, f"Lent to {patron.card_number}")
@@ -196,9 +208,10 @@ class TestErasureLeavesNoRowOfThePatrons:
             )
             db.commit()
 
-        _erase_one(db, Kind.LEDGER, *two)
+        _erase_one(db, Kind.LEDGER, two[0], two[1], wipe)
 
-    def test_an_account_table_keeps_no_row_of_theirs(self, db, lender, two):
+    @WIPES
+    def test_an_account_table_keeps_no_row_of_theirs(self, db, lender, two, wipe):
         for patron in two:
             account = PatronAccount(
                 patron_id=patron.id,
@@ -224,7 +237,7 @@ class TestErasureLeavesNoRowOfThePatrons:
             )
             db.commit()
 
-        _erase_one(db, Kind.ACCOUNT, *two)
+        _erase_one(db, Kind.ACCOUNT, two[0], two[1], wipe)
 
     def test_a_statistic_keeps_no_row_of_theirs(self, db, two):
         db.add_all([BorrowerYear(patron_id=patron.id, year=2026) for patron in two])
@@ -232,7 +245,20 @@ class TestErasureLeavesNoRowOfThePatrons:
 
         _erase_one(db, Kind.STATISTIC, *two)
 
-    def test_a_transient_table_keeps_no_row_of_theirs(self, db, two):
+    def test_an_anonymised_patron_keeps_the_years_they_borrowed_in_until_deleted(self, db, two):
+        """The statistic outlives the person by the months between the two stages (Q400)."""
+        anonymised, _ = two
+        db.add(BorrowerYear(patron_id=anonymised.id, year=2026))
+        db.commit()
+
+        patrons.anonymise(db, [anonymised.id], ERASED_AT)
+        db.commit()
+
+        years = select(BorrowerYear.year).where(BorrowerYear.patron_id == anonymised.id)
+        assert db.scalars(years).all() == [2026]
+
+    @WIPES
+    def test_a_transient_table_keeps_no_row_of_theirs(self, db, two, wipe):
         """The print queue holds a patron's card by their id and a pickup's slip by the
         pickup's, so both ways of naming them are seeded."""
         for patron in two:
@@ -250,7 +276,7 @@ class TestErasureLeavesNoRowOfThePatrons:
             )
             db.commit()
 
-        _erase_one(db, Kind.TRANSIENT, *two)
+        _erase_one(db, Kind.TRANSIENT, two[0], two[1], wipe)
 
 
 def _load_patron_data() -> None:

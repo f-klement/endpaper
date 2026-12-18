@@ -134,6 +134,7 @@ from models import (
     PasswordResetRequest,
     Patron,
     PatronAccount,
+    PatronBlock,
     PatronCategory,
     PatronCode,
     PatronField,
@@ -340,6 +341,10 @@ _TABLES: tuple[tuple[str, Any, Table], ...] = tuple(
         # of a patron reads it (Q133). Absent from `_REQUIRED_TABLES`, like every
         # table added after `FORMAT_VERSION` 1.
         ("patron_notes", PatronNote),
+        # Blocks on a patron (ticket 851), after `patrons` and `users`, which a row
+        # names. Absent from `_REQUIRED_TABLES`, like every table added after
+        # `FORMAT_VERSION` 1.
+        ("patron_blocks", PatronBlock),
         ("loans", Loan),
         # Every due date staff typed on a loan (ticket 857), after `loans` and
         # `users`, which it names. Absent from `_REQUIRED_TABLES`: an archive
@@ -1921,10 +1926,15 @@ def _refuse_terms_on_a_shelf_it_cannot_hold(tables: dict[str, Any]) -> None:
             _refuse_a_shelf_row(row, str(shelf)[:40], shelf in shelves)
 
 
+#: The limits on a borrower a collection's row never sets (`ck_loan_rules_shelf_sets_no_limits`,
+#: `ck_loan_rules_shelf_sets_no_overdue_block`): the overdue block is a limit too.
+_BORROWER_LIMITS: Final = ("max_concurrent_loans", "max_open_requests", "overdue_block_at")
+
+
 def _refuse_a_shelf_row(row: dict[str, Any], shelf: str, held: bool) -> None:
     if not held:
         raise RestoreError(f"This backup holds loan terms for collection {shelf}, which it does not hold.")
-    if row.get("max_concurrent_loans") is not None or row.get("max_open_requests") is not None:
+    if any(row.get(limit) is not None for limit in _BORROWER_LIMITS):
         raise RestoreError(
             f"This backup holds loan terms for collection {shelf} that set a limit. "
             "A collection's terms carry a period and renewals only."

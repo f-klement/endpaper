@@ -10,6 +10,7 @@
  * A copy, and the card of the patron it goes to.
  */
 export interface DeskCheckoutIn {
+  acknowledge_damaged?: boolean;
   acknowledge_fees_due?: boolean;
   acknowledge_limit?: boolean;
   acknowledge_not_lendable?: boolean;

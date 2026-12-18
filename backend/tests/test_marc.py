@@ -725,12 +725,43 @@ class TestTheHoldings:
         assert '<subfield code="8">2.1</subfield><subfield code="a">9</subfield>' in written
 
     def test_a_record_with_holdings_reads_back_as_its_description(self):
-        """The holdings have no reader, so the importer sees the same record
-        with or without them."""
+        """The holdings are read beside the record and never into it, so the
+        description is the same with or without them."""
         bare = marc.read(an_instance_record().encode())
         held = marc.read(an_instance_record(marc.Holding(3, "Hall", "200047116")).encode())
         assert held.records == bare.records
         assert held.skipped == 0
+
+    def test_every_item_written_reads_back_with_its_location_and_numbers(self):
+        """The id is the writing system's and is not read: the copy gets its own."""
+        held = marc.read(
+            an_instance_record(marc.Holding(3, "Hall", "200047116", "K-12"), marc.Holding(9)).encode()
+        )
+        assert held.holdings == ((marc.Holding(None, "Hall", "200047116", "K-12"), marc.Holding(None)),)
+
+    def test_an_852_no_876_links_to_is_an_item_of_its_own(self):
+        parsed = marc.read(
+            a_record(
+                datafield("245", ("a", "Stoner")),
+                datafield("852", ("8", "1"), ("c", "Hall")),
+                datafield("876", ("8", "1.1"), ("p", "A1")),
+                datafield("852", ("c", "Attic"), ("p", "A2")),
+            )
+        )
+        assert parsed.holdings == ((marc.Holding(None, "Hall", "A1"), marc.Holding(None, "Attic", "A2")),)
+
+    def test_another_librarys_852_with_no_barcode_and_no_location_is_no_item(self):
+        """A copy cataloguing file carries its source's `852 $a $b $h`: an
+        unlinked `852` is an item only with a `$p` or a `$c`."""
+        parsed = marc.read(
+            a_record(
+                datafield("245", ("a", "Stoner")),
+                datafield("852", ("a", "DE-101"), ("b", "Lesesaal"), ("h", "2013 A 1234")),
+                datafield("852", ("c", "Attic")),
+                datafield("852", ("p", "A2")),
+            )
+        )
+        assert parsed.holdings == ((marc.Holding(None, "Attic"), marc.Holding(None, piece_designation="A2")),)
 
     def test_the_sru_record_takes_no_holdings_at_all(self):
         """`record_element` is the public door, so no caller can hand it items."""

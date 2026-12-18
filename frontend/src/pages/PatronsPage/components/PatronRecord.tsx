@@ -36,6 +36,7 @@ import {
   useRenewal,
   type UseDueDateEditResult,
 } from "../hooks";
+import BlocksBox from "./BlocksBox";
 import NotesBox from "./NotesBox";
 import PayForAnother from "./PayForAnother";
 import PlaceHoldBox from "./PlaceHoldBox";
@@ -154,6 +155,12 @@ function RecordBody({
         onPay={libraryMode && !atStation ? onPay : undefined}
       />
       <PaidByOthersBox record={record} />
+      <BlocksBox
+        patronId={record.id}
+        restriction={record.restriction}
+        blocks={record.blocks}
+        isAdmin={isAdmin}
+      />
       <NotesBox patronId={record.id} notes={record.notes} isAdmin={isAdmin} />
       {libraryMode && <PlaceHoldBox patronId={record.id} isAdmin={isAdmin} />}
       {isAdmin && <ExportBox patronId={record.id} />}

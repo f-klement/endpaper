@@ -1,4 +1,4 @@
-/** Tests for src/pages/PatronPage: a patron signs in at home, sees their first name, their own loans, the titles they wait for, their private list, their whole card, their due dates feed, their contact details and the loans and fees of those they answer for, changes those, and signs out. */
+/** Tests for src/pages/PatronPage: a patron signs in at home, sees their first name, their own loans, the titles they wait for, their private list, their whole card and any block on it, their due dates feed, their contact details and the loans and fees of those they answer for, changes those, and signs out. */
 
 import { QueryClient } from "@tanstack/react-query";
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
@@ -78,6 +78,7 @@ const NOTHING_OUT = {
   request_limit: null,
   refused_requests: [],
   paid_by_others: [],
+  restriction: null,
 };
 
 const ANNA = {
@@ -220,6 +221,18 @@ describe("PatronPage", () => {
 
     expect(await screen.findByRole("alert")).toHaveTextContent(
       "Too many attempts. Try again later, or ask at the desk.",
+    );
+  });
+
+  it("tells a patron the lifecycle locked to ask at the desk", async () => {
+    api.on(SIGN_IN, { status: 403, body: { detail: "Locked." } }, "POST");
+    const user = userEvent.setup();
+    renderPage();
+
+    await signInAs(user);
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "This account was locked after a long time unused. Please ask at the desk.",
     );
   });
 
@@ -439,6 +452,7 @@ const ANNAS_CARD = {
   request_limit: null,
   refused_requests: [],
   paid_by_others: [],
+  restriction: null,
 };
 
 const RENEW_MOMO = "/api/patron/loans/7/renew";
@@ -994,6 +1008,81 @@ describe("PatronPage, the limits of the patron's own terms", () => {
 
     expect(
       screen.getByText("Ausleihen: bis zu 10. Anfragen: bis zu 5."),
+    ).toBeInTheDocument();
+  });
+});
+
+/** Anna's card, answering with this block in force. */
+function blocked(restriction: {
+  kind: "manual" | "suspension" | "overdue";
+  ends_on: string | null;
+  message: string | null;
+}) {
+  api.on(LOANS, { body: { ...ANNAS_CARD, restriction } }, "GET");
+}
+
+describe("PatronPage, a block on the patron's card", () => {
+  it("says through which day the patron cannot borrow, with the library's message", async () => {
+    blocked({
+      kind: "manual",
+      ends_on: "2027-03-31",
+      message: "Please call us about the damaged atlas.",
+    });
+    await openCard();
+
+    expect(
+      screen.getByText("You cannot borrow through March 31, 2027."),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        "From the library: Please call us about the damaged atlas.",
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it("says a block with no last day holds until the library lifts it", async () => {
+    blocked({ kind: "manual", ends_on: null, message: null });
+    await openCard();
+
+    expect(
+      screen.getByText(
+        "You cannot borrow until the library lifts a block on your card.",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/^From the library/)).toBeNull();
+  });
+
+  it("says the overdue loans block borrowing until they come back", async () => {
+    blocked({ kind: "overdue", ends_on: null, message: null });
+    await openCard();
+
+    expect(
+      screen.getByText(
+        "You cannot borrow while loans are overdue. Bring them back to borrow again.",
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it("says nothing of a block while none holds", async () => {
+    api.on(LOANS, { body: ANNAS_CARD }, "GET");
+    await openCard();
+
+    expect(screen.queryByText(/^You cannot borrow/)).toBeNull();
+  });
+
+  it("says the block in German", async () => {
+    blocked({
+      kind: "suspension",
+      ends_on: "2027-03-31",
+      message: "Bitte melden.",
+    });
+    await openCard(Locale.de);
+
+    expect(
+      screen.getByText(/^Ausleihen gesperrt bis einschließlich .+\.$/),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText("Von der Bibliothek: Bitte melden."),
     ).toBeInTheDocument();
   });
 });

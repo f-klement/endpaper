@@ -50,6 +50,7 @@ from models import (
     LoanDueEdit,
     LoanRequest,
     PatronAccount,
+    PatronBlock,
     PatronCode,
     PatronFieldValue,
     PatronListEntry,
@@ -196,6 +197,8 @@ PATRON_TABLES: Final[tuple[PatronTable, ...]] = (
     _declared(Kind.PERSONAL, LoanRequest, _on(LoanRequest.loaned_to_patron_id), "requests"),
     # Staff notes are about the person and nothing else.
     _declared(Kind.PERSONAL, PatronNote, _on(PatronNote.patron_id), "notes"),
+    # A block, its reason among it, is staff's judgement of the person (ticket 851).
+    _declared(Kind.PERSONAL, PatronBlock, _on(PatronBlock.patron_id), "blocks"),
     # A desk hold code holding them would hold nobody, and its row names them.
     _declared(
         Kind.TRANSIENT,

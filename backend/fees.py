@@ -87,9 +87,22 @@ from pathlib import Path
 from typing import Any, Final
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import Integer, Select, String, case, func, literal, null, or_, select, union_all, update
+from sqlalchemy import (
+    Integer,
+    Select,
+    String,
+    case,
+    exists,
+    func,
+    literal,
+    null,
+    or_,
+    select,
+    union_all,
+    update,
+)
 from sqlalchemy import cast as cast_
-from sqlalchemy.orm import Session, aliased
+from sqlalchemy.orm import InstrumentedAttribute, Session, aliased
 from sqlalchemy.sql.elements import ColumnElement
 
 import lending
@@ -708,6 +721,26 @@ def owes(db: Session, patron_id: int) -> bool:
     return settings_store.library_mode(db) and total_owed(balance(db, patron_id)) > 0
 
 
+def owing(patron_id: InstrumentedAttribute[int]) -> ColumnElement[bool]:
+    """Whether anything is left on this patron's fees, as a condition: the
+    lifecycle's skip (ticket 875, owner Q400), correlated to the patron it is
+    asked of, so a whole register is asked in one statement with no list of ids.
+
+    `balance`'s reading: a fee whose payments and forgiveness leave something.
+    """
+    paid, forgiven = _settled_sums()
+    left = Fee.amount_minor - func.coalesce(func.sum(paid), 0) - func.coalesce(func.sum(forgiven), 0)
+    unsettled = (
+        select(Fee.id)
+        .outerjoin(FeeSettlement, FeeSettlement.fee_id == Fee.id)
+        .outerjoin(Receipt, Receipt.id == FeeSettlement.receipt_id)
+        .where(Fee.patron_id == patron_id)
+        .group_by(Fee.id, Fee.amount_minor)
+        .having(left > 0)
+    )
+    return exists(unsettled)
+
+
 def at_the_limit(db: Session, patron_id: int) -> bool:
     """Whether this patron's balance reaches the block: the desk checkout's
     409 `fees_due`.
@@ -724,10 +757,17 @@ def at_the_limit(db: Session, patron_id: int) -> bool:
     return total_owed(balance(db, patron_id)) >= limit
 
 
-def _owing(db: Session, criterion: ColumnElement[bool]) -> list[Owing]:
+def _settled_sums() -> tuple[ColumnElement[int], ColumnElement[int]]:
+    """Each settlement row's part paid and part forgiven, over `Fee` outer
+    joined to `FeeSettlement` and `Receipt`: a voided receipt pays nothing."""
     counted = (FeeSettlement.kind == SettlementKind.PAYMENT) & Receipt.voided_at.is_(None)
     paid = case((counted, FeeSettlement.amount_minor), else_=0)
     forgiven = case((FeeSettlement.kind != SettlementKind.PAYMENT, FeeSettlement.amount_minor), else_=0)
+    return paid, forgiven
+
+
+def _owing(db: Session, criterion: ColumnElement[bool]) -> list[Owing]:
+    paid, forgiven = _settled_sums()
     rows = db.execute(
         select(Fee, func.coalesce(func.sum(paid), 0), func.coalesce(func.sum(forgiven), 0))
         .outerjoin(FeeSettlement, FeeSettlement.fee_id == Fee.id)
@@ -871,6 +911,8 @@ def pay(
     _allocate(db, receipt, owing, by, now)
     _extend_settled(db, [row.fee for row in owing], now)
     lending.forget_settled_fees(db, patron_id)
+    # A payment is the desk seeing them (ticket 875): their lapse restarts.
+    lending.patron_seen(db, patron_id, now)
     tallies.count_money(
         db, tallies.Measure.PAID, now, receipt.currency, receipt.total_minor, detail=receipt.method.value
     )
@@ -1868,6 +1910,7 @@ def renew_free(db: Session, patron: Patron, from_date: date, now: datetime) -> N
     if refused is not None:
         raise refused
     patron.expires_on = _a_year_on(patron.expires_on, local_date(now, zone(db) or UTC))
+    lending.patron_seen(db, patron.id, now)
     db.flush()
 
 

@@ -5,6 +5,7 @@
  * payment panel behind it.
  */
 
+import { onlineManager } from "@tanstack/react-query";
 import {
   act,
   fireEvent,
@@ -617,6 +618,24 @@ describe("DeskPage", () => {
     );
   });
 
+  it("words a blocked card at checkout and offers no way past it", async () => {
+    api.on("/api/loans/desk/checkout", {
+      status: 409,
+      body: { detail: { message: "x", code: "patron_blocked" } },
+    });
+    renderWithProviders(<DeskPage canCheckOut />);
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("tab", { name: "Check out" }));
+    await user.type(screen.getByLabelText("Library card"), "C1");
+    await scan("9780306406157");
+
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(
+      "This card is blocked from borrowing. The patron's record says why.",
+    );
+    expect(within(alert).queryByRole("button")).toBeNull();
+  });
+
   it("words the refusal of a copy on a restricted shelf", async () => {
     api.on("/api/loans/desk/checkout", {
       status: 409,
@@ -673,9 +692,26 @@ describe("DeskPage", () => {
       scanned: "9780306406157",
       card_number: "C1",
       acknowledge_not_lendable: false,
+      acknowledge_damaged: false,
       acknowledge_fees_due: false,
       acknowledge_limit: false,
     });
+  });
+
+  it("shows a returned copy's alert and what goes out with it", async () => {
+    api.on("/api/loans/desk/return", {
+      body: {
+        outcome: "done",
+        copies: [copy({ alert: "Map in the pocket", materials: "1 CD" })],
+      },
+    });
+    renderWithProviders(<DeskPage canCheckOut />);
+    await scan(ISBN);
+
+    expect(
+      await screen.findByText("Alert: Map in the pocket"),
+    ).toBeInTheDocument();
+    expect(screen.getByText("Goes with it: 1 CD")).toBeInTheDocument();
   });
 
   it("sends the due date picked with a check out, as the day's last second", async () => {
@@ -806,6 +842,25 @@ describe("DeskPage", () => {
     }
   });
 
+  it("keeps the focus in the due date when a date typed only in part settles", async () => {
+    await checkout();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const due = screen.getByLabelText("Due date, if not the usual one");
+      due.focus();
+      // One digit of the day: the field reports no date yet.
+      fireEvent.keyDown(due, { key: "1" });
+      fireEvent.change(due, { target: { value: "" } });
+      act(() => {
+        vi.advanceTimersByTime(1000);
+      });
+
+      expect(due).toHaveFocus();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("hands the focus to the code field at once on a due date picked from the calendar", async () => {
     await checkout();
     const due = screen.getByLabelText("Due date, if not the usual one");
@@ -922,6 +977,7 @@ describe("DeskPage", () => {
           scanned: ISBN,
           card_number: CARD,
           acknowledge_not_lendable: false,
+          acknowledge_damaged: false,
           acknowledge_fees_due: false,
           acknowledge_limit: false,
         },
@@ -1042,6 +1098,7 @@ describe("DeskPage", () => {
           scanned: ISBN,
           card_number: OTHER_CARD,
           acknowledge_not_lendable: false,
+          acknowledge_damaged: false,
           acknowledge_fees_due: false,
           acknowledge_limit: false,
         },
@@ -1111,6 +1168,7 @@ describe("DeskPage", () => {
           scanned: ISBN,
           card_number: CARD,
           acknowledge_not_lendable: false,
+          acknowledge_damaged: false,
           acknowledge_fees_due: false,
           acknowledge_limit: false,
         },
@@ -1159,6 +1217,7 @@ describe("DeskPage", () => {
             scanned: ISBN,
             card_number: CARD,
             acknowledge_not_lendable: false,
+            acknowledge_damaged: false,
             acknowledge_fees_due: false,
             acknowledge_limit: false,
           },
@@ -1166,6 +1225,7 @@ describe("DeskPage", () => {
             scanned: ISBN,
             card_number: CARD,
             acknowledge_not_lendable: true,
+            acknowledge_damaged: false,
             acknowledge_fees_due: false,
             acknowledge_limit: false,
           },
@@ -1183,6 +1243,42 @@ describe("DeskPage", () => {
         expect(
           screen.queryByRole("button", { name: "Lend it anyway" }),
         ).toBeNull();
+      });
+    });
+
+    describe("lending a copy marked damaged", () => {
+      beforeEach(() => {
+        api.on("/api/loans/desk/checkout", (_url, init) =>
+          JSON.parse(String(init.body)).acknowledge_damaged
+            ? { body: { outcome: "done", copies: [copy({ is_out: true })] } }
+            : {
+                status: 409,
+                body: { detail: { message: "x", code: "damaged" } },
+              },
+        );
+      });
+
+      it("warns, and lends once confirmed with that acknowledgement alone", async () => {
+        await checkout();
+        await scan(CARD);
+        await scan(ISBN);
+
+        expect(await screen.findByRole("alert")).toHaveTextContent(
+          "This copy is marked damaged.",
+        );
+        await userEvent
+          .setup()
+          .click(screen.getByRole("button", { name: "Lend it anyway" }));
+
+        await screen.findByText("Out");
+        expect(checkouts().map((call) => call.body)[1]).toEqual({
+          scanned: ISBN,
+          card_number: CARD,
+          acknowledge_not_lendable: false,
+          acknowledge_damaged: true,
+          acknowledge_fees_due: false,
+          acknowledge_limit: false,
+        });
       });
     });
 
@@ -1212,6 +1308,7 @@ describe("DeskPage", () => {
             scanned: ISBN,
             card_number: CARD,
             acknowledge_not_lendable: false,
+            acknowledge_damaged: false,
             acknowledge_fees_due: false,
             acknowledge_limit: false,
           },
@@ -1219,6 +1316,7 @@ describe("DeskPage", () => {
             scanned: ISBN,
             card_number: CARD,
             acknowledge_not_lendable: false,
+            acknowledge_damaged: false,
             acknowledge_fees_due: false,
             acknowledge_limit: true,
           },
@@ -1499,6 +1597,7 @@ describe("a card owing fees", () => {
         scanned: ISBN,
         card_number: CARD,
         acknowledge_not_lendable: false,
+        acknowledge_damaged: false,
         acknowledge_fees_due: false,
         acknowledge_limit: false,
       },
@@ -1506,6 +1605,7 @@ describe("a card owing fees", () => {
         scanned: ISBN,
         card_number: CARD,
         acknowledge_not_lendable: false,
+        acknowledge_damaged: false,
         acknowledge_fees_due: true,
         acknowledge_limit: false,
       },
@@ -1967,5 +2067,159 @@ describe("holding a patron by a code off their record", () => {
 
     expect(await screen.findByText("Lent.")).toBeInTheDocument();
     expect(screen.getByText(HOLDING)).toBeInTheDocument();
+  });
+});
+
+describe("book drop mode (ticket 852)", () => {
+  const BOOK_DROP = "Book drop: date returns to an earlier day";
+
+  beforeEach(() => {
+    api.on("/api/loans/desk/book-drop", {
+      body: { day: "2026-03-07", earliest: "2026-03-03", today: "2026-03-10" },
+    });
+    api.on("/api/loans/desk/return", {
+      body: { outcome: "done", copies: [copy()] },
+    });
+  });
+
+  async function turnOn() {
+    renderWithProviders(<DeskPage canCheckOut={false} />);
+    await userEvent.setup().click(screen.getByLabelText(BOOK_DROP));
+    return screen.findByLabelText("Returned on");
+  }
+
+  it("dates every return to the last open day", async () => {
+    expect(await turnOn()).toHaveValue("2026-03-07");
+    await scan(ISBN);
+
+    await screen.findByText("Done.");
+    expect(api.lastCall("/api/loans/desk/return", "POST")?.body).toEqual({
+      scanned: ISBN,
+      returned_on: "2026-03-07",
+    });
+  });
+
+  it("dates a return to the day picked, within the last week", async () => {
+    const day = await turnOn();
+    expect(day).toHaveAttribute("min", "2026-03-03");
+    expect(day).toHaveAttribute("max", "2026-03-10");
+    fireEvent.change(day, { target: { value: "2026-03-09" } });
+    await scan(ISBN);
+
+    await screen.findByText("Done.");
+    expect(api.lastCall("/api/loans/desk/return", "POST")?.body).toEqual({
+      scanned: ISBN,
+      returned_on: "2026-03-09",
+    });
+  });
+
+  it("stays on across a change of mode", async () => {
+    await turnOn();
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("tab", { name: "Renew" }));
+    await user.click(screen.getByRole("tab", { name: "Return" }));
+    await scan(ISBN);
+
+    await screen.findByText("Done.");
+    expect(api.lastCall("/api/loans/desk/return", "POST")?.body).toEqual({
+      scanned: ISBN,
+      returned_on: "2026-03-07",
+    });
+  });
+
+  it("dates returns now again once turned off", async () => {
+    await turnOn();
+    await userEvent.setup().click(screen.getByLabelText(BOOK_DROP));
+    await scan(ISBN);
+
+    await screen.findByText("Done.");
+    expect(api.lastCall("/api/loans/desk/return", "POST")?.body).toEqual({
+      scanned: ISBN,
+    });
+  });
+
+  it("words the refusal of a day outside the last week", async () => {
+    api.on("/api/loans/desk/return", {
+      status: 422,
+      body: {
+        detail: [
+          {
+            type: "returned_on_out_of_range",
+            loc: ["body", "returned_on"],
+            msg: "A return is dated today or up to 7 days back.",
+          },
+        ],
+      },
+    });
+    await turnOn();
+    await scan(ISBN);
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "A return can be dated today or up to 7 days back.",
+    );
+  });
+
+  it("refuses a return scanned before the day has arrived, sending nothing", async () => {
+    api.on("/api/loans/desk/book-drop", () => new Promise(() => {}));
+    renderWithProviders(<DeskPage canCheckOut={false} />);
+    await userEvent.setup().click(screen.getByLabelText(BOOK_DROP));
+    await scan(ISBN);
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "The book drop day is still loading.",
+    );
+    expect(api.lastCall("/api/loans/desk/return", "POST")).toBeUndefined();
+  });
+
+  it("shows the switch off and returns now when the day cannot be read", async () => {
+    api.on("/api/loans/desk/book-drop", { status: 500, body: {} });
+    renderWithProviders(<DeskPage canCheckOut={false} />);
+    await userEvent.setup().click(screen.getByLabelText(BOOK_DROP));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "The book drop day could not be read, so returns are dated now.",
+    );
+    expect(screen.getByLabelText(BOOK_DROP)).not.toBeChecked();
+    await scan(ISBN);
+    await screen.findByText("Done.");
+    expect(api.lastCall("/api/loans/desk/return", "POST")?.body).toEqual({
+      scanned: ISBN,
+    });
+  });
+
+  it("keeps book drop off when the network comes back after a failed read", async () => {
+    api.on("/api/loans/desk/book-drop", { status: 500, body: {} });
+    renderWithProviders(<DeskPage canCheckOut={false} />);
+    await userEvent.setup().click(screen.getByLabelText(BOOK_DROP));
+    await screen.findByRole("alert");
+    api.on("/api/loans/desk/book-drop", {
+      body: { day: "2026-03-07", earliest: "2026-03-03", today: "2026-03-10" },
+    });
+    try {
+      act(() => {
+        onlineManager.setOnline(false);
+        onlineManager.setOnline(true);
+      });
+      await act(async () => {});
+      await scan(ISBN);
+      await screen.findByText("Done.");
+
+      expect(screen.getByLabelText(BOOK_DROP)).not.toBeChecked();
+      expect(api.lastCall("/api/loans/desk/return", "POST")?.body).toEqual({
+        scanned: ISBN,
+      });
+    } finally {
+      onlineManager.setOnline(true);
+    }
+  });
+
+  it("asks the server nothing while it is off", async () => {
+    renderWithProviders(<DeskPage canCheckOut={false} />);
+    await scan(ISBN);
+
+    await screen.findByText("Done.");
+    expect(
+      api.calls.filter((call) => call.url.includes("/desk/book-drop")),
+    ).toEqual([]);
   });
 });

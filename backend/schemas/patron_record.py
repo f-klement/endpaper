@@ -19,6 +19,7 @@ from enums import (
     HoldSource,
     HoldState,
     LoanRequestStatus,
+    PatronBlockKind,
     PatronCodePurpose,
     PatronMessageKind,
     PaymentMethod,
@@ -26,13 +27,13 @@ from enums import (
     PickupState,
     SettlementKind,
 )
-from models import PATRON_NOTE_MAX
+from models import PATRON_BLOCK_TEXT_MAX, PATRON_NOTE_MAX
 from patron_data import LEFT_OUT_LINES
 from schemas.common import UtcDateTime
 from schemas.desk import DeskCopyOut, DeskLendIn
 from schemas.loan import HeldForOut, LoanRequestOut
 from schemas.patron import PatronOut
-from schemas.patron_card import PaidByAnotherOut, RefusedRequestOut
+from schemas.patron_card import PaidByAnotherOut, RefusedRequestOut, RestrictionOut
 from schemas.purchase_suggestion import OwnSuggestionOut
 from schemas.record_report import ExportRecordReportOut
 
@@ -61,6 +62,49 @@ class PatronNoteOut(BaseModel):
     written_at: UtcDateTime
     #: When an admin last changed the text; null while it is as written.
     edited_at: UtcDateTime | None = None
+
+
+def _a_reason(value: str) -> str:
+    """The reason trimmed at both ends, refused where nothing is left."""
+    text = value.strip()
+    if not text:
+        raise ValueError("A block needs a reason.")
+    return text
+
+
+def _a_message(value: str | None) -> str | None:
+    """The message trimmed at both ends, null where nothing is left."""
+    text = (value or "").strip()
+    return text or None
+
+
+class PatronBlockIn(BaseModel):
+    """A block staff place at the record (ticket 851): why, what the patron
+    reads, and the last day it holds, null until lifted. A last day before
+    the library's today is a 422: that block would never hold."""
+
+    reason: Annotated[str, Field(min_length=1, max_length=PATRON_BLOCK_TEXT_MAX), AfterValidator(_a_reason)]
+    message: Annotated[str | None, Field(max_length=PATRON_BLOCK_TEXT_MAX), AfterValidator(_a_message)] = None
+    ends_on: date | None = None
+
+
+class PatronBlockOut(BaseModel):
+    """One stored block on the record, ended ones included, with who placed it and who lifted it."""
+
+    id: int
+    kind: PatronBlockKind
+    reason: str
+    message: str | None
+    ends_on: date | None
+    #: Whether it still holds today, in the library's zone.
+    holds: bool
+    #: The member who placed it, by username; null for a suspension and once they are gone.
+    placed_by: str | None
+    placed_at: UtcDateTime
+    #: When staff lifted it (Q407), null while it was not; a lifted block holds no more.
+    lifted_at: UtcDateTime | None
+    #: The member who lifted it, by username; null when not lifted and once they are gone.
+    lifted_by: str | None
 
 
 class RecordLoanOut(BaseModel):
@@ -138,9 +182,13 @@ class PatronRecordOut(BaseModel):
     #: library's, and null only where the library has none.
     currency: str | None = None
     owed_minor: int
-    #: Whether the balance reaches the block, so the desk refuses the next loan.
+    #: Whether the balance reaches the fee block, so the desk asks before the next loan.
     blocks_lending: bool
     open_fees: list[RecordFeeOut]
+    #: The block stopping the patron borrowing now, stored or computed, null
+    #: for none (ticket 851); `blocks` is every stored one, ended ones included.
+    restriction: RestrictionOut | None
+    blocks: list[PatronBlockOut]
     notes: list[PatronNoteOut]
     #: The requests made with the card at a Lectern that filed nothing, newest
     #: first, as the patron reads them on My card (Q291).
@@ -451,7 +499,8 @@ class PatronExportOut(BaseModel):
     years the patron borrowed in, which the statistics keep after the loans
     are gone; every mail sent to them (ticket 891); every report of a problem
     with a record not yet marked done (ticket 887); every title they suggested
-    the library buy (ticket 879); and **every staff note**, which
+    the library buy (ticket 879); every block on them, with its reason
+    (ticket 851); and **every staff note**, which
     the patron never sees on a screen but may ask to read. A loan, a fee on
     one, a loan request, a pickup and a hold are titled even where the copy is
     another member's private book (Q234, Q238).
@@ -477,6 +526,8 @@ class PatronExportOut(BaseModel):
     #: least once, oldest first: no copy, no date and no count is kept.
     borrower_years: list[int]
     notes: list[PatronNoteOut]
+    #: Every block stored on the patron, ended ones included, with its reason (ticket 851).
+    blocks: list[PatronBlockOut]
     #: Every mail sent to the patron that retention keeps, newest first.
     messages: list[PatronMessageOut]
     #: Every problem with a record the patron reported that staff have not yet

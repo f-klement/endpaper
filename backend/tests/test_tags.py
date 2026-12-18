@@ -1286,7 +1286,8 @@ TAG_READERS: Final = {
             'maximum=5), date_read=_parse_date(cell("date_read")), publisher=cell("publisher")[:255] or '
             'None, year=_year(cell("year")), pages=_int(cell("pages")), '
             'format=_match_format(cell("format")), tags=_split_tags(cell("tags")), '
-            'notes=cell("notes") or None, )',
+            'notes=cell("notes") or None, barcode=_present(cell("barcode")), '
+            'location=_present(cell("location")), )',
             "reads one cell of an uploaded CSV row, the one mapped to tags; `cell` is the row's own "
             "lookup and touches no table. The name is the first argument, the position the raw SQL arm "
             "reads as a table looked up by name.",

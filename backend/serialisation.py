@@ -370,6 +370,8 @@ def _desk_copy(book: Book, loan: Loan | None, now: datetime, *, reshelving: bool
         is_overdue=loan is not None and is_overdue(loan, now),
         renewals=loan.renewals if loan else 0,
         in_building=loan is not None and loan.in_building,
+        alert=book.alert,
+        materials=book.materials,
     )
 
 

@@ -8,6 +8,7 @@ import { numericDate } from "../../lib/date";
 /** Why each refusal filed nothing, in words that address nobody: the holder and the desk read the same. */
 const REFUSAL_TEXT: Record<RefusedRequestReason, MessageKey> = {
   card_expired: "refusedRequests.card_expired",
+  patron_blocked: "refusedRequests.patron_blocked",
   fee_blocked: "refusedRequests.fee_blocked",
   request_limit: "refusedRequests.request_limit",
   already_requested: "refusedRequests.already_requested",

@@ -1,7 +1,7 @@
 /**
  * Tests for src/pages/SettingsPage/LibrarySettingsPage/components/ImportChrome.tsx.
  *
- * `TitleList` and the German singular of `DescriptionsWithheld` are pinned here, and the one fact about `OutcomePanel` its cards'
+ * `TitleList`, `CopiesImported` on a file with no items and the German singular of `DescriptionsWithheld` are pinned here, and the one fact about `OutcomePanel` its cards'
  * tests cannot see: the failure row is not clipped. The other parts are drawn
  * through the import cards, whose tests cover them.
  */
@@ -12,6 +12,7 @@ import { describe, expect, it } from "vitest";
 import { Locale } from "../../../../../src/api/generated/model";
 import { en } from "../../../../../src/i18n/en";
 import {
+  CopiesImported,
   DescriptionsWithheld,
   OutcomePanel,
   TitleList,
@@ -82,6 +83,24 @@ describe("OutcomePanel", () => {
         /(?:^|[\s:])(?:truncate|text-nowrap|whitespace-nowrap)(?:\s|$)/,
       );
     }
+  });
+});
+
+describe("CopiesImported", () => {
+  it("draws nothing for a file that named no items", () => {
+    const { container } = renderLocalised(
+      <CopiesImported
+        result={{
+          rows_read: 1,
+          matched: 0,
+          created: 1,
+          statuses_updated: 0,
+          skipped: 0,
+          unmatched_titles: [],
+        }}
+      />,
+    );
+    expect(container).toBeEmptyDOMElement();
   });
 });
 

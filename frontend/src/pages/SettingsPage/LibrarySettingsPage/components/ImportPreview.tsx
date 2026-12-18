@@ -27,6 +27,8 @@ const FIELDS: { keys: string[]; label: MessageKey }[] = [
   { keys: ["pages"], label: "import.fieldPages" },
   { keys: ["format"], label: "import.fieldFormat" },
   { keys: ["tags"], label: "import.fieldTags" },
+  { keys: ["barcode"], label: "import.fieldBarcode" },
+  { keys: ["location"], label: "import.fieldLocation" },
 ];
 
 /**

@@ -393,6 +393,18 @@ describe("what a station draws", () => {
     expect(strip().current).toEqual(["Desk"]);
   });
 
+  it("offers no book drop at the desk: a station never dates a return", () => {
+    // Owner, Q410 of ticket 852: the borrower holds a station's scanner.
+    renderAt("/desk");
+
+    expect(
+      screen.getByLabelText("Accession number or ISBN"),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByLabelText("Book drop: date returns to an earlier day"),
+    ).toBeNull();
+  });
+
   it("offers Declare lost at the desk, though acting for no admin", () => {
     renderAt("/desk");
 

@@ -2085,6 +2085,7 @@ export const en = {
     "The request did not go through. Please ask at the desk.",
   "refusedRequests.line": "{date}: {why}",
   "refusedRequests.card_expired": "the card had expired",
+  "refusedRequests.patron_blocked": "the card was blocked from borrowing",
   "refusedRequests.fee_blocked": "fees were owed on the card",
   "refusedRequests.request_limit": "the limit of open requests was reached",
   "refusedRequests.already_requested": "the title was asked for already",
@@ -2873,6 +2874,8 @@ export const en = {
   "patron.notRecognised": "Username or password not recognised.",
   "patron.tooMany": "Too many attempts. Try again later, or ask at the desk.",
   "patron.notOffered": "This library does not offer patron accounts.",
+  "patron.locked":
+    "This account was locked after a long time unused. Please ask at the desk.",
   "patron.couldNotSignIn": "Could not sign in.",
   "patron.hello": "Hello, {name}",
   "patron.helloNoName": "Hello",
@@ -2963,6 +2966,13 @@ export const en = {
   // ── A patron's own loans ────────────────────────────────────────────────
   // What the card shows of a copy: its title and author, never where it stands.
   "patron.loans.title": "On loan",
+  // Ticket 851: the block in force, with the message staff gave; never their reason.
+  "patron.blocked.until": "You cannot borrow through {date}.",
+  "patron.blocked.untilLifted":
+    "You cannot borrow until the library lifts a block on your card.",
+  "patron.blocked.overdue":
+    "You cannot borrow while loans are overdue. Bring them back to borrow again.",
+  "patron.blocked.message": "From the library: {message}",
   // The patron's own limits, each figure alone and never the category behind it.
   "patron.limits.both":
     "You may borrow up to {loans} and request up to {requests}.",
@@ -3225,6 +3235,33 @@ export const en = {
   "patronNotes.edited": "Edited {date}",
   "patronNotes.deleteConfirm": "Delete this note? That cannot be undone.",
   "patronNotes.couldNotSave": "Could not save the note.",
+  // Ticket 851 (Q390): the reason is staff's, the message the patron reads at sign in.
+  "patronBlocks.title": "Blocks",
+  "patronBlocks.none": "No blocks.",
+  "patronBlocks.inForce.until": "Blocked from borrowing through {date}.",
+  "patronBlocks.inForce.untilLifted": "Blocked from borrowing until lifted.",
+  "patronBlocks.inForce.overdue":
+    "Blocked from borrowing while loans are overdue.",
+  "patronBlocks.kind.manual": "Block",
+  "patronBlocks.kind.suspension": "Suspension",
+  "patronBlocks.through": "through {date}",
+  "patronBlocks.untilLifted": "until lifted",
+  "patronBlocks.ended": "Ended",
+  "patronBlocks.patronReads": "The patron reads: {message}",
+  "patronBlocks.byline": "{placer}, {date}",
+  "patronBlocks.lift": "Lift",
+  "patronBlocks.remove": "Remove",
+  "patronBlocks.liftConfirm":
+    "Lift this block? It ends now and stays on the record.",
+  "patronBlocks.lifted": "Lifted by {lifter}, {date}",
+  "patronBlocks.liftedOn": "Lifted {date}",
+  "patronBlocks.removeConfirm": "Delete this block from the record?",
+  "patronBlocks.add": "Block borrowing",
+  "patronBlocks.reason": "Reason, for staff",
+  "patronBlocks.message": "Message the patron reads at sign in (optional)",
+  "patronBlocks.endsOn": "Last day (blank to block until lifted)",
+  "patronBlocks.place": "Place the block",
+  "patronBlocks.couldNotSave": "Could not save the block.",
 
   // ── Authors ─────────────────────────────────────────────────────────────
   "authors.title": "Authors",
@@ -3659,6 +3696,12 @@ export const en = {
   "copy.callNumberPlaceholder": "Leave empty to use the title's",
   "copy.volume": "Volume or part",
   "copy.volumePlaceholder": "Vol. 3, Disc 2",
+  "copy.alert": "Alert at the scan",
+  "copy.alertPlaceholder": "Check the map is in the pocket",
+  "copy.alertHint":
+    "Shown to whoever scans the copy, a borrower at a station too. Say nothing about a person.",
+  "copy.materials": "Accompanying materials",
+  "copy.materialsPlaceholder": "1 CD, 1 map",
   "copy.existingNumber": "Existing number",
   "copy.existingNumberHint":
     "The number already stamped or written in this copy, if it has one. A scan finds the copy by it.",
@@ -3994,6 +4037,11 @@ export const en = {
   "lending.reservedWarning":
     "This book stands on a reserved shelf and is not for loan.",
   "lending.lendAnyway": "Lend it anyway",
+  "lending.damagedWarning":
+    "This copy is marked damaged. Look it over before it goes out.",
+  "lending.lendDamaged": "Lend it damaged",
+  "lending.refusedDamaged":
+    'This copy is marked damaged. To lend it all the same, tick "Lend it damaged" and lend it again.',
   "lending.approvalWarning":
     "This copy is lent only with an admin's approval. Lending it sends a request to an admin, and once they approve, the copy is put aside for collection at the desk.",
   "lending.refusedNotForLoan":
@@ -4042,6 +4090,8 @@ export const en = {
   "import.fieldPages": "Pages",
   "import.fieldFormat": "Format",
   "import.fieldTags": "Tags",
+  "import.fieldBarcode": "Barcode",
+  "import.fieldLocation": "Shelf location",
   "import.createMissing": "Add books that are not in the catalogue yet",
   "import.createMissingHint":
     "They arrive marked as not confirmed: an export says what somebody read, not what is on the shelf.",
@@ -4069,6 +4119,28 @@ export const en = {
     "{count} rows name a book in the trash, and nothing was written for them. Put it back, or have the member who added it, or an admin if nobody did, delete it for good, and import again:",
   "import.ambiguous":
     "{count} rows match two or more books on this shelf, and nothing was written for them rather than guessing between them:",
+  "import.copiesAdded":
+    "{count} copies were added from the file's items, each one owned by the library. A barcode the file gave is kept as the copy's existing number.",
+  "import.copiesAddedOne":
+    "1 copy was added from the file's items, owned by the library. A barcode the file gave is kept as its existing number.",
+  "import.copiesNotAdded":
+    "{count} items of books already in the catalogue carry no barcode, so they were not added: importing the file again would have added them twice.",
+  "import.copiesNotAddedOne":
+    "1 item of a book already in the catalogue carries no barcode, so it was not added: importing the file again would have added it twice.",
+  "import.copiesWithheld":
+    "{count} items of a private book whose description other copies share were not added, as the file's other values were not written onto it.",
+  "import.copiesWithheldOne":
+    "1 item of a private book whose description other copies share was not added, as the file's other values were not written onto it.",
+  "import.copiesOverTheCap":
+    "{count} items were not added, because they are past the most copies one record or one file may make.",
+  "import.copiesOverTheCapOne":
+    "1 item was not added, because it is past the most copies one record or one file may make.",
+  "import.items":
+    "{count} rows name a copy by its barcode or shelf location. The import adds them as copies the library owns.",
+  "import.copiesRefused":
+    "{count} items were not added, because another copy already carries their barcode:",
+  "import.barcodesDropped":
+    "{count} copies were added without their old barcode, which has the shape of an ISBN, a library card or one of this library's own labels. Label them again:",
 
   // ── MARC (library mode) ─────────────────────────────────────────────────
   "marc.title": "Take a catalogue across",
@@ -4086,6 +4158,8 @@ export const en = {
   "marc.ambiguous":
     "{count} match two or more books on this shelf, and will be left alone rather than guessed between.",
   "marc.skipped": "{count} records have no title and will be left out.",
+  "marc.items":
+    "{count} items are named in the records. The import adds them as copies the library owns.",
   "marc.createMissing": "Add the {count} records this catalogue does not hold",
   "marc.createMissingHint":
     "They arrive marked as not confirmed: another library's record says that library holds the book, not this one.",
@@ -4500,6 +4574,8 @@ export const en = {
     "Your library card has expired. Please see the desk.",
   "public.request.refused.fee_blocked":
     "There are fees to settle on your card. Please see the desk.",
+  "public.request.refused.patron_blocked":
+    "Your card is blocked from borrowing. Please see the desk.",
   "public.request.refused.request_limit":
     "You have reached your limit of open requests. Please see the desk.",
   "public.request.refused.already_requested":
@@ -4784,6 +4860,26 @@ export const en = {
   "libraryCard.validUntil": "Print the registration's end date",
   "libraryCard.validUntilHint":
     "Only on the cards of patrons registered until a date. A card is kept past a renewal, and a printed date then reads as lapsed.",
+  "patronLifecycle.title": "Lapsed patrons",
+  "patronLifecycle.explain":
+    "A patron with no loan, no sign in and no enrolment for so many months is locked, then anonymised, then deleted. A patron with a loan out or a fee owing, their own or a child's they answer for, is skipped until it is settled.",
+  "patronLifecycle.enabled": "Lock, anonymise and delete lapsed patrons",
+  "patronLifecycle.enabledHint":
+    "Off until switched on. Once on, the next hourly run deletes every patron already past the last stage.",
+  "patronLifecycle.lock": "Lock after (months)",
+  "patronLifecycle.anonymise": "Anonymise after (months)",
+  "patronLifecycle.delete": "Delete after (months)",
+  "patronLifecycle.save": "Save months",
+  "patronLifecycle.confirmCounts":
+    "Patrons it takes over the next hours: {lock} locked, {anonymise} anonymised, {delete} deleted. A deletion cannot be undone.",
+  "patronLifecycle.confirm": "Switch on",
+  "patronLifecycle.confirmMonths": "Confirm and save months",
+  "patronLifecycle.lockedOn":
+    "Locked on {date} after a long time unused: their sign in is refused.",
+  "patronLifecycle.anonymisedOn":
+    "Anonymised on {date} after a long time unused; deleted at the last stage.",
+  "patronLifecycle.unlock": "Unlock",
+  "patronLifecycle.couldNotUnlock": "Could not unlock this patron.",
   "libraryAddress.title": "Library web address",
   "libraryAddress.explain":
     "The address patrons reach this library at, such as https://library.example.org. A patron's invite mail and slip carry a link built from it. Left empty, they carry the code alone.",
@@ -4941,6 +5037,11 @@ export const en = {
   "desk.cardHeld": "Card ending {last}",
   // Ticket 857: left empty, the patron's terms set the date.
   "desk.dueDate": "Due date, if not the usual one",
+  // Ticket 852: every return dated to the last open day, or the day picked.
+  "desk.bookDrop": "Book drop: date returns to an earlier day",
+  "desk.returnedOn": "Returned on",
+  "desk.bookDropFailed":
+    "The book drop day could not be read, so returns are dated now.",
   "desk.cameraOn": "Use the camera",
   "desk.cameraOff": "Close the camera",
   "desk.done": "Done.",
@@ -4961,11 +5062,17 @@ export const en = {
   "desk.in": "On the shelf",
   "desk.reshelving": "Being reshelved",
   "desk.out": "Out",
+  "desk.copyAlert": "Alert: {alert}",
+  "desk.materials": "Goes with it: {materials}",
   "desk.overdue": "Overdue",
   "desk.failed": "The desk could not do that. Try again.",
   "desk.lendAnyway": "Lend it anyway",
   "desk.askAnAdmin": "Ask an admin to lend past the loan limit.",
   "desk.refused.notOut": "This copy is not out.",
+  "desk.refused.returnedOn":
+    "A return can be dated today or up to 7 days back.",
+  "desk.refused.bookDropWaiting":
+    "The book drop day is still loading. Scan the copy again in a moment.",
   "desk.refused.dueDate":
     "That due date cannot be given: it is before today or past the hard due date of the patron's category, or the copy is lent for the day in the reading room.",
   "desk.refused.loanLimit":
@@ -4985,6 +5092,8 @@ export const en = {
   "desk.refused.noLoanPeriod":
     "The loan rule sets no loan period, so there is nothing to renew.",
   "desk.refused.notLendable": "This copy is not for loan.",
+  "desk.refused.damaged":
+    "This copy is marked damaged. Look it over, and lend it anyway if it can go out.",
   "desk.refused.reservedAtAStation":
     "This copy is on a reserved shelf and is not lent at a station.",
   "desk.refused.restricted":
@@ -5008,6 +5117,8 @@ export const en = {
     "This loan was renewed a moment ago, so it was not renewed again.",
   "desk.refused.feesDue":
     "This card owes fees at the library's limit. Lend anyway only after asking about them.",
+  "desk.refused.patronBlocked":
+    "This card is blocked from borrowing. The patron's record says why.",
   "desk.fees.due": "Fees due",
   "desk.fees.open": "Pay fees",
   "desk.fees.panel": "Payment",
@@ -5303,6 +5414,8 @@ export const en = {
     "Loans one patron may hold (blank for no limit)",
   "settings.circulation.requestLimit":
     "Requests one patron may have open (blank for no limit)",
+  "settings.circulation.overdueBlock":
+    "Overdue loans that block a patron from borrowing (blank for no block)",
   "settings.circulation.saveRule": "Save the loan rule",
   "settings.circulation.keptForever": "Returned loans are kept for ever.",
   "settings.circulation.keptFor": "Returned loans are kept for {days} days.",
@@ -5589,6 +5702,8 @@ export const en = {
     "This patron has a copy of this title out or put aside already.",
   "holds.refused.alreadyWaiting":
     "This patron is already in this title's queue.",
+  "holds.refused.patronBlocked":
+    "This patron is blocked from borrowing. See their record.",
   "holds.refused.requestLimit":
     "This patron has as many requests open as the loan rule allows.",
   "holds.refused.lostRace":

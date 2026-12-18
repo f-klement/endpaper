@@ -3,7 +3,7 @@
 import ast
 import inspect
 import re
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -15,6 +15,7 @@ import settings_store
 import sources
 import targets
 from enums import CatalogueSource, Disposition, OverdueNotifyReason, OverdueSender, SettingKey
+from models import Patron
 from routers import settings as settings_router
 from schemas import RecoveryPhraseOut
 from schemas.settings import MAX_RESHELVING_HOURS
@@ -488,6 +489,130 @@ class TestUpdateSettings:
         ).json()
 
         assert body["purchase_suggestions_enabled"] is True
+
+    def test_the_patron_lifecycle_is_off_at_24_30_and_36_months_until_an_admin_sets_it(self, client, admin):
+        """Owner Q400: off by default, and the three periods an admin may change."""
+        before = client.get("/api/settings", headers=admin["headers"]).json()
+        change = {"patron_lifecycle_enabled": True, "patron_delete_months": 48}
+        after = client.put("/api/settings", json=change, headers=admin["headers"]).json()
+
+        keys = ["patron_lifecycle_enabled", "patron_lock_months", "patron_anonymise_months"]
+        keys.append("patron_delete_months")
+        assert [before[key] for key in keys] == [False, 24, 30, 36]
+        assert [after[key] for key in keys] == [True, 24, 30, 48]
+
+    def test_a_lifecycle_period_of_no_months_is_refused(self, client, admin):
+        res = client.put("/api/settings", json={"patron_lock_months": 0}, headers=admin["headers"])
+
+        assert res.status_code == 422
+
+    def test_a_deletion_set_sooner_than_the_stored_anonymising_is_refused(self, client, admin):
+        """An irreversible stage may not come before the one the patron could
+        still lift: a partial write is read against the months stored."""
+        res = client.put("/api/settings", json={"patron_delete_months": 29}, headers=admin["headers"])
+        after = client.get("/api/settings", headers=admin["headers"]).json()
+
+        assert (res.status_code, after["patron_delete_months"]) == (409, 36)
+
+    def test_switching_the_lifecycle_on_over_lapsed_patrons_asks_for_their_count(self, client, admin, db):
+        """A dry run before an irreversible deletion, as the loan retention asks:
+        nothing is switched on until the count each stage would take is read."""
+        _lapsed_patrons(db, 2)
+
+        res = client.put("/api/settings", json={"patron_lifecycle_enabled": True}, headers=admin["headers"])
+        after = client.get("/api/settings", headers=admin["headers"]).json()
+
+        detail = res.json()["detail"]
+        assert (res.status_code, detail["code"], detail["count"]) == (409, "lifecycle_unconfirmed", 2)
+        assert detail["counts"] == {"lock": 0, "anonymise": 0, "delete": 2}
+        assert after["patron_lifecycle_enabled"] is False
+
+    def test_the_lifecycle_switches_on_once_sent_with_the_count_it_was_shown(self, client, admin, db):
+        _lapsed_patrons(db, 2)
+        change = {"patron_lifecycle_enabled": True, "patron_lifecycle_confirm_count": 2}
+
+        res = client.put("/api/settings", json=change, headers=admin["headers"])
+
+        assert (res.status_code, res.json()["patron_lifecycle_enabled"]) == (200, True)
+
+    def test_a_switch_on_sent_with_a_count_it_was_not_shown_is_asked_again(self, client, admin, db):
+        """A stale or forged count is no confirmation: the refusal names the count as it is now."""
+        _lapsed_patrons(db, 2)
+        change = {"patron_lifecycle_enabled": True, "patron_lifecycle_confirm_count": 1}
+
+        res = client.put("/api/settings", json=change, headers=admin["headers"])
+        after = client.get("/api/settings", headers=admin["headers"]).json()
+
+        assert (res.status_code, res.json()["detail"]["count"]) == (409, 2)
+        assert after["patron_lifecycle_enabled"] is False
+
+    def test_a_switch_on_sent_again_while_on_is_not_asked_again(self, client, admin, db):
+        _switched_on(client, admin)
+        _lapsed_patrons(db, 2)
+
+        res = client.put("/api/settings", json={"patron_lifecycle_enabled": True}, headers=admin["headers"])
+
+        assert res.status_code == 200
+
+    @pytest.mark.parametrize(
+        ("stage", "months", "lapsed_days"),
+        [
+            ("patron_lock_months", 12, 610),
+            ("patron_anonymise_months", 25, 820),
+            ("patron_delete_months", 31, 1000),
+        ],
+        ids=["the lock", "the anonymising", "the deletion"],
+    )
+    def test_shortening_a_stage_while_on_over_a_patron_it_would_reach_asks_for_the_count(
+        self, client, admin, db, stage, months, lapsed_days
+    ):
+        """Shortened while on, a stage takes patrons at the next tick as a switch on does."""
+        _switched_on(client, admin)
+        _patron_lapsed(db, lapsed_days)
+
+        res = client.put("/api/settings", json={stage: months}, headers=admin["headers"])
+        after = client.get("/api/settings", headers=admin["headers"]).json()
+
+        detail = res.json()["detail"]
+        assert (res.status_code, detail["code"], detail["count"]) == (409, "lifecycle_unconfirmed", 1)
+        assert after[stage] != months
+
+    def test_a_shortened_stage_applies_once_sent_with_the_count_it_was_shown(self, client, admin, db):
+        _switched_on(client, admin)
+        _patron_lapsed(db, 610)
+        change = {"patron_lock_months": 12, "patron_lifecycle_confirm_count": 1}
+
+        res = client.put("/api/settings", json=change, headers=admin["headers"])
+
+        assert (res.status_code, res.json()["patron_lock_months"]) == (200, 12)
+
+    def test_shortening_a_stage_while_on_over_nobody_it_would_reach_applies(self, client, admin):
+        _switched_on(client, admin)
+
+        res = client.put("/api/settings", json={"patron_lock_months": 12}, headers=admin["headers"])
+
+        assert (res.status_code, res.json()["patron_lock_months"]) == (200, 12)
+
+    def test_lengthening_a_stage_while_on_is_not_asked(self, client, admin, db):
+        """A longer stage takes nobody it would not already take."""
+        _switched_on(client, admin)
+        _lapsed_patrons(db, 2)
+
+        res = client.put("/api/settings", json={"patron_delete_months": 48}, headers=admin["headers"])
+
+        assert (res.status_code, res.json()["patron_delete_months"]) == (200, 48)
+
+    def test_switching_off_while_shortening_a_stage_is_not_asked(self, client, admin, db):
+        """Off, nothing runs, so the shorter stage takes nobody."""
+        _switched_on(client, admin)
+        _patron_lapsed(db, 610)
+        change = {"patron_lifecycle_enabled": False, "patron_lock_months": 12}
+
+        res = client.put("/api/settings", json=change, headers=admin["headers"])
+
+        body = res.json()
+        stored = (body["patron_lifecycle_enabled"], body["patron_lock_months"])
+        assert (res.status_code, stored) == (200, (False, 12))
 
     def test_the_sru_switch_reads_back_as_stored_while_nothing_is_published(self, client, admin):
         """The admin's intent, not what is served: the route also needs the
@@ -2685,3 +2810,24 @@ class TestTheLinkResolver:
         )
 
         assert settings_store.link_resolver_url(db) == ""
+
+
+def _lapsed_patrons(db, count: int) -> None:
+    """Patrons enrolled long past every stage of the lifecycle, with nothing since."""
+    for card in range(count):
+        enrolled = datetime(2000, 1, 1)
+        db.add(Patron(card_number=f"L{card}", surname="Lee", given_names="Ada", enrolled_at=enrolled))
+    db.commit()
+
+
+def _patron_lapsed(db, days: int) -> None:
+    """A patron enrolled `days` ago, with nothing since."""
+    enrolled = datetime.now(UTC).replace(tzinfo=None) - timedelta(days=days)
+    db.add(Patron(card_number=f"D{days}", surname="Lee", given_names="Ada", enrolled_at=enrolled))
+    db.commit()
+
+
+def _switched_on(client, admin) -> None:
+    """The lifecycle on at its default months, over a register with nobody it would take yet."""
+    res = client.put("/api/settings", json={"patron_lifecycle_enabled": True}, headers=admin["headers"])
+    assert res.status_code == 200

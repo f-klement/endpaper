@@ -100,8 +100,16 @@ from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta, tzinfo
 from typing import Any, Final, assert_never, cast
 
-from sqlalchemy import CursorResult, Row, Select, and_, delete, exists, func, not_, select, text, update
-from sqlalchemy.orm import Query, Session, aliased, contains_eager, joinedload, object_session
+from sqlalchemy import CursorResult, Row, Select, and_, delete, exists, func, not_, or_, select, text, update
+from sqlalchemy.orm import (
+    InstrumentedAttribute,
+    Query,
+    Session,
+    aliased,
+    contains_eager,
+    joinedload,
+    object_session,
+)
 from sqlalchemy.orm.util import AliasedClass
 from sqlalchemy.sql.elements import ColumnElement, UnaryExpression
 
@@ -138,6 +146,7 @@ from models import (
     LoanDueEdit,
     LoanRequest,
     Patron,
+    PatronBlock,
     Pickup,
     User,
     settled_minor,
@@ -377,14 +386,18 @@ class Loans:
         """
         return Loans(self._query.filter(Loan.returned_at.is_(None)))
 
-    def back_since(self, cutoff: datetime | None) -> Loans:
+    def back_since(self, cutoff: datetime | None, *, until: datetime | None = None) -> Loans:
         """The loans that came back at or after `cutoff`; every returned one when None.
+        With `until`, only those back at or before it too.
 
         For a patron's history, which reaches back as far as retention keeps
-        a loan and no further (`circulation.retention`).
+        a loan and no further (`circulation.retention`), and for the desk's
+        rescan of a return dated earlier, which reads a window ending at the
+        dated moment (ticket 852).
         """
         back = Loan.returned_at.is_not(None) if cutoff is None else Loan.returned_at >= cutoff
-        return Loans(self._query.filter(back))
+        scope = self._query.filter(back)
+        return Loans(scope if until is None else scope.filter(Loan.returned_at <= until))
 
     def overdue(self, now: datetime) -> Loans:
         """The loans worth chasing: open, past a deadline, over a live Book.
@@ -1191,6 +1204,7 @@ def issue(db: Session, loan: Loan, door: LoanDoor, now: datetime) -> None:
     if loan.in_building:
         _count_at(db, tallies.Measure.READING_ROOM_ISSUED, loan, now, door)
     tallies.count_borrower(db, loan, now)
+    _borrower_active(db, loan, now)
     log_on_commit(db, logger, "Lent a copy", "loan.created", loan_id=loan.id, book_id=loan.book_id, door=door)
 
 
@@ -1230,18 +1244,31 @@ def count_refusal(db: Session, loan: Loan, refused: RenewalRefused, now: datetim
     tallies.count_loan(db, tallies.Measure.RENEW_REFUSED, loan, now, detail=refused.code)
 
 
-def give_back(db: Session, loan: Loan, now: datetime, door: LoanDoor) -> None:
+def give_back(
+    db: Session, loan: Loan, now: datetime, door: LoanDoor, *, back: datetime | None = None
+) -> None:
     """`close` a loan its borrower brought back at `door`, and count the
     return, its lateness and its days out there.
 
     Does not commit. **Late is back after the due date**, `_by_month`'s
-    reading, so the two counts of a late return agree.
+    reading, so the two counts of a late return agree. **`back` is a desk
+    return dated earlier** (ticket 852), when the book came back rather than
+    when it was scanned: the loan closes at it, so the late count here, the
+    days out and the late return a pruned loan leaves in `CirculationMonth`
+    all read it. Never before the loan began (owner, Q391), which the caller
+    holds. **The return itself is counted at `now`**, the scan: `RETURNED`
+    is the desk's load by the hour (`tallies.HOURLY`), and a book drop dated
+    to its day's first moment would file a morning's work at midnight.
     """
-    late = loan.due_at is not None and now > loan.due_at
-    close(loan, now)
+    # Seen at the scan, not at `back`: a dated stamp could move it behind a
+    # visit since, and the lifecycle would count the patron lapsed sooner.
+    _borrower_active(db, loan, now)
+    returned = back or now
+    late = loan.due_at is not None and returned > loan.due_at
+    close(loan, returned)
     _count_at(db, tallies.Measure.RETURNED, loan, now, door)
-    _count_at(db, tallies.Measure.LOAN_DAYS, loan, now, door, by=days_out(loan, now))
-    _count_late(db, loan, now, door, late=late)
+    _count_at(db, tallies.Measure.LOAN_DAYS, loan, returned, door, by=days_out(loan, returned))
+    _count_late(db, loan, returned, door, late=late)
     _count_claim_end(db, loan, tallies.Measure.CLAIM_RETURNED, now)
     log_on_commit(
         db,
@@ -1252,6 +1279,47 @@ def give_back(db: Session, loan: Loan, now: datetime, door: LoanDoor) -> None:
         book_id=loan.book_id,
         late=late,
         door=door,
+    )
+
+
+def _borrower_active(db: Session, loan: Loan, now: datetime) -> None:
+    """`patron_seen` for the loan's patron, at the counted issue and return.
+    Read before `close`, which may take the patron off the loan."""
+    if loan.loaned_to_patron_id is not None:
+        patron_seen(db, loan.loaned_to_patron_id, now)
+
+
+def patron_seen(db: Session, patron_id: int, now: datetime) -> None:
+    """Stamp this patron active at `now` and lift a lock the lifecycle set (ticket 875). Does not commit.
+
+    **Called wherever the library sees the patron**: a loan issued or returned,
+    a fee paid, a registration renewed, a door's validation. The lifecycle
+    measures a lapse from the stamp, because the loans are pruned long before
+    24 months pass; a place it is not called deletes a patron who is using the
+    library. Seeing them again lifts the lock. The update keeps a `Patron`
+    already loaded in the session in step, so a record answered after it
+    reads the stamp. **An anonymised row is never stamped**: a loan, payment
+    or renewal on the shell would restart its months and put off its deletion,
+    and would lift a lock its unlock route refuses to lift.
+    """
+    db.execute(
+        update(Patron)
+        .where(Patron.id == patron_id, Patron.anonymised_at.is_(None))
+        .values(last_active_at=now, locked_at=None)
+    )
+
+
+def holding(patron_id: InstrumentedAttribute[int]) -> ColumnElement[bool]:
+    """Whether this patron has a loan still out, a pickup live or a hold
+    waiting, as a condition correlated to the patron it is asked of: the
+    lifecycle's skip (ticket 875). No viewer and no book read: a patron in, a
+    condition out. A pickup or a hold is something the library still owes
+    them, so their record must outlast it.
+    """
+    return or_(
+        exists().where(Loan.loaned_to_patron_id == patron_id, Loan.returned_at.is_(None)),
+        exists().where(Pickup.loaned_to_patron_id == patron_id, Pickup.state.in_(LIVE_PICKUP_STATES)),
+        exists().where(Hold.patron_id == patron_id, Hold.state == HoldState.WAITING),
     )
 
 
@@ -1301,6 +1369,32 @@ def open_loans_held_by(
         held_by = held_by | ((Loan.loaned_by_user_id == user_id) & Loan.loaned_to_name.is_not(None))
     held = _whole_table(db).open()._query.filter(held_by)
     return held.with_entities(func.count(Loan.id)).scalar() or 0
+
+
+def overdue_loans_held_by(db: Session, patron_id: int, now: datetime) -> int:
+    """How many of this patron's loans are overdue at `now`, over every Book
+    in the library: the count the overdue block reads (`circulation.restriction`).
+
+    **`is_overdue`'s rule over the whole table**, with the trashed copy left
+    out as `notifications.overdue_clauses` leaves it out, by an EXISTS on the
+    loan's own copy: a loan nobody chases blocks nobody. **Restated rather
+    than read through `Loans.overdue`**, which needs `books` joined, and
+    `_whole_table` joins nothing; each clause is pinned by a test of the block
+    in `tests/routers/test_loans.py`, the claimed return's included. No
+    viewer, and a count, for `open_loans_held_by`'s reason: a private copy
+    still counts.
+    """
+    late = (
+        _whole_table(db)
+        .open()
+        ._query.filter(
+            Loan.loaned_to_patron_id == patron_id,
+            Loan.claimed_returned_at.is_(None),
+            Loan.due_at < now,
+            Loan.book.has(Book.deleted_at.is_(None)),
+        )
+    )
+    return late.with_entities(func.count(Loan.id)).scalar() or 0
 
 
 def patron_loan_history(db: Session, patron_id: int) -> list[Loan]:
@@ -1353,12 +1447,12 @@ def to_declare_lost(db: Session, due_before: datetime, limit: int) -> list[Loan]
 def _whole_table(db: Session) -> Loans:
     """Every loan in the library, with no viewer: the fourth audience.
 
-    **Private.** Two of its callers here, `open_loans_held_by` and
-    `count_closed_before`, apply a rule about the table rather than about what
-    a reader may see, and return no row; the third, `patron_loan_history`, returns
-    one patron's loans with no Book, for the caller to title through a Shelf.
-    The fourth, `to_declare_lost`, hands the automatic declare its rows to
-    write and nothing to a reader. The deletes, `prune_closed_before` and
+    **Private.** Four of its callers here, `open_loans_held_by`,
+    `overdue_loans_held_by`, `count_closed_before` and `oldest_back`, apply a
+    rule about the table rather than about what a reader may see, and return
+    no row; `patron_loan_history` returns one patron's loans with no Book, for
+    the caller to title through a Shelf; and `to_declare_lost` hands the
+    automatic declare its rows to write and nothing to a reader. The deletes, `prune_closed_before` and
     `count_out`, are `_delete_counting` statements with the same reach. A
     route wanting loans to show starts from `seen_by`.
     """
@@ -2881,14 +2975,16 @@ def _days(start: datetime, end: datetime) -> int:
 
 
 def _takeable(now: datetime, library_today: date) -> ColumnElement[bool]:
-    """Whether capture may take a hold at `now`: waiting, not suspended, and its patron's card valid.
+    """Whether capture may take a hold at `now`: waiting, not suspended, its patron's card valid, unblocked.
 
     **The skip rule** (owner, Q203): a hold whose patron's card has expired is
     passed over and keeps its place, since the desk would refuse the
     collection and the copy would lapse on the counter while the next in line
-    waits. A fee block is no skip: the patron may pay at collection. A
-    withdrawn card is no state of a patron, since `patrons.change_card` gives
-    them a new number as it withdraws the old, so expiry is the one bar.
+    waits. **A patron a stored block holds is passed over the same way**
+    (Q408), on the same date, and keeps their place until it ends. A fee
+    block or the overdue count is no skip: the patron may pay, or bring a
+    book back, at collection. A withdrawn card is no state of a patron, since
+    `patrons.change_card` gives them a new number as it withdraws the old.
     **A suspended hold is skipped until its `suspended_until` day** (Q202),
     on which it is taken again, its place kept throughout, on the UTC date as
     `_waiting` reads one. **The card's expiry is read on `library_today`**,
@@ -2904,7 +3000,26 @@ def _takeable(now: datetime, library_today: date) -> ColumnElement[bool]:
         .correlate(Hold)
         .exists()
     )
-    return _waiting(now) & resumed & ~expired
+    blocked = (
+        select(PatronBlock.id)
+        .where(PatronBlock.patron_id == Hold.patron_id, _blocks_holding(library_today))
+        .correlate(Hold)
+        .exists()
+    )
+    return _waiting(now) & resumed & ~expired & ~blocked
+
+
+def _blocks_holding(library_today: date) -> ColumnElement[bool]:
+    """The stored blocks holding on `library_today`: not lifted, and through their last day.
+
+    The SQL form of `circulation.block_holds`, which says why; here because
+    circulation imports this module. Change the two together, or the queue
+    sets a copy aside for a patron the desk then refuses, or passes over one
+    it would lend to.
+    """
+    return PatronBlock.lifted_at.is_(None) & (
+        PatronBlock.ends_on.is_(None) | (PatronBlock.ends_on >= library_today)
+    )
 
 
 def _next_in_line(instance_ids: Collection[int], now: datetime, library_today: date) -> Select[Hold]:
@@ -2928,7 +3043,7 @@ def wanted(db: Session, book: Book, now: datetime, *, library_today: date) -> bo
     """Whether a patron waits for this copy: capture would take a hold were it to come in now.
 
     **What a renewal is refused on** (design, section 3): a hold capture
-    skips, suspended or on an expired card, does not stop the borrower
+    skips, suspended, on an expired card or a blocked patron's, does not stop the borrower
     renewing, and nor does a hold on a title this copy could not serve, a
     private or an approval copy of it. Reads no viewer: the caller holds the
     copy through its own door, and the answer names nobody.

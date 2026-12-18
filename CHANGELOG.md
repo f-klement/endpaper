@@ -48,6 +48,12 @@
 - A stocktake's close no longer returns a claimed loan that was opened during the walk.
 - The desk can pick a due date at checkout and change the due date of a loan already out, never before today nor past the hard due date of the patron's category; the book page's lend keeps the same bounds, and every change of a due date is kept with who made it.
 - A child patron can name a guarantor, another patron, who reads the child's loans and fees in their own account, pays them at the desk and receives the child's notices; a pickup notice goes to the child's own address where they have one.
+- A MARC import reads each record's items (852, 876 and Koha's 952) and a CSV import its barcode and location columns as copies the library owns, the old barcode kept as the copy's existing number; a duplicate barcode refuses that copy alone and is listed in the report, an import is bounded per record and per file, and its preview says how many items the file names.
+- A MARC export no longer lists wanted or unconfirmed copies as holdings.
+- Staff can block a patron from borrowing, with a reason for staff, a message the patron reads at sign in and an optional last day; a block also refuses new holds and requests, a returned copy passes the blocked patron over, and lifting one keeps it on the record with who lifted it. A patron category can also block borrowing at a number of overdue loans.
+- An admin can switch on the patron lifecycle: a patron the library has not seen for 24 months is locked, at 30 anonymised and at 36 deleted, each period adjustable, skipping anyone with a loan out, a fee owing, a pickup or hold waiting or a child still in use; switching it on or shortening a stage shows how many patrons each stage would take and asks to confirm, and an admin can unlock a locked patron.
+- A copy carries an alert and a line of accompanying materials, shown with it at every desk scan, a station's included, and on the book page's lend and return; lending a copy marked damaged asks once for confirmation, of whoever hands it over.
+- The desk can date a return to an earlier day, up to seven days back: book drop mode dates every return to the last open day, or another day picked, so a book dropped in over a closed weekend owes no late fee for it; a self service station cannot date a return.
 
 ## v0.23.0
 

@@ -8,6 +8,7 @@ under `/api/patron` for those names.
 """
 
 from datetime import date
+from typing import Literal
 
 from pydantic import BaseModel
 
@@ -102,6 +103,21 @@ class PatronNotices(BaseModel):
     wants_expiry_mail: bool
 
 
+class RestrictionOut(BaseModel):
+    """The block stopping a patron borrowing now (ticket 851, owner Q390):
+    `circulation.Restriction`.
+
+    `kind` is `manual` or `suspension` for a stored block and `overdue` for
+    the overdue count; `ends_on` is its last day, null until lifted or until a
+    loan comes back; `message` is what staff gave the patron to read. **Never
+    the reason staff gave**, which is theirs, nor the overdue figure.
+    """
+
+    kind: Literal["manual", "suspension", "overdue"]
+    ends_on: date | None
+    message: str | None
+
+
 class PatronCardOut(BaseModel):
     """A patron's loans: those out, and those back that the library still keeps.
 
@@ -119,6 +135,9 @@ class PatronCardOut(BaseModel):
 
     `paid_by_others` is every payment another person brought to the desk for
     this patron, newest first, a voided one left out (Q161).
+
+    `restriction` is the block stopping them borrowing, null for none, read
+    at sign in so the card says it before the desk does.
     """
 
     open: list[PatronCardLoanOut]
@@ -131,6 +150,7 @@ class PatronCardOut(BaseModel):
     request_limit: int | None
     refused_requests: list[RefusedRequestOut]
     paid_by_others: list[PaidByAnotherOut]
+    restriction: RestrictionOut | None
 
 
 class PatronHoldOut(BaseModel):

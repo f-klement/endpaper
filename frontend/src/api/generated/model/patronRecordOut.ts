@@ -6,16 +6,19 @@
  * OpenAPI spec version: 1.0.0
  */
 import type { PaidByAnotherOut } from "./paidByAnotherOut.ts";
+import type { PatronBlockOut } from "./patronBlockOut.ts";
 import type { PatronMessageOut } from "./patronMessageOut.ts";
 import type { PatronNoteOut } from "./patronNoteOut.ts";
 import type { RecordFeeOut } from "./recordFeeOut.ts";
 import type { RecordLoanOut } from "./recordLoanOut.ts";
 import type { RefusedRequestOut } from "./refusedRequestOut.ts";
+import type { RestrictionOut } from "./restrictionOut.ts";
 
 /**
  * One patron as staff at the desk read them: a member in library mode, or an admin.
  */
 export interface PatronRecordOut {
+  blocks: PatronBlockOut[];
   blocks_lending: boolean;
   card_last_four: string;
   category?: string | null;
@@ -37,5 +40,6 @@ export interface PatronRecordOut {
   preferred_name?: string | null;
   refused_requests: RefusedRequestOut[];
   renews_free: boolean;
+  restriction: RestrictionOut | null;
   surname: string;
 }

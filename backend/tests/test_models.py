@@ -3360,7 +3360,11 @@ class TestEveryMentionOfAnItemsInstanceIsClassified:
         ),
         "harvest.py": _Reads(4),
         "identifiers.py": _Reads(2, "writes an identifier's instance_id, the Book's own"),
-        "importing.py": _Reads(3),
+        "importing.py": _Writes(
+            5,
+            "`_another_copy` puts a further copy on the instance of a Book this run settled, and "
+            "`recognition` answers no record set's Book (`_OUTSIDE_EVERY_SET`)",
+        ),
         "lending.py": _Reads(69, "writes a hold's instance_id"),
         "migrations/versions/ad3a0a53bd15_the_live_shelf_is_indexed_in_instance_order.py": _Reads(1),
         "migrations/versions/b02c2708987e_a_book_is_an_item_of_an_instance.py": _Writes(

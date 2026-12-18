@@ -29,6 +29,7 @@ import ageing
 import book_columns
 import kosync as kosync_protocol
 import lcp_licences
+import lifecycle
 import logs
 import metadata
 import notifications
@@ -463,6 +464,7 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
             tallies.forget_search_terms,
             print_queue.purge,
             ageing.move_aged,
+            lifecycle.run,
         )
         ticker = notifications.ticker(*purges, chores=chores)
         tasks.append(asyncio.create_task(ticker))

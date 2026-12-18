@@ -986,6 +986,21 @@ class TestTheValidationDoor:
 
         assert _valid(db, caller, at=at) is False
 
+    def test_a_patron_the_lifecycle_locked_is_not_valid_with_the_right_password(self, db, caller, patron):
+        patron.locked_at = datetime(2026, 1, 1)
+        db.commit()
+
+        assert _valid(db, caller) is False
+
+    def test_a_right_check_counts_as_the_patron_using_the_library(self, db, caller, patron):
+        """Ticket 875: a reader who comes only through the proxy is not lapsed."""
+        at = datetime(2026, 11, 30, 12, 0)
+
+        _valid(db, caller, at=at)
+        db.refresh(patron)
+
+        assert patron.last_active_at == at
+
     def test_wrong_checks_at_the_door_rest_the_door_even_for_the_right_password(self, db, caller):
         start = now()
         _wrong_at_the_door(db, caller, patron_access.REST_AFTER, start)

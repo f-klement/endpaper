@@ -398,6 +398,11 @@ class PatronOut(BaseModel):
     city: str | None = None
     expires_on: date | None = None
     enrolled_at: UtcDateTime
+    #: When the patron lifecycle locked or anonymised them (ticket 875), or null.
+    #: A locked patron may not sign in until an admin lifts it or a loan does; an
+    #: anonymised one has no person left in the row, which waits for deletion.
+    locked_at: UtcDateTime | None = None
+    anonymised_at: UtcDateTime | None = None
     #: The fee terms, null both in a household, where fees do not exist.
     category_id: int | None = None
     fee_exempt: bool | None = None

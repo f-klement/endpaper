@@ -17,6 +17,7 @@ import type { PatronLoanOut } from "./patronLoanOut.ts";
  */
 export interface PatronUpdatedOut {
   account?: PatronAccountOut | null;
+  anonymised_at?: string | null;
   card_fee_due?: boolean | null;
   card_number: string;
   category_id?: number | null;
@@ -36,6 +37,7 @@ export interface PatronUpdatedOut {
   id: number;
   invite_by_mail?: boolean;
   live_code?: PatronCodeStateOut | null;
+  locked_at?: string | null;
   open_loans?: PatronLoanOut[];
   phone?: string | null;
   postcode?: string | null;

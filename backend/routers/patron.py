@@ -127,6 +127,7 @@ from schemas import (
     PatronSignIn,
     RecordReportIn,
 )
+from schemas.patron_card import RestrictionOut
 from schemas.purchase_suggestion import OwnSuggestionOut, OwnSuggestionsOut, SuggestionIn
 from shelf import Shelf, titles_listed_by
 
@@ -191,6 +192,9 @@ def join(payload: PatronJoin, request: Request, db: DbSession) -> PatronJoinedOu
 #: password and a patron invited but not joined are one status and one body.
 _NOT_RECOGNISED = "Username or password not recognised."
 
+#: What a patron the lifecycle locked is told, after the right password only.
+_LOCKED = "This account was locked after a long time unused. Please ask at the desk."
+
 #: What a resting or a held name is told. Said of an unknown name exactly as of a
 #: known one (`patron_access.SignInRefused`), so neither is a roster. A resting
 #: Lectern says so whatever name was typed.
@@ -226,7 +230,7 @@ def _lectern_beside(request: Request, db: Session) -> int | None:
 
 
 @router.post("/sign-in", response_model=PatronSignedInOut)
-@refuses(status.HTTP_401_UNAUTHORIZED)
+@refuses(status.HTTP_401_UNAUTHORIZED, status.HTTP_403_FORBIDDEN)
 def patron_sign_in(payload: PatronSignIn, request: Request, db: DbSession) -> PatronSignedInOut:
     """Sign a patron in with their username and password.
 
@@ -240,6 +244,9 @@ def patron_sign_in(payload: PatronSignIn, request: Request, db: DbSession) -> Pa
     At a Lectern its own token travels beside the sign in (`auth.LECTERN_HEADER`):
     the session is bound to that Lectern and counted there, and its sign in
     rests past `patron_access.LECTERN_REST_AFTER` failures in an hour (429).
+
+    403 for a patron the lifecycle locked (ticket 875), said only after the
+    right password.
     """
     address = f"patron:{client_address(request)}"
     patron_sign_in_failure_limiter.check_without_counting(address)
@@ -253,6 +260,8 @@ def patron_sign_in(payload: PatronSignIn, request: Request, db: DbSession) -> Pa
         if result.reason == "unrecognised":
             patron_sign_in_failure_limiter.check(address)
             raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=_NOT_RECOGNISED)
+        if result.reason == "locked":
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=_LOCKED)
         raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail=_STANDING[result.reason])
     login_limiter.reset(key)
     token = create_patron_token(
@@ -718,6 +727,13 @@ def patron_confirm_email_change(
 CARD_LOANS_MAX: Final = 100
 
 
+def restriction_out(found: circulation.Restriction | None) -> RestrictionOut | None:
+    """The block in force as a card and the staff record show it: never its reason."""
+    if found is None:
+        return None
+    return RestrictionOut.model_validate(found, from_attributes=True)
+
+
 @session_router.get("/loans", response_model=PatronCardOut)
 def patron_loans(signed_in: SignedInAs, db: DbSession) -> PatronCardOut:
     """The signed in patron's loans: those out, and those back that the library still keeps.
@@ -760,6 +776,7 @@ def _card(db: DbSession, patron: Patron, at: datetime) -> PatronCardOut:
         request_limit=circulation.request_limit(db, patron.id).figure,
         refused_requests=serialisation.refused_requests_out(circulation.refused_requests(db, patron.id)),
         paid_by_others=serialisation.paid_by_others_out(fees.paid_for_by_others(db, patron.id)),
+        restriction=restriction_out(circulation.restriction(db, patron.id, at)),
     )
 
 
@@ -1081,10 +1098,11 @@ def patron_set_notices(payload: PatronNotices, signed_in: SignedInAs, db: DbSess
 #: refusal states the effect, never the patron's category (Q144 of ticket 841);
 #: phase 6 of ticket 841 has it name which limit, and no figure, which My card
 #: shows beside it.
-#: The card's two send the patron to the desk as the limit does (Q145), since
-#: only the desk can renew a card or take a fee.
+#: The card's three send the patron to the desk as the limit does (Q145), since
+#: only the desk can renew a card, take a fee or lift a block.
 _REQUEST_REFUSALS: dict[str, str] = {
     "card_expired": "Your library card has expired. Please see the desk.",
+    "patron_blocked": "Your card is blocked from borrowing. Please see the desk.",
     "fee_blocked": "There are fees to settle on your card. Please see the desk.",
     "request_limit": "You have reached your limit of open requests. Please see the desk.",
     "already_requested": "You have already asked for this title.",
@@ -1110,7 +1128,7 @@ def patron_request(
     (`ratelimit.PATRON_REQUEST_LIMIT`), counted first. 404 for a copy the
     public catalogue does not show, for every reason, an unpublished
     catalogue included, as `routers/public.get_public_book` answers. 409 with
-    a `code` otherwise: `card_expired`, `fee_blocked`, `already_has_it`,
+    a `code` otherwise: `card_expired`, `patron_blocked`, `fee_blocked`, `already_has_it`,
     `request_limit` and `already_requested` from `circulation.may_file`,
     which every patron's door asks; `not_holdable` for a title no copy of
     which may be lent; and `no_copy_in` where a copy was taken by another

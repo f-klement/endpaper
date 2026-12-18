@@ -244,6 +244,11 @@ DEFAULTS: Final[dict[SettingKey, str]] = {
     SettingKey.HEADINGS_FROM_VOCABULARY: "true",
     # Off: patrons suggest nothing until an admin says so (owner, Q401).
     SettingKey.PURCHASE_SUGGESTIONS_ENABLED: "false",
+    # Off, and 24, 30 and 36 months once an admin switches it on (owner, Q400).
+    SettingKey.PATRON_LIFECYCLE_ENABLED: "false",
+    SettingKey.PATRON_LOCK_MONTHS: "24",
+    SettingKey.PATRON_ANONYMISE_MONTHS: "30",
+    SettingKey.PATRON_DELETE_MONTHS: "36",
     # Unchosen, so the mode decides: a household keeps loan history, a library
     # keeps it for a short period. Neither prunes until the count is confirmed.
     SettingKey.LOAN_RETENTION: "",

@@ -10949,6 +10949,7 @@ class TestLostMovesOnlyThroughItsVerbs:
         "lending.py: _move": "the one conditional writer, under lose, find and edit_ownership",
         "folding.py: _take_the_losers_label": "lifts only an unknown or a not owned keeper to owned",
         "importing.py: _fill_opds_gaps": "confirms only an unknown copy as owned",
+        "importing.py: _take": "marks owned only a copy this run created, which no loan can have reached",
     }
 
     #: Every caller of the lending module's moves, by the move it makes.
@@ -11159,6 +11160,11 @@ class TestOnlyTheLendingDeskNamesReturnedAt:
         `_COUNTED` would hide the name from this count rather than remove it.
         Eighteen since `reshelving_on`, the returns within the reshelving time:
         a cutoff as in `back_since`, over ids with no viewer, as `unavailable_on`.
+        Nineteen since `back_since` takes `until`, the end of the window a dated
+        rescan reads at the desk: a cutoff from above, beside the one from below.
+        Twenty since `holding`, the lifecycle's skip of a patron with a loan out:
+        the open filter as an EXISTS correlated to a patron, where `lent_now`
+        correlates it to a copy.
 
         **It is also the only tripwire on a new use inside `lending.py`.** Both
         allowlists here are keyed on the module, so a function added beside
@@ -11168,7 +11174,7 @@ class TestOnlyTheLendingDeskNamesReturnedAt:
         the figure and this is what failed, and a mutation of `is_open` took it
         one under and this is what failed."""
         found = _names_returned_at(application_sources()["lending.py"])
-        assert len(found) == 18, found
+        assert len(found) == 20, found
         assert set(self.NAMES_RETURNED_AT) < set(application_sources())
 
     @pytest.mark.parametrize(

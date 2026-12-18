@@ -53,6 +53,11 @@ export interface SettingsUpdate {
   overdue_webhook_enabled?: boolean | null;
   overdue_webhook_secret?: string | null;
   overdue_webhook_url?: string | null;
+  patron_anonymise_months?: number | null;
+  patron_delete_months?: number | null;
+  patron_lifecycle_confirm_count?: number | null;
+  patron_lifecycle_enabled?: boolean | null;
+  patron_lock_months?: number | null;
   pickup_lapsing_lead_days?: number | null;
   pickup_patron_mail_enabled?: boolean | null;
   print_card_at_issue?: boolean | null;
