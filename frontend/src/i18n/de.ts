@@ -1086,6 +1086,7 @@ export const de: Messages = {
   "libraryStats.part.doorPatron": "Von der Person selbst",
   "libraryStats.part.doorLectern": "Am Lesepult",
   "libraryStats.part.doorApproval": "Freigegebene Anfrage",
+  "libraryStats.part.doorAutomatic": "Automatisch verlängert",
   "libraryStats.part.doorHold": "Für eine Vormerkung",
   "libraryStats.metric.loansByDoor": "Ausleihen nach Zugang",
   "libraryStats.metric.loadByDoor": "Thekenlast nach Zugang",
@@ -2097,6 +2098,7 @@ export const de: Messages = {
   "settings.overdueSenderPickupLapsing": "E-Mail: geht bald zurück ins Regal",
   "settings.overdueSenderDueSoon": "E-Mail: bald fällig",
   "settings.overdueSenderExpiry": "E-Mail: Anmeldung läuft ab",
+  "settings.overdueSenderAutoRenewal": "E-Mail: automatische Verlängerung",
   "settings.overdueNotSentNoAddress":
     "Es wurde nichts gesendet: Für eine überfällige Ausleihe hat die Benutzerin oder der Benutzer keine brauchbare E-Mail-Adresse. Trag eine ein oder schalte die E-Mail an Benutzer:innen aus.",
   "settings.overdueRowNoAddress":
@@ -2447,6 +2449,8 @@ export const de: Messages = {
     "Ein zurückgelegtes Exemplar liegt bereit und verfällt bald",
   "patrons.mails.dueSoon": "Eine Ausleihe ist bald fällig",
   "patrons.mails.expiry": "Die Anmeldung endet bald",
+  "patrons.mails.autoRenewal":
+    "Ausleihen automatisch verlängern, wo die Bedingungen der Kategorie es vorsehen",
   "patrons.expiresOn": "Anmeldung gültig bis",
   "patrons.fees": "Gebühren",
   "patrons.category": "Kategorie",
@@ -2473,6 +2477,45 @@ export const de: Messages = {
     "Die Benutzer:innen konnten nicht geändert werden.",
   "patrons.batch.done":
     "Geändert: {updated}. Schon so: {unchanged}. Nicht mehr angemeldet: {skipped}.",
+  "patrons.import.open": "Benutzer:innen importieren",
+  "patrons.import.title": "Benutzer:innen aus einem anderen System importieren",
+  "patrons.import.explain":
+    "Eine CSV-Datei mit Kopfzeile und einer Spalte für den Nachnamen, etwa ein Benutzerexport aus Koha. Eine Zeile, deren Ausweisnummer schon vergeben ist oder die das Anmeldeformular ablehnen würde, steht hier; alle anderen werden importiert. Eine Zeile ohne Ausweisnummer bekommt eine, und dieselbe Datei importiert sie beim nächsten Mal noch einmal. Der Import verschickt keine Mail und legt kein Konto an.",
+  "patrons.import.codes.title": "Kategoriecodes in dieser Datei",
+  "patrons.import.codes.explain":
+    "Für jeden Code die Kategorie wählen, die seine Zeilen bekommen. Ein Code, der hier der Name einer Kategorie ist, ist schon gewählt; die Codes aus Koha, etwa PT oder J, sind das meist nicht. Ein Code, der nicht importiert wird, lehnt seine Zeilen ab; sie stehen nach dem Import in der Liste. Eine Zeile ohne Code wird ohne Kategorie importiert.",
+  "patrons.import.codes.code": "Code",
+  "patrons.import.codes.rows": "Zeilen",
+  "patrons.import.codes.categoryFor": "Kategorie für {code}",
+  "patrons.import.codes.notImported": "Nicht importiert",
+  "patrons.import.file": "CSV-Datei",
+  "patrons.import.start": "Importieren",
+  "patrons.import.importing": "Wird importiert...",
+  "patrons.import.couldNot": "Die Datei konnte nicht importiert werden.",
+  "patrons.import.done":
+    "Importiert: {imported}. Neue Ausweisnummern: {issued}. Abgelehnt: {refused}.",
+  "patrons.import.row": "Zeile",
+  "patrons.import.reason": "Grund",
+  "patrons.import.reason.invalid": "Das Formular würde sie ablehnen: {fields}",
+  "patrons.import.reason.taken": "Eine andere Person trägt diese Ausweisnummer",
+  "patrons.import.reason.withdrawn":
+    "Diese Ausweisnummer gehörte zu einem ersetzten Ausweis",
+  "patrons.import.reason.copyShaped":
+    "Liest sich wie eine Exemplarnummer oder eine ISBN",
+  "patrons.import.reason.repeated":
+    "Eine frühere Zeile trägt diese Ausweisnummer",
+  "patrons.import.reason.unmappedCategory":
+    "Für den Code {code} wurde keine Kategorie gewählt: eine wählen und die Datei erneut senden",
+  "patrons.import.duplicates":
+    "Importiert, aber vielleicht schon angemeldet oder in einer früheren Zeile, mit gleichem Namen oder gleicher E-Mail-Adresse: Zeilen {rows}.",
+  "patrons.import.ignored": "Nicht gelesene Spalten: {columns}.",
+  "patrons.import.refused.empty": "Die Datei ist leer.",
+  "patrons.import.refused.noTable":
+    "Die Datei ließ sich nicht als Tabelle lesen.",
+  "patrons.import.refused.noSurname":
+    "Die Datei hat keine Spalte für den Nachnamen, daher kann niemand daraus angemeldet werden.",
+  "patrons.import.refused.tooManyRows":
+    "Die Datei enthält mehr Benutzer:innen, als ein Import aufnimmt. Bitte teilen und jeden Teil einzeln importieren.",
   "patrons.desk.explain":
     "Benutzer:innen am Schalter finden: über den Namen, die ganze Ausweisnummer oder deren letzte vier Zeichen.",
   "patrons.desk.searchPlaceholder": "Name oder Ausweisnummer",
@@ -2896,6 +2939,8 @@ export const de: Messages = {
     "Wenn ein bestelltes Exemplar bereitliegt, und bevor es zurückgeht",
   "patron.mails.dueSoon": "Einige Tage bevor eine Ausleihe fällig ist",
   "patron.mails.expiry": "Bevor meine Anmeldung endet",
+  "patron.mails.autoRenewal":
+    "Meine Ausleihen am Tag vor der Rückgabe automatisch verlängern und mir sagen, was verlängert wurde",
   "patron.mails.explain":
     "Mahnungen und Mails zum Konto lassen sich hier nicht abschalten. Ob diese Mails überhaupt verschickt werden, entscheidet die Bibliothek.",
   "patron.mails.couldNotSave":
@@ -3109,6 +3154,8 @@ export const de: Messages = {
     "Für Ausleihen gesperrt, solange Ausleihen überfällig sind.",
   "patronBlocks.kind.manual": "Sperre",
   "patronBlocks.kind.suspension": "Ausleihsperre wegen Verspätung",
+  "patronBlocks.lateBy": "Tage verspätet: {days}, fällig am {date}",
+  "patronBlocks.declaredLost": "Als verloren gemeldet",
   "patronBlocks.through": "bis einschließlich {date}",
   "patronBlocks.untilLifted": "bis zur Aufhebung",
   "patronBlocks.ended": "Abgelaufen",
@@ -5188,6 +5235,8 @@ export const de: Messages = {
     "Verlängerung frühestens so viele Tage vor der Rückgabe (leer für jederzeit)",
   "settings.circulation.hardDue":
     "Festes Rückgabedatum: Theke und Verlängerungen kürzen ein Rückgabedatum auf den letzten Öffnungstag an oder vor diesem Datum (leer für keines)",
+  "settings.circulation.autoRenews":
+    "Ausleihen am Tag vor der Rückgabe automatisch verlängern, wo nichts dagegen spricht",
   "settings.circulation.hardDuePassed":
     "Dieses Datum ist vorbei: Es kürzt keine neue Ausleihe, und eine bis dahin fällige Ausleihe wird nicht weiter verlängert.",
   "settings.circulation.limit": "Ausleihen pro Person (leer für unbegrenzt)",
@@ -5195,6 +5244,12 @@ export const de: Messages = {
     "Offene Anfragen pro Person (leer für unbegrenzt)",
   "settings.circulation.overdueBlock":
     "Überfällige Ausleihen, ab denen eine Person nichts mehr ausleihen kann (leer für keine Sperre)",
+  "settings.circulation.suspendRate":
+    "Tage Ausleihsperre für jeden Tag, den eine Ausleihe zu spät zurückkommt (leer für Mahngebühren)",
+  "settings.circulation.suspendCap":
+    "Höchstens so viele Tage Sperre für eine verspätete Rückgabe (nötig mit den Tagen oben)",
+  "settings.circulation.suspendsInstead":
+    "Eine verspätete Rückgabe unter diesen Bedingungen sperrt das Ausleihen und kostet keine Mahngebühr.",
   "settings.circulation.saveRule": "Ausleihregel speichern",
   "settings.circulation.keptForever":
     "Zurückgegebene Ausleihen werden unbegrenzt aufbewahrt.",
@@ -5273,6 +5328,39 @@ export const de: Messages = {
     "Ein unbenanntes Exemplar (#{id})",
   "settings.circulationStatistics.failed":
     "Die Ausleihstatistik konnte nicht geladen werden.",
+  "staffLog.title": "Protokoll der Mitarbeiteraktionen",
+  "staffLog.intro":
+    "Wer den Datensatz einer Benutzer:in angelegt oder geändert oder das Konto geschlossen hat, wer eine Ausleihe zurückgenommen, verlängert oder deren Rückgabedatum geändert hat und wer eine Einstellung geändert hat, und wann, zwölf Monate lang aufbewahrt. Benutzer:innen und Ausleihen werden mit der Nummer genannt. Bei einem Namen, einer Kontaktangabe, einer Ausweisnummer und den eigenen Feldern der Bibliothek steht nur, dass sie geändert wurden, nie der Wert; die Werte einer Einstellung stehen nur bei der allgemeinen Ausleihregel und der Aufbewahrungsfrist. Gebühren stehen im Gebührenprotokoll.",
+  "staffLog.empty": "In den letzten zwölf Monaten nichts protokolliert.",
+  "staffLog.failed":
+    "Das Protokoll der Mitarbeiteraktionen konnte nicht geladen werden.",
+  "staffLog.newer": "Neuere",
+  "staffLog.older": "Ältere",
+  "staffLog.dueDateEdited":
+    "{by} hat das Rückgabedatum der Ausleihe {loan} von {before} auf {after} geändert.",
+  "staffLog.patronEdited":
+    "{by} hat {field} der Benutzer:in {patron} von {before} auf {after} geändert.",
+  "staffLog.patronEditedWithheld":
+    "{by} hat {field} der Benutzer:in {patron} geändert. Der Wert wird nicht aufbewahrt.",
+  "staffLog.patronErased": "{by} hat die Benutzer:in {patron} gelöscht.",
+  "staffLog.patronCreated": "{by} hat die Benutzer:in {patron} angemeldet.",
+  "staffLog.accountClosed":
+    "{by} hat das Konto der Benutzer:in {patron} geschlossen.",
+  "staffLog.loanReturned": "{by} hat die Ausleihe {loan} zurückgenommen.",
+  "staffLog.loanRenewed":
+    "{by} hat die Ausleihe {loan} verlängert, das Rückgabedatum von {before} auf {after}.",
+  "staffLog.settingChanged":
+    "{by} hat die Einstellung {field} von {before} auf {after} geändert.",
+  "staffLog.settingNamed":
+    "{by} hat die Einstellung {field} geändert. Der Wert wird nicht aufbewahrt.",
+  "staffLog.settingsRequest": "{by} hat Einstellungen geändert mit {field}.",
+  "staffLog.unknown":
+    "{by} hat etwas getan, das diese Version nicht anzeigen kann.",
+  "staffLog.removedAccount": "Ein entferntes Konto",
+  "staffLog.nothing": "nichts",
+  "staffLog.on": "an",
+  "staffLog.off": "aus",
+  "staffLog.forEver": "für immer",
   // ── First run: household or library ─────────────────────────────────────
   "firstRun.title": "Diese Installation einrichten",
   "firstRun.intro":
@@ -5585,6 +5673,7 @@ export const de: Messages = {
   "mailTexts.message.ready": "Zur Abholung bereit",
   "mailTexts.message.lapsing": "Bald abholen",
   "mailTexts.message.dueSoon": "Bald zurückzugeben",
+  "mailTexts.message.autoRenewal": "Automatisch verlängerte Ausleihen",
   "mailTexts.message.expiry": "Anmeldung läuft bald ab",
   "mailTexts.message.fileLoan": "Link zur Dateiausleihe",
   "mailTexts.message.paidForYou": "Zahlung durch eine andere Person",

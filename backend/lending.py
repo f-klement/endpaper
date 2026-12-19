@@ -117,6 +117,7 @@ import accession
 import notifications
 import printing
 import settings_store
+import staff_log
 import tallies
 from database import hold_book_ceilings, log_on_commit
 from enums import (
@@ -143,7 +144,6 @@ from models import (
     Hold,
     Instance,
     Loan,
-    LoanDueEdit,
     LoanRequest,
     Patron,
     PatronBlock,
@@ -997,6 +997,12 @@ RENEWAL_REPEAT_WINDOW: Final = timedelta(minutes=5)
 #: soon, so the ruling that an overdue loan may be renewed (2026-11-23) stands.
 TOO_SOON: Final = "too_soon"
 
+#: The `code` a renewal is refused with while somebody waits for the title, and
+#: once the loan has been renewed as often as its rule allows. Named, as
+#: `TOO_SOON` is, because the automatic renewal's digest keys a line on each.
+WANTED: Final = "wanted"
+RENEWALS_EXHAUSTED: Final = "renewals_exhausted"
+
 
 @dataclass(frozen=True)
 class Wait:
@@ -1084,7 +1090,7 @@ def _refuse_over_limits(loan: Loan, now: datetime, renewals_allowed: int, wait: 
         raise RenewalRefused("renewed_just_now", "This loan was renewed a moment ago.")
     if loan.renewals >= renewals_allowed:
         raise RenewalRefused(
-            "renewals_exhausted", "This loan has been renewed as often as the loan rule allows."
+            RENEWALS_EXHAUSTED, "This loan has been renewed as often as the loan rule allows."
         )
     _refuse_too_soon(loan, now, wait)
 
@@ -1126,7 +1132,7 @@ def _refuse_while_wanted(wanted: bool) -> None:
     queue's only pressure on a loan out, since a hold never recalls one.
     """
     if wanted:
-        raise RenewalRefused("wanted", "Somebody is waiting for this title, so this loan cannot be renewed.")
+        raise RenewalRefused(WANTED, "Somebody is waiting for this title, so this loan cannot be renewed.")
 
 
 def reschedule(loan: Loan, due: datetime) -> None:
@@ -1137,9 +1143,9 @@ def reschedule(loan: Loan, due: datetime) -> None:
 
 def redate(db: Session, loan: Loan, due: datetime, now: datetime, by_user_id: int, *, wanted: bool) -> None:
     """Give this open loan the due date staff typed (ticket 857), and keep the
-    edit as a `LoanDueEdit`: when, the date it had, the date typed and who
-    typed it (owner, Q384 and Q389), for the staff action log of ticket 890
-    to fold in. Spends no renewal, moves no renewal stamp and skips the
+    edit in the staff action log (`staff_log.due_date_edited`): when, the
+    date it had, the date typed and who typed it (owner, Q384, Q389 and
+    Q404). Spends no renewal, moves no renewal stamp and skips the
     renewal limits and the too soon window (owner, Q388).
 
     Raises `AlreadyClosed` for a loan that came back, and `RenewalRefused`
@@ -1156,8 +1162,8 @@ def redate(db: Session, loan: Loan, due: datetime, now: datetime, by_user_id: in
             CLAIMED_RETURNED, "This loan is claimed returned; withdraw the claim before moving its due date."
         )
     if wanted:
-        raise RenewalRefused("wanted", "Somebody is waiting for this title, so its due date cannot be moved.")
-    db.add(LoanDueEdit(loan_id=loan.id, at=now, due_from=loan.due_at, due_to=due, by_user_id=by_user_id))
+        raise RenewalRefused(WANTED, "Somebody is waiting for this title, so its due date cannot be moved.")
+    staff_log.due_date_edited(db, loan, due, by_user_id, now)
     loan.due_at = due
 
 
@@ -1219,14 +1225,23 @@ def extend(
     wanted: bool,
     wait: Wait | None,
     door: LoanDoor,
+    by_user_id: int | None,
 ) -> bool:
     """`renew`, and count the renewal at `door`; whether it renewed.
 
     Raises `RenewalRefused` as `renew` does, having counted nothing, and
-    counts nothing where `renew` left the loan as it was.
+    counts nothing where `renew` left the loan as it was. **A renewal by
+    staff, `by_user_id`, is kept in the staff action log** with the due date
+    before and after (`staff_log.loan_renewed`, owner Q406); None for a
+    patron renewing their own loan, which no staff member made. Required, so
+    no door renewing a loan can leave the question out.
     """
+    due_from = loan.due_at
     if not renew(loan, now, period_days, renewals_allowed, settle, wanted=wanted, wait=wait):
         return False
+    if by_user_id is not None:
+        # Read off the loan: `renew` always sets a due date when it renews.
+        staff_log.loan_renewed(db, loan.id, due_from, cast(datetime, loan.due_at), by_user_id, now)
     _count_at(db, tallies.Measure.RENEWED, loan, now, door)
     log_on_commit(
         db, logger, "Renewed a loan", "loan.renewed", loan_id=loan.id, renewals=loan.renewals, door=door
@@ -1245,10 +1260,12 @@ def count_refusal(db: Session, loan: Loan, refused: RenewalRefused, now: datetim
 
 
 def give_back(
-    db: Session, loan: Loan, now: datetime, door: LoanDoor, *, back: datetime | None = None
+    db: Session, loan: Loan, now: datetime, door: LoanDoor, *, back: datetime | None = None, by_user_id: int
 ) -> None:
-    """`close` a loan its borrower brought back at `door`, and count the
-    return, its lateness and its days out there.
+    """`close` a loan its borrower brought back at `door`, count the return,
+    its lateness and its days out there, and keep who took it back in the
+    staff action log (`staff_log.loan_returned`, owner Q406), naming the loan
+    and never the borrower.
 
     Does not commit. **Late is back after the due date**, `_by_month`'s
     reading, so the two counts of a late return agree. **`back` is a desk
@@ -1266,6 +1283,7 @@ def give_back(
     returned = back or now
     late = loan.due_at is not None and returned > loan.due_at
     close(loan, returned)
+    staff_log.loan_returned(db, loan.id, by_user_id, now)
     _count_at(db, tallies.Measure.RETURNED, loan, now, door)
     _count_at(db, tallies.Measure.LOAN_DAYS, loan, returned, door, by=days_out(loan, returned))
     _count_late(db, loan, returned, door, late=late)

@@ -513,9 +513,9 @@ What it costs, which is real and is handled rather than waved at:
   (`models._its_cover_goes_with_it`), so purging the last copy and emptying the trash take the
   cover once their commit lands, and purging one copy keeps the cover its sibling shows. A
   merge writes the chosen cover under the keeper's instance before its commit, a write and not
-  a move, so a rollback undoes it; the losing instance's file goes with that instance. `_trash`
-  deliberately removes nothing: a trashed book can be restored, and restoring one to a
-  placeholder is a delete that half happened. The paths have tests in
+  a move, so a rollback undoes it; the losing instance's file goes with that instance.
+  `digital_loans.trash` deliberately removes nothing: a trashed book can be restored, and
+  restoring one to a placeholder is a delete that half happened. The paths have tests in
   `tests/routers/test_books_covers.py::TestTheDirectoryDoesNotDriftFromTheDatabase`.
   Getting this wrong is not only clutter: the instance and Book id spaces overlap, so a purge
   removing `<book id>.<ext>` would delete another instance's cover of that number.
@@ -30739,7 +30739,7 @@ Ticket 844 phase 2.
 
 - **A claim keeps the loan open and stops it at the claim** (owner, Q189). Two columns on
   `loans`, not a state, because the loan's life is still open: the limit counts it and a return
-  ends it. The late days stop in one place, `fees._late_until`, which both `freeze` and
+  ends it. The late days stop in one place, `fees.late_until`, which both `freeze` and
   `accruing` read, so every close and the admin's figure agree. The chase stops through the one
   overdue rule (`overdue_clauses` and `is_overdue`). Withdrawing clears both columns; a returned
   loan keeps its claim, which the patron record counts.
@@ -30826,8 +30826,9 @@ Both used to close the patron's loan as returned with no fee, and a restore left
   is the one kept.
 - `folding._carry_loans` closes nothing, and `uq_loans_one_open_per_book` is the backstop for a
   fold that would carry a second open loan.
-- **`_trash` is the one writer of `deleted_at` and stamps no copy that is out**; its callers only
-  choose how to say so.
+- **`digital_loans.trash` is the one writer that stamps `deleted_at`, and it stamps no copy
+  that is out** (`digital_loans.restore`, beside it, is the one that clears it); its callers
+  only choose how to say so.
 - A loan of the Book's file still ends at the trash. Not limited to library mode: a household
   returns, then deletes.
 
@@ -32377,6 +32378,47 @@ ISBN listed in a set record adds the paperback as its own Book, and an add never
 withdrawn set Book. Every module mentioning an item's instance is counted in
 `TestEveryMentionOfAnItemsInstanceIsClassified`, so a new writer is reread rather than missed.
 
+**Phase 4, loading** (ticket 896 phase 4, owner Q327 to Q329 and Q382). A load of a set's file
+overwrites the vendor's records (Q327), withdraws by trashing (Q328) and runs in steps (Q382).
+
+- **The file**: ISO 2709 or MARCXML, up to 256 MiB and 250,000 records (Q329), uploaded and
+  spooled to disk, or read in place from the folder `RECORD_SET_DIR` names. Preview and start
+  read the whole file in their request, unbounded, by measurement: at the MARCXML cap (247.3
+  MiB, in a capped pod) start took about 30 s and preview about 60 s, estimated and never timed
+  end to end; ISO 2709's count took 0.59 s. Bounding preview would answer part of a file,
+  whose withdrawals a full load knows only at its end. nginx's default 60 s read timeout is
+  where preview at the cap sits, so the configuration guide asks for more; a cap sized upload
+  does not pass Cloudflare's 100 MB request body limit, and the folder carries such a file.
+- **A load keeps its state between steps on disk, not in columns**: the upload as `<load id>`
+  and a sidecar `<load id>.keys` under the data directory, whose first line is the record count
+  and whose later lines are a full load's kept keys, synced before the commit that advances
+  `position`. So no migration was needed, and a restart resumes with every key. A key holding
+  a control character is refused, so the one key per line form stays sound.
+- **A load resumes from a mark, never by reading what earlier steps read**: start marks every
+  chunk's first record while it counts, in the file for ISO 2709 and in a spool of standalone
+  records for MARCXML, whose records cannot be entered midway. A step costs the file's hash
+  and one chunk wherever it resumes. Its budget counts from the request's arrival, and one
+  chunk is always applied.
+- **The next load of any set deletes what each finished or superseded load left on disk**; a
+  set's latest cut short load keeps its files, as Q382's resumability needs.
+- **A set file whose ISO 2709 framing fails is refused whole (400) at the count**, as a
+  MARCXML parse error is: the framing ends there, so a full load would sweep every Book after
+  it. A step meeting such a failure in a file the count proved whole answers 409
+  `file_changed` (`marc.SetFileChanged`), as a changed hash does, rather than counting a
+  refused record: a position reaching the total with records unread would sweep their Books.
+  The load withdraws nothing and resumes once the bytes are restored. A missing mark file or
+  MARCXML spool is 409 `file_changed` too.
+- **A full file that keeps no key** (every record refused, or only deletions) withdraws
+  nothing by leaving out: it is a broken file, not an emptied set.
+- **A load overwrites the columns a MARC record carries** and leaves `categories` and
+  `google_books_id`, which no MARC record carries, so an enrichment's finding is not cleared.
+- **Withdrawing and restoring go through `digital_loans`**: `routers/books._trash` moved there
+  as `digital_loans.trash`, with `digital_loans.restore` beside it, the one module that writes
+  `deleted_at`.
+- **Refusals are 400, 409 or 413, never 422**, whose detail the schema types as a list. The
+  routes answer `record_sets.Refused` through `_refusal`, one literal status per arm, so the
+  refusal walk reads them; a status the module gains is a 500 until a route answers it.
+
 ### "New on the shelf" lists the newest public titles by id, and `newest` stays out of the sort subset (2026-12-17)
 
 Owner's decision (Q385, ticket 883). A published library lists its latest titles at
@@ -32595,8 +32637,43 @@ Ticket 862 phase 1, owner Q395 to Q398.
   the rest counted and reported; both previews count the items before the write.
 - **The MARC export writes a holding only for an owned item**, so a round trip no longer turns
   wanted or unconfirmed items into owned stock.
-- **Not built**: patron import and open loans (owner, Q398), a later ticket if a migrating
-  library asks.
+- **Not built**: open loans (owner, Q398), a later ticket if a migrating library asks. Patron
+  import is phase 2, the next entry.
+
+### Patron import registers each row as the form does (2026-12-19)
+
+Ticket 862 phase 2, owner Q417.
+
+- **Each row is registered as the form registers one**: a CSV of another system's patrons,
+  Koha's borrower export as it stands, is read row by row through `PatronRegister` and
+  `patrons.card_number_refusal`, and stored through `patrons.register`, the one step every
+  registration takes. A row the form would refuse is refused and listed by its spreadsheet
+  row, and the rest imports (Q396's rule for a copy's barcode, applied to the card).
+- **A card repeated in the file refuses the later row**, so a row carrying a card imports once
+  however often the file is sent; a row with none is issued a fresh number each run, so
+  sending the file again imports it again and lists it as a possible duplicate. The issued
+  cards print as one job.
+- **A possible duplicate by name or email imports and is listed**, as the form warns and
+  registers anyway (880): a household shares an address.
+- **The import sends no mail and opens no account**: the desk invites them, and afterwards
+  they are any registered patron.
+- **Category codes are mapped in the import dialog** (owner, Q417). In library mode the file
+  is read first, and the preview lists each distinct category code in it, Koha's
+  `categorycode` included, with its row count; the librarian picks a current category for
+  each, or leaves it not imported. A child or a fee exempt patron imported uncategorised would
+  be charged as an adult until someone noticed. A blank code imports uncategorised; a code
+  the mapping leaves out refuses its rows, quoting the code, and the rest imports. **No schema
+  change**: a category carries no code of its own.
+- **The dialog preselects a category whose name is the code** (lead call), case folded, as a
+  default the librarian sees and can change before import. It is a preselection only, since
+  Koha's codes (PT, J) are not the names a library here gives its categories, and a code
+  matched by accident would put a child under an adult's fees. The request carries only what
+  the librarian confirmed: the server applies the mapping it is sent and refuses one naming an
+  unknown or retired category before storing anything.
+- **A household reads no category**, since its form takes none. No fee exemption or mail
+  switch is read: they take registration's defaults.
+- **A file past 20,000 rows is refused whole** rather than truncated, as a truncated register
+  is patrons missing.
 
 ### A patron is blocked from borrowing (2026-12-18)
 
@@ -32720,3 +32797,134 @@ Ticket 852, owner Q391 and Q410.
   ending at the dated moment, so a copy returned at the counter since is still a repeat. A
   return held to its loan's start closes between the two windows, so its rescan records a use;
   accepted, one use counted too many.
+
+### On SQLite a savepoint opens its own transaction (2026-12-18)
+
+No ticket: a defect the automatic renewal's review found (ticket 854).
+
+- **What broke**: pysqlite's legacy transaction handling begins a transaction only before a
+  write, so a `begin_nested` opened before the first write had no transaction around it, and
+  its RELEASE committed. A later rollback of the operation left that step in place.
+- **The fix is narrow** (`database._a_savepoint_opens_its_transaction`): it issues
+  `BEGIN IMMEDIATE` only when a savepoint opens with no transaction open, and pysqlite's legacy
+  handling stays otherwise. SQLAlchemy's own recipe (handling off, BEGIN at every start) was
+  built and measured: it holds every read's WAL snapshot until the first write, and a write
+  after another writer's commit then fails "database is locked" without the busy wait, 26 suite
+  failures of that read then write shape.
+- **A busy BEGIN is raised as SQLAlchemy's `OperationalError`** (`_begin_immediate`). The
+  savepoint event runs outside SQLAlchemy's error handling, so the driver's own error would pass
+  `tallies.counted` and `errors.DATABASE_ERRORS` and turn a busy public read into a 500.
+- **The cost**: a savepoint opened before any write holds the write lock until its transaction
+  ends, so the desk's bulk accession loop (`routers/books._bulk_assign_accession`) now holds it
+  across the loop, where each RELEASE used to let go.
+- **Postgres is untouched**: it always opens a transaction, and the event acts on SQLite alone.
+  The SQLite suite cannot see the Postgres arm; the Postgres pipeline job holds it.
+- Revisit when Python 3.16 removes pysqlite's legacy mode.
+
+### A late return suspends instead of charging, where the category says so (2026-12-18)
+
+Ticket 858, owner Q394, Q411 and Q412.
+
+- **The terms** (owner, Q394): a patron category's terms (the borrower half) may name
+  suspension days per day late and a cap, both or neither. Such a category is charged no
+  overdue fee (`fees.stamp` stamps none).
+- **What suspends**: a late return at any door, and a late renewal at the desk or from the card
+  (owner, Q411), write a `suspension` patron block from today for the days late so far times
+  the rate, at most the cap. A staff edit of a late loan's due date suspends as a renewal does
+  (lead's ruling, by Q411). A refused or empty renewal or edit writes none.
+- **A declare lost suspends to the cap however late** (owner, Q412), by hand or by the ticker,
+  so a loan not yet late suspends for the full cap too. A lost copy found later refunds its
+  replacement (`fees.found`) while the cap suspension stays in force, where under fees only the
+  late days stay charged.
+- **A suspension is a block**: it refuses lends, holds and requests as 851's blocks do, and
+  never a renewal or a return.
+- **Days late are calendar dates in the library's zone**, to the day a dated return says the
+  book came back (852) or to the claim. Closed days count, even where the fee rule skips them.
+- **The reason names the days late and the due date, never the book**: the record shows it to
+  staff whose Shelf may hide the copy, and a block outlives retention and the forgetting mark.
+- **Charging is stamped at the lend, suspending read at the return.** A loan stamped with a fee
+  rule pays and is not suspended, so a loan lent without a fee rule and returned after its
+  category switched to fees owes neither.
+- **A new suspension does not extend one already holding**: the furthest reaching holds, as
+  Koha's default (`CumulativeRestrictionPeriods` off) does.
+- **Who is suspended**: a fee exempt patron in a suspending category is, since the mark is about
+  money. Members and typed names never are, and a reading room loan is not, as it is not
+  charged.
+
+### A loan renews by itself where the category says so (2026-12-18)
+
+Ticket 854, owner Q393, Q413 and Q414.
+
+- **Off by default, switched on per patron category** (owner, Q393): `loan_rules.auto_renews`,
+  read from the borrower half alone. A patron may opt out on their card or at the desk. **Off
+  outside library mode** (lead ruling): a household has no categories, and a default row left
+  switched on from library mode would otherwise renew its loans unasked.
+- **An hourly run tries each loan to a patron falling due within a day, once per due date.**
+  It renews through the hand renewal's own chain (`circulation.renew_under`: the queue, the
+  renewal limit, the wait, the hard due date) and the fee block. **It also refuses where a hand
+  renewal never does**: a card past its last day, read as a request reads it, and a patron the
+  lifecycle locked (owner, Q413), then a block, stored or by the overdue count (the ticket and
+  the lead's brief). A hand renewal is the patron asking; this one is the library acting
+  unasked, and a blocked card belongs at the desk. The patron may still renew by hand.
+- **One digest mail per patron per run** (owner, Q393), naming what renewed and what did not.
+  It has no switch of its own, since the terms are its switch. Its refusals are not counted in
+  the refused renewals statistic, which counts a person asking.
+- **A refusal is stamped only once its digest is delivered** (owner, Q414), so a digest lost to
+  a mail outage reports its refusals again next run, and only at the due date it was refused
+  at, so a loan renewed by hand meanwhile is tried again at its new date. One whose patron has
+  no address is stamped as a delivered one is, since it never will be. A renewal is stamped
+  when made and never reported twice; one the hard due date capped is stamped at its new due
+  date (lead ruling), so one digest says renewed and nothing follows.
+- **Committed patron by patron**, so SQLite's one write lock is held for one patron's loans at a
+  time. The run commits after its selection too, and re-reads each loan at its patron's turn,
+  leaving out one returned or renewed by hand since the selection. A loan that fails is rolled
+  back in its own savepoint, logged and stamped as tried, so one bad row neither stops the
+  others nor fails every hour.
+- **A lock held past `busy_timeout`** (an import or a restore), read rather than run: the
+  savepoint's `BEGIN IMMEDIATE` fails as SQLAlchemy's `OperationalError` (the savepoint entry
+  above), `_renew_one` logs it and tries the stamp, whose own write waits for the same lock.
+  Where that is refused too, the patron's arm rolls back and ends the run, logged, with the loan
+  unstamped, so it is tried next hour; the run does not raise, and earlier patrons' digests
+  still go.
+
+### The staff action log (2026-12-17)
+
+Ticket 890, owner Q404 and Q406.
+
+- **One table, `staff_actions`, written only by `staff_log`.** It keeps who did what and when:
+  a patron registered, edited, given a replacement card, a guarantor set or moved, the Renew
+  button's new expiry, an account closed and an erasure; a due date edited, a return and a
+  renewal by staff; and a setting changed. A return and a renewal name the loan and never the
+  patron (owner, Q406), so forgetting a patron's returned loans still forgets them. Q389's due
+  date edits fold in from `loan_due_edits`, which goes.
+- **Who is logged is the staff member acting.** A patron renewing their own loan and the
+  automatic renewal (`circulation.renew_under` with no `by_user_id`) are not in it, since no
+  staff member acted. A return dated earlier at the desk is logged at the scan, when staff took
+  it back.
+- **Values are kept only where they say nothing about a person or a secret.** A name, contact
+  details, a card number and an admin defined field are logged as changed with no value.
+- **A setting is the settings store plus the loan and fee terms** (lead ruling). Every route
+  writing one takes `auth.SettingsAdmin`, one seam that logs the request where the route moved
+  a row and named no setting itself, and a guard derives those routes from a call graph and
+  refuses one without it. A field `PUT /api/settings` moves is logged by its name and never its
+  value, which may be a secret; a pinned field refuses the save before any write. The
+  credential key and a stored login, a catalogue's or an OPDS server's, are logged by their
+  request and never the login (lead ruling).
+- **Not logged**: patron categories, collections, custom field definitions, vocabularies and an
+  OPDS server itself, which are catalogue and membership configuration (lead ruling), and a
+  server's login goes with it unlogged when it is moved or removed; a patron note, whose text
+  is free and about the person; an invite or reset code, which is a secret (owner, Q406).
+- **Kept twelve months** (owner, Q404), pruned on the loan retention job's beat whatever the
+  loans' period. The patron is named by id only, so an erasure leaves entries naming nobody.
+  Not part of a patron's export.
+
+### The suite runner runs only a named frontend script (2026-12-19)
+
+No ticket: owner, Q416.
+
+- **What**: the suite runner runs on the frontend only a script named in frontend/package.json,
+  vitest, its two modes, or the whole suite; any other first word, a file or bin included, is
+  refused before a pod. Words after the first are the tool's, so a config or setup file named
+  there still runs; that takes a deliberate act and is accepted.
+- **Why**: bun run executes a file as readily as a script, and a seat ran an unrecorded probe in
+  a test pod that way (owner, 2026-12-19, Q416).

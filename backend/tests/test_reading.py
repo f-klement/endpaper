@@ -274,7 +274,9 @@ class TestReadingIsTheOnlyWayIn:
 #: `Link` is `catalogue.Link.of`, the constructor that bounds a MARC 856 link.
 #: `labels` is the module `labels`, reached as `labels.Card.of`, the constructor
 #: of one library card from a patron; `labels` imports no `Reading`.
-NOT_A_READING = {"_AliasIndex", "Link", "labels"}
+#: `SetKeys` is `importing.SetKeys.of`, one record set's Books by key, read through
+#: `Shelf`; it holds no `Reading`.
+NOT_A_READING = {"_AliasIndex", "Link", "SetKeys", "labels"}
 
 
 def _receiver_root(node: ast.expr) -> str | None:

@@ -27,6 +27,7 @@ export * from "./public/public.ts";
 export * from "./purchase-suggestions/purchase-suggestions.ts";
 export * from "./readwise/readwise.ts";
 export * from "./record-reports/record-reports.ts";
+export * from "./record-sets/record-sets.ts";
 export * from "./settings/settings.ts";
 export * from "./stations/stations.ts";
 export * from "./statistics/statistics.ts";

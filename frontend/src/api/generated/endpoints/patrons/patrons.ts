@@ -22,10 +22,13 @@ import type {
 } from "@tanstack/react-query";
 
 import type {
+  BodyImportPatrons,
+  BodyPreviewPatronImport,
   CardPlanOut,
   CardRequest,
   DeskCardIn,
   HTTPValidationError,
+  PageStaffActionOut,
   PatronBatchEdit,
   PatronBatchOut,
   PatronBlockIn,
@@ -37,6 +40,8 @@ import type {
   PatronFieldOut,
   PatronFind,
   PatronFindOut,
+  PatronImportOut,
+  PatronImportPreviewOut,
   PatronInvite,
   PatronNoteIn,
   PatronNoteOut,
@@ -49,6 +54,7 @@ import type {
   PatronUpdate,
   PatronUpdatedOut,
   Refusal,
+  StaffActionsParams,
 } from "../../model";
 
 import { customFetch } from "../../../mutator.ts";
@@ -1178,7 +1184,8 @@ export const getRenewPatronUrl = (patronId: number) => {
 /**
  * Renew a free patron's registration for a year, from the later of its
  * end and today, in one action (ticket 877); counted as an edit moving the
- * end later is. `expires_on` is the end the viewer saw.
+ * end later is, and logged as one (`staff_log`). `expires_on` is the end the
+ * viewer saw.
  *
  * **A member in library mode may**, as they register a patron (Q231) and
  * charge the yearly card fee (Q267): the year is the rule's, not a
@@ -1262,7 +1269,8 @@ export type RenewPatronMutationVariables = {
 /**
  * Renew a free patron's registration for a year, from the later of its
  * end and today, in one action (ticket 877); counted as an edit moving the
- * end later is. `expires_on` is the end the viewer saw.
+ * end later is, and logged as one (`staff_log`). `expires_on` is the end the
+ * viewer saw.
  *
  * **A member in library mode may**, as they register a patron (Q231) and
  * charge the yearly card fee (Q267): the year is the rule's, not a
@@ -1701,6 +1709,199 @@ export const useCreatePatron = <
 > => {
   return useMutation(getCreatePatronMutationOptions(options), queryClient);
 };
+export const getStaffActionsUrl = (params?: StaffActionsParams) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? "null" : String(value));
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0
+    ? `/api/patrons/actions?${stringifiedParams}`
+    : `/api/patrons/actions`;
+};
+
+/**
+ * The staff action log, newest first (ticket 890, Q404, Q406): due date
+ * edits, returns and renewals by staff, patrons registered and edited,
+ * replaced cards, guarantors named or taken away, accounts closed,
+ * erasures and settings changed, each with who and when, kept twelve
+ * months. Fees are in the fee log. A patron and a loan are named by id
+ * alone, and no book at all.
+ * @summary Staff Actions
+ */
+export const staffActions = async (
+  params?: StaffActionsParams,
+  options?: Parameters<typeof customFetch>[1],
+): Promise<PageStaffActionOut> => {
+  return customFetch<PageStaffActionOut>(getStaffActionsUrl(params), {
+    ...options,
+    method: "GET",
+  });
+};
+
+export const getStaffActionsQueryKey = (params?: StaffActionsParams) => {
+  return [`/api/patrons/actions`, ...(params ? [params] : [])] as const;
+};
+
+export const getStaffActionsQueryOptions = <
+  TData = Awaited<ReturnType<typeof staffActions>>,
+  TError = Refusal | HTTPValidationError,
+>(
+  params?: StaffActionsParams,
+  options?: {
+    query?: Partial<
+      UseQueryOptions<Awaited<ReturnType<typeof staffActions>>, TError, TData>
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+) => {
+  const { query: queryOptions, request: requestOptions } = options ?? {};
+
+  const queryKey = queryOptions?.queryKey ?? getStaffActionsQueryKey(params);
+
+  const queryFn: QueryFunction<Awaited<ReturnType<typeof staffActions>>> = ({
+    signal,
+  }) => staffActions(params, { signal, ...requestOptions });
+
+  return { queryKey, queryFn, ...queryOptions } as UseQueryOptions<
+    Awaited<ReturnType<typeof staffActions>>,
+    TError,
+    TData
+  > & { queryKey: DataTag<QueryKey, TData, TError> };
+};
+
+export type StaffActionsQueryResult = NonNullable<
+  Awaited<ReturnType<typeof staffActions>>
+>;
+export type StaffActionsQueryError = Refusal | HTTPValidationError;
+
+/**
+ * The staff action log, newest first (ticket 890, Q404, Q406): due date
+ * edits, returns and renewals by staff, patrons registered and edited,
+ * replaced cards, guarantors named or taken away, accounts closed,
+ * erasures and settings changed, each with who and when, kept twelve
+ * months. Fees are in the fee log. A patron and a loan are named by id
+ * alone, and no book at all.
+ * @summary Staff Actions
+ */
+export function useStaffActions<
+  TData = Awaited<ReturnType<typeof staffActions>>,
+  TError = Refusal | HTTPValidationError,
+>(
+  params: undefined | StaffActionsParams,
+  options: {
+    query: Partial<
+      UseQueryOptions<Awaited<ReturnType<typeof staffActions>>, TError, TData>
+    > &
+      Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof staffActions>>,
+          TError,
+          Awaited<ReturnType<typeof staffActions>>
+        >,
+        "initialData"
+      >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): DefinedUseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * The staff action log, newest first (ticket 890, Q404, Q406): due date
+ * edits, returns and renewals by staff, patrons registered and edited,
+ * replaced cards, guarantors named or taken away, accounts closed,
+ * erasures and settings changed, each with who and when, kept twelve
+ * months. Fees are in the fee log. A patron and a loan are named by id
+ * alone, and no book at all.
+ * @summary Staff Actions
+ */
+export function useStaffActions<
+  TData = Awaited<ReturnType<typeof staffActions>>,
+  TError = Refusal | HTTPValidationError,
+>(
+  params?: StaffActionsParams,
+  options?: {
+    query?: Partial<
+      UseQueryOptions<Awaited<ReturnType<typeof staffActions>>, TError, TData>
+    > &
+      Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof staffActions>>,
+          TError,
+          Awaited<ReturnType<typeof staffActions>>
+        >,
+        "initialData"
+      >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * The staff action log, newest first (ticket 890, Q404, Q406): due date
+ * edits, returns and renewals by staff, patrons registered and edited,
+ * replaced cards, guarantors named or taken away, accounts closed,
+ * erasures and settings changed, each with who and when, kept twelve
+ * months. Fees are in the fee log. A patron and a loan are named by id
+ * alone, and no book at all.
+ * @summary Staff Actions
+ */
+export function useStaffActions<
+  TData = Awaited<ReturnType<typeof staffActions>>,
+  TError = Refusal | HTTPValidationError,
+>(
+  params?: StaffActionsParams,
+  options?: {
+    query?: Partial<
+      UseQueryOptions<Awaited<ReturnType<typeof staffActions>>, TError, TData>
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * The staff action log, newest first (ticket 890, Q404, Q406): due date
+ * edits, returns and renewals by staff, patrons registered and edited,
+ * replaced cards, guarantors named or taken away, accounts closed,
+ * erasures and settings changed, each with who and when, kept twelve
+ * months. Fees are in the fee log. A patron and a loan are named by id
+ * alone, and no book at all.
+ * @summary Staff Actions
+ */
+export function useStaffActions<
+  TData = Awaited<ReturnType<typeof staffActions>>,
+  TError = Refusal | HTTPValidationError,
+>(
+  params?: StaffActionsParams,
+  options?: {
+    query?: Partial<
+      UseQueryOptions<Awaited<ReturnType<typeof staffActions>>, TError, TData>
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+} {
+  const queryOptions = getStaffActionsQueryOptions(params, options);
+
+  const query = useQuery(queryOptions, queryClient) as UseQueryResult<
+    TData,
+    TError
+  > & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
 export const getBatchEditPatronsUrl = () => {
   return `/api/patrons/batch`;
 };
@@ -1711,7 +1912,8 @@ export const getBatchEditPatronsUrl = () => {
  * Refused whole, with the 409 `category_unavailable` of a single edit, for a
  * category no patron may be given, so a batch never lands half. An expiry
  * moved later counts a renewal per patron, as a single edit does; a
- * household drops the category as it does there.
+ * household drops the category as it does there. Each field moved is
+ * logged per patron (`staff_log`), as a single edit is.
  * @summary Batch Edit Patrons
  */
 export const batchEditPatrons = async (
@@ -1783,7 +1985,8 @@ export type BatchEditPatronsMutationVariables = { data: PatronBatchEdit };
  * Refused whole, with the 409 `category_unavailable` of a single edit, for a
  * category no patron may be given, so a batch never lands half. An expiry
  * moved later counts a renewal per patron, as a single edit does; a
- * household drops the category as it does there.
+ * household drops the category as it does there. Each field moved is
+ * logged per patron (`staff_log`), as a single edit is.
  * @summary Batch Edit Patrons
  */
 export const useBatchEditPatrons = <
@@ -2544,6 +2747,241 @@ export const useRenamePatronField = <
 > => {
   return useMutation(getRenamePatronFieldMutationOptions(options), queryClient);
 };
+export const getImportPatronsUrl = () => {
+  return `/api/patrons/import`;
+};
+
+/**
+ * Register the patrons of a CSV exported from another library system
+ * (ticket 862), as `patron_import` says: a row the registration form would
+ * refuse, whose card number it would, or whose category code `categories`
+ * does not map, is refused and reported by its row while the rest imports.
+ * The import sends no mail and opens no account.
+ *
+ * A file that cannot be imported at all is a 400 whose `detail.code` is
+ * `empty` or one of `patron_import.Unreadable`, so the dialog words it in
+ * the reader's language. A `categories` that is no such object, or names a
+ * category that does not exist or is retired, is a 400 with a string
+ * detail, and nothing is stored. Neither is declared, since the document
+ * declares no refusal but a 401, a 403 and a 404.
+ *
+ * `def` and read synchronously, as `routers/imports.py` reads a CSV, so a
+ * large file holds a worker thread rather than the event loop.
+ * @summary Import Patrons
+ */
+export const importPatrons = async (
+  bodyImportPatrons: BodyImportPatrons,
+  options?: Parameters<typeof customFetch>[1],
+): Promise<PatronImportOut> => {
+  const formData = new FormData();
+  if (bodyImportPatrons.categories !== undefined) {
+    formData.append(`categories`, bodyImportPatrons.categories);
+  }
+  formData.append(`file`, bodyImportPatrons.file);
+
+  return customFetch<PatronImportOut>(getImportPatronsUrl(), {
+    ...options,
+    method: "POST",
+    body: formData,
+  });
+};
+
+export const getImportPatronsMutationKey = () => ["importPatrons"] as const;
+
+export const getImportPatronsMutationOptions = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof importPatrons>>,
+    TError,
+    ImportPatronsMutationVariables,
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof importPatrons>>,
+  TError,
+  ImportPatronsMutationVariables,
+  TContext
+> => {
+  const mutationKey = getImportPatronsMutationKey();
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof importPatrons>>,
+    ImportPatronsMutationVariables
+  > = (props) => {
+    const { data } = props ?? {};
+
+    return importPatrons(data, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type ImportPatronsMutationResult = NonNullable<
+  Awaited<ReturnType<typeof importPatrons>>
+>;
+export type ImportPatronsMutationBody = BodyImportPatrons;
+export type ImportPatronsMutationError = Refusal | HTTPValidationError;
+export type ImportPatronsMutationVariables = { data: BodyImportPatrons };
+
+/**
+ * Register the patrons of a CSV exported from another library system
+ * (ticket 862), as `patron_import` says: a row the registration form would
+ * refuse, whose card number it would, or whose category code `categories`
+ * does not map, is refused and reported by its row while the rest imports.
+ * The import sends no mail and opens no account.
+ *
+ * A file that cannot be imported at all is a 400 whose `detail.code` is
+ * `empty` or one of `patron_import.Unreadable`, so the dialog words it in
+ * the reader's language. A `categories` that is no such object, or names a
+ * category that does not exist or is retired, is a 400 with a string
+ * detail, and nothing is stored. Neither is declared, since the document
+ * declares no refusal but a 401, a 403 and a 404.
+ *
+ * `def` and read synchronously, as `routers/imports.py` reads a CSV, so a
+ * large file holds a worker thread rather than the event loop.
+ * @summary Import Patrons
+ */
+export const useImportPatrons = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(
+  options?: {
+    mutation?: UseMutationOptions<
+      Awaited<ReturnType<typeof importPatrons>>,
+      TError,
+      ImportPatronsMutationVariables,
+      TContext
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseMutationResult<
+  Awaited<ReturnType<typeof importPatrons>>,
+  TError,
+  ImportPatronsMutationVariables,
+  TContext
+> => {
+  return useMutation(getImportPatronsMutationOptions(options), queryClient);
+};
+export const getPreviewPatronImportUrl = () => {
+  return `/api/patrons/import/preview`;
+};
+
+/**
+ * Read a CSV of patrons and store nothing: its rows, and each distinct
+ * category code in it with its row count and the category whose name it is,
+ * for the librarian to map before importing (Q417). A file the import would
+ * refuse whole is refused here the same way, so the dialog says so before
+ * anything is stored. Synchronous, as the import is.
+ * @summary Preview Patron Import
+ */
+export const previewPatronImport = async (
+  bodyPreviewPatronImport: BodyPreviewPatronImport,
+  options?: Parameters<typeof customFetch>[1],
+): Promise<PatronImportPreviewOut> => {
+  const formData = new FormData();
+  formData.append(`file`, bodyPreviewPatronImport.file);
+
+  return customFetch<PatronImportPreviewOut>(getPreviewPatronImportUrl(), {
+    ...options,
+    method: "POST",
+    body: formData,
+  });
+};
+
+export const getPreviewPatronImportMutationKey = () =>
+  ["previewPatronImport"] as const;
+
+export const getPreviewPatronImportMutationOptions = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof previewPatronImport>>,
+    TError,
+    PreviewPatronImportMutationVariables,
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof previewPatronImport>>,
+  TError,
+  PreviewPatronImportMutationVariables,
+  TContext
+> => {
+  const mutationKey = getPreviewPatronImportMutationKey();
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof previewPatronImport>>,
+    PreviewPatronImportMutationVariables
+  > = (props) => {
+    const { data } = props ?? {};
+
+    return previewPatronImport(data, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type PreviewPatronImportMutationResult = NonNullable<
+  Awaited<ReturnType<typeof previewPatronImport>>
+>;
+export type PreviewPatronImportMutationBody = BodyPreviewPatronImport;
+export type PreviewPatronImportMutationError = Refusal | HTTPValidationError;
+export type PreviewPatronImportMutationVariables = {
+  data: BodyPreviewPatronImport;
+};
+
+/**
+ * Read a CSV of patrons and store nothing: its rows, and each distinct
+ * category code in it with its row count and the category whose name it is,
+ * for the librarian to map before importing (Q417). A file the import would
+ * refuse whole is refused here the same way, so the dialog says so before
+ * anything is stored. Synchronous, as the import is.
+ * @summary Preview Patron Import
+ */
+export const usePreviewPatronImport = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(
+  options?: {
+    mutation?: UseMutationOptions<
+      Awaited<ReturnType<typeof previewPatronImport>>,
+      TError,
+      PreviewPatronImportMutationVariables,
+      TContext
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseMutationResult<
+  Awaited<ReturnType<typeof previewPatronImport>>,
+  TError,
+  PreviewPatronImportMutationVariables,
+  TContext
+> => {
+  return useMutation(
+    getPreviewPatronImportMutationOptions(options),
+    queryClient,
+  );
+};
 export const getSearchPatronsUrl = () => {
   return `/api/patrons/search`;
 };
@@ -2749,6 +3187,7 @@ export const getDeletePatronUrl = (patronId: number) => {
  * Erase a patron: their record goes, and every loan they had keeps its dates and loses their name.
  *
  * `patrons.erase`, the one erasure, so this and any bulk erasure cannot differ.
+ * The staff action log keeps the erasure under the patron's id alone (Q404).
  * @summary Delete Patron
  */
 export const deletePatron = async (
@@ -2812,6 +3251,7 @@ export type DeletePatronMutationVariables = { patronId: number };
  * Erase a patron: their record goes, and every loan they had keeps its dates and loses their name.
  *
  * `patrons.erase`, the one erasure, so this and any bulk erasure cannot differ.
+ * The staff action log keeps the erasure under the patron's id alone (Q404).
  * @summary Delete Patron
  */
 export const useDeletePatron = <
@@ -3015,6 +3455,9 @@ export const getUpdatePatronUrl = (patronId: number) => {
  * went. The edit saves either way. A new email ends any change of address
  * the patron has waiting for its code, so a later confirm cannot undo the
  * desk's.
+ *
+ * Each field changed is logged (`staff_log`); a name, a contact detail,
+ * the card number and a field an admin defined with no value (Q404).
  * @summary Update Patron
  */
 export const updatePatron = async (
@@ -3099,6 +3542,9 @@ export type UpdatePatronMutationVariables = {
  * went. The edit saves either way. A new email ends any change of address
  * the patron has waiting for its code, so a later confirm cannot undo the
  * desk's.
+ *
+ * Each field changed is logged (`staff_log`); a name, a contact detail,
+ * the card number and a field an admin defined with no value (Q404).
  * @summary Update Patron
  */
 export const useUpdatePatron = <
@@ -3130,7 +3576,8 @@ export const getClosePatronAccountUrl = (patronId: number) => {
 /**
  * Close a patron's account and withdraw any code still waiting. The patron and the loans stay.
  *
- * 404 when there is neither an account nor a waiting code to close.
+ * 404 when there is neither an account nor a waiting code to close. Logged
+ * (`staff_log.account_closed`).
  * @summary Close Patron Account
  */
 export const closePatronAccount = async (
@@ -3194,7 +3641,8 @@ export type ClosePatronAccountMutationVariables = { patronId: number };
 /**
  * Close a patron's account and withdraw any code still waiting. The patron and the loans stay.
  *
- * 404 when there is neither an account nor a waiting code to close.
+ * 404 when there is neither an account nor a waiting code to close. Logged
+ * (`staff_log.account_closed`).
  * @summary Close Patron Account
  */
 export const useClosePatronAccount = <

@@ -29,6 +29,7 @@ export const SENDER_LABELS: Record<OverdueSender, MessageKey> = {
   [OverdueSender.pickup_lapsing]: "settings.overdueSenderPickupLapsing",
   [OverdueSender.due_soon]: "settings.overdueSenderDueSoon",
   [OverdueSender.expiry]: "settings.overdueSenderExpiry",
+  [OverdueSender.auto_renewal]: "settings.overdueSenderAutoRenewal",
 };
 
 /**

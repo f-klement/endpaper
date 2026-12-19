@@ -39,7 +39,7 @@ from models import (
 )
 from tallies import Dims, Measure
 from tests.corpus import BACKEND, application_modules
-from tests.helpers import licensed
+from tests.helpers import a_write_lock_held_elsewhere, licensed
 
 TREE_GUARDS = {
     "TestEveryOwnershipWriteIsCounted": ("application_modules",),
@@ -809,6 +809,22 @@ class TestACountThatFails:
         tallies.counted(db, failing)
         tallies.counted(db, lambda: tallies.count_protocol(db, tallies.Protocol.SRU, refused=False, at=AT))
 
+        assert _counted(db) == {("protocol_request", "sru"): 1}
+
+    @pytest.mark.sqlite_only(reason="holds SQLite's write lock from a second connection")
+    def test_is_dropped_when_another_writer_holds_the_lock_and_counts_again_once_it_lets_go(self, db, caplog):
+        """A real lock, which fails at the savepoint's BEGIN rather than inside `counting`."""
+
+        def count() -> None:
+            tallies.count_protocol(db, tallies.Protocol.SRU, refused=False, at=AT)
+
+        with a_write_lock_held_elsewhere():
+            tallies.counted(db, count)
+        tallies.counted(db, count)
+
+        assert [record.getMessage() for record in caplog.records if record.name == "tallies"] == [
+            "A count was dropped: OperationalError"
+        ]
         assert _counted(db) == {("protocol_request", "sru"): 1}
 
 

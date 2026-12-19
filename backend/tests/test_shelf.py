@@ -1843,6 +1843,22 @@ WHOLE_BOOK_READERS: Final = {
             "the same load for a MARC record, off the same `Seen` answer and the same Shelf scoped index.",
         ),
         (
+            "SetImport._settle: self._db.get_one(Book, book_id)",
+            "loads the Book a record set record's key names. The id is a `SetKeys` answer, which "
+            "holds only ids read off `Shelf.seen_by` and `Shelf.trashed_by` the admin running the load, "
+            "and the Books this load created or restored for that set.",
+        ),
+        (
+            "SetImport._restore: self._db.get_one(Book, book_id)",
+            "the trashed Book a re-licensed record names, off the same `SetKeys` answer, whose trash "
+            "side was read off `Shelf.trashed_by` the admin running the load.",
+        ),
+        (
+            "SetImport._withdraw: self._db.get_one(Book, book_id)",
+            "the live Book a withdrawn record names, off the same `SetKeys` live side, read off "
+            "`Shelf.seen_by` the admin running the load.",
+        ),
+        (
             "OpdsImport._apply_one: self._db.get_one(Book, book_id)",
             "the same load for an OPDS entry, off the same `Seen` answer and the same Shelf scoped index.",
         ),
@@ -1887,6 +1903,11 @@ WHOLE_BOOK_READERS: Final = {
             "due_soon_for_patrons: db.query(Loan).join(Book, Loan.book_id == Book.id)",
             "the same join, for the due soon notice (ticket 845); `JOIN_CALLERS` again. Private Books "
             "reach it by the patron notice's ruling: each patron is mailed their own loans.",
+        ),
+        (
+            "due_for_auto_renewal: db.query(Loan).join(Book, Loan.book_id == Book.id)",
+            "the same join, for the automatic renewal (ticket 854); `JOIN_CALLERS` again. Private Books "
+            "reach it by the patron notice's ruling: each patron's own loans are renewed and mailed to them.",
         ),
     ],
 }
@@ -2089,6 +2110,25 @@ RELATIONSHIP_READERS: Final = {
             ".order_by(Loan.loaned_to_patron_id, Loan.due_at, Loan.id) .all() )",
             "a loader option on the due soon notice's own selection, whose rows the joins above chose. "
             "It says how to load the Book of each loan a patron holds and chooses no row itself.",
+        ),
+        (
+            "return ( db.query(Loan) .join(Book, Loan.book_id == Book.id) "
+            ".join(Patron, Loan.loaned_to_patron_id == Patron.id) .options(joinedload(Loan.book)) "
+            ".filter( *_open_loan_clauses(), Loan.due_at > now, "
+            "Loan.due_at <= now + AUTO_RENEWAL_LEAD, "
+            "Patron.wants_auto_renewal.is_(True), Loan.in_building.is_(False), "
+            "Loan.auto_renewal_tried_for.is_(None) | (Loan.auto_renewal_tried_for != Loan.due_at), ) "
+            ".order_by(Loan.loaned_to_patron_id, Loan.due_at, Loan.id) .all() )",
+            "a loader option on the automatic renewal's own selection (ticket 854), whose rows the "
+            "joins above chose. It says how to load the Book of each loan a patron holds and chooses "
+            "no row itself.",
+        ),
+        (
+            "loans = ( db.query(Loan) .options(joinedload(Loan.book)) .filter(Loan.id.in_(tried)) "
+            ".order_by(Loan.loaned_to_patron_id, Loan.due_at, Loan.id) .all() )",
+            "a loader option on the automatic renewal digest's reload (ticket 854), by id, of the loans "
+            "the selection above chose and the worker tried. It says how to load the Book of each, for "
+            "its title in that patron's own digest, and chooses no row itself.",
         ),
     ],
     "routers/imports.py": [

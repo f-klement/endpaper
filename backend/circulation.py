@@ -85,11 +85,14 @@ import isbn
 import lending
 import logs
 import settings_store
+import staff_log
 from database import hold_book_ceilings, log_on_commit
 from enums import (
     HoldSource,
     LendingWillingness,
+    LoanDoor,
     OwnershipStatus,
+    PatronBlockKind,
     PickupSource,
     RefusedRequestReason,
     SettingKey,
@@ -149,6 +152,14 @@ class Rule:
     renew_not_before_days: int | None = None
     hard_due_on: date | None = None
     overdue_block_at: int | None = None
+    suspension_days_per_late_day: int | None = None
+    suspension_max_days: int | None = None
+    auto_renews: bool = False
+
+    @property
+    def suspends(self) -> bool:
+        """Whether a late return under these terms is suspended rather than charged (Q394)."""
+        return self.suspension_days_per_late_day is not None
 
 
 #: The rule an empty `loan_rules` table reads as: four weeks, two renewals, no
@@ -367,6 +378,9 @@ def _as_rule(row: LoanRule) -> Rule:
         renew_not_before_days=row.renew_not_before_days,
         hard_due_on=row.hard_due_on,
         overdue_block_at=row.overdue_block_at,
+        suspension_days_per_late_day=row.suspension_days_per_late_day,
+        suspension_max_days=row.suspension_max_days,
+        auto_renews=row.auto_renews,
     )
 
 
@@ -493,6 +507,98 @@ def _overdue_block(db: Session, patron_id: int, now: datetime) -> Restriction | 
     return Restriction(kind=OVERDUE_BLOCK, ends_on=None, message=None)
 
 
+#: A suspension's reason, which names no book: the title would show past the
+#: viewer's Shelf on the record, and would outlive retention and a patron's
+#: forgetting mark, since a block stays until it is removed. The record's
+#: blocks box reads these two shapes back and words them in the viewer's
+#: language (`LATE_REASON` and `LOST_REASON` in the frontend's `BlocksBox.tsx`);
+#: the admin's export carries them as written. **Reword both sides together**:
+#: each tests its own spelling, so a change here alone turns every record's line
+#: into raw English with no test red.
+SUSPENSION_LATE: Final = "Days late: {late}. Due: {due}."
+SUSPENSION_LOST: Final = "Declared lost."
+
+
+def suspend(
+    db: Session, loan: Loan, now: datetime, until: datetime | None = None, *, lost: bool = False
+) -> PatronBlock | None:
+    """Suspend this loan's patron for its late days up to `until`, or `now`
+    when none is given, where their category's terms suspend (owner, Q394
+    of ticket 858), and answer the suspension written; else None. Flushed,
+    not committed.
+
+    **Called beside `fees.freeze`**: at a return, where `until` is the day a
+    dated return says the book came back (ticket 852); before a renewal,
+    which moves the due date past the late days so far (owner, Q411); and at
+    a declare lost, by hand or by the ticker, with `lost`, which suspends to
+    the cap however late the loan is (owner, Q412). **Never both a fee and a
+    suspension**: a loan stamped with a fee rule pays and is not suspended,
+    and `fees.stamp` stamps none where the terms suspend. Charging is stamped
+    at the lend and suspending is read now, so a category switched while a
+    loan is out moves it one way only: a loan lent under fees and returned
+    under suspending terms pays, and one lent without a fee rule (fees off,
+    or suspending terms) and returned after its category switched to fees
+    owes neither. A reading room loan is not suspended, as it is not charged.
+
+    The days late are whole calendar dates in the library's zone after the
+    due date, closed days counted, to the claim where the borrower claimed
+    it back (`fees.late_until`). The suspension is a `PatronBlock` of kind
+    `suspension` running from today, the days late times the rate, at most
+    the cap. A suspension already holding longer is not extended: the patron
+    waits out whichever reaches furthest (`stored_block`).
+    """
+    terms = _suspending_terms(db, loan)
+    if terms is None or loan.loaned_to_patron_id is None:
+        return None
+    cap = terms.suspension_max_days or 0
+    if lost:
+        return _place(db, loan.loaned_to_patron_id, cap, SUSPENSION_LOST, now)
+    if loan.due_at is None:
+        return None
+    late, due = _late_days(db, loan, loan.due_at, until, now)
+    if late < 1:
+        return None
+    days = min(late * (terms.suspension_days_per_late_day or 0), cap)
+    reason = SUSPENSION_LATE.format(late=late, due=due.isoformat())
+    return _place(db, loan.loaned_to_patron_id, days, reason, now)
+
+
+def _late_days(
+    db: Session, loan: Loan, due_at: datetime, until: datetime | None, now: datetime
+) -> tuple[int, date]:
+    """`suspend`'s days late and the due date they count from, both as dates
+    in the library's zone; held apart so `suspend` stays under CRAP 10."""
+    zone = fees.zone(db) or UTC
+    due = fees.local_date(due_at, zone)
+    late = (fees.local_date(fees.late_until(loan, until or now), zone) - due).days
+    return late, due
+
+
+def _place(db: Session, patron_id: int, days: int, reason: str, now: datetime) -> PatronBlock:
+    """A suspension of `patron_id` for `days` from today, flushed."""
+    block = PatronBlock(
+        patron_id=patron_id,
+        kind=PatronBlockKind.SUSPENSION,
+        reason=reason,
+        ends_on=library_today(db, now) + timedelta(days=days - 1),
+        placed_at=now,
+    )
+    db.add(block)
+    db.flush()
+    return block
+
+
+def _suspending_terms(db: Session, loan: Loan) -> Rule | None:
+    """The borrower's terms where they suspend this loan's late return, else
+    None: a patron's loan in library mode, stamped with no fee rule, out of
+    the building."""
+    if loan.fee_rule_id is not None or loan.in_building or not settings_store.library_mode(db):
+        return None
+    # The borrower half, which no shelf sets, so the key with no collection.
+    terms = borrower_terms(db, loan.loaned_to_patron_id, None, collection_id=None)
+    return terms if terms is not None and terms.suspends else None
+
+
 #: Why a patron may not ask for a title now, as `may_file` answers it: a card
 #: past its `expires_on`, a stored block holding, fees at the block, a copy of
 #: the title out to them, at the request limit, or already holding a live
@@ -541,12 +647,18 @@ def _card_refusal(db: Session, patron_id: int, now: datetime) -> RequestRefusal 
     `card_expired` past its last day where the library is, `patron_blocked`
     under a stored block (Q408), `fee_blocked` at the fee block.
     """
-    expires_on = db.scalar(select(Patron.expires_on).where(Patron.id == patron_id))
-    if expires_on is not None and expires_on < library_today(db, now):
+    if _card_expired(db, patron_id, now):
         return "card_expired"
     if stored_block(db, patron_id, now) is not None:
         return "patron_blocked"
     return "fee_blocked" if fees.at_the_limit(db, patron_id) else None
+
+
+def _card_expired(db: Session, patron_id: int, now: datetime) -> bool:
+    """Whether the patron's card is past its last day where the library is:
+    the one reading a request and the automatic renewal share."""
+    expires_on = db.scalar(select(Patron.expires_on).where(Patron.id == patron_id))
+    return expires_on is not None and expires_on < library_today(db, now)
 
 
 def _out_to_them(db: Session, patron_id: int, instance_id: int) -> RequestRefusal | None:
@@ -970,6 +1082,9 @@ def set_rule(
     row.renew_not_before_days = new.renew_not_before_days
     row.hard_due_on = new.hard_due_on
     row.overdue_block_at = new.overdue_block_at
+    row.suspension_days_per_late_day = new.suspension_days_per_late_day
+    row.suspension_max_days = new.suspension_max_days
+    row.auto_renews = new.auto_renews
 
 
 def remove_terms(db: Session, category_id: int | None, collection_id: int | None = None) -> None:
@@ -1181,8 +1296,8 @@ def capped(db: Session, due: datetime, current: Rule, now: datetime) -> datetime
 def settle_due(db: Session, loan: Loan, current: Rule, now: datetime) -> Callable[[datetime], datetime]:
     """What a renewal of `loan` at `now` under `current` does to the due date
     it computed: onto an open day, then no later than the cap the loan keeps
-    (`_held_cap`). Both doors that renew pass it to `lending.extend`, so
-    neither renews past a hard due date, before the date or after it.
+    (`_held_cap`). `renew_under` passes it to `lending.extend` for every door, so
+    none renews past a hard due date, before the date or after it.
 
     **A renewal never sets a due date that is not later than both `now` and
     the loan's current due date** (owner, Q318). Where the settled date would
@@ -1202,6 +1317,134 @@ def settle_due(db: Session, loan: Loan, current: Rule, now: datetime) -> Callabl
 
 def _no_later(due: datetime, cap: datetime | None) -> datetime:
     return due if cap is None or due <= cap else cap
+
+
+def renew_under(
+    db: Session, loan: Loan, current: Rule, now: datetime, door: LoanDoor, *, by_user_id: int | None
+) -> bool:
+    """Renew `loan` under `current` at `door`, and whether it renewed: the one
+    call every door that renews makes, the desk, the patron's card and the
+    automatic renewal. Does not commit.
+
+    `lending.extend` refuses a loan someone waits for (`lending.wanted`), one
+    out of renewals or too soon (`renewal_wait`), raising `RenewalRefused`, and
+    `settle_due` holds it to the hard due date: False where that left the due
+    date as it was. A renewal stamps the terms the borrower renews under now
+    (`fees.stamp`). `by_user_id` is the staff member renewing, for the staff
+    action log (`lending.extend`), None where a patron or the automatic run
+    renews. One home, so an argument the chain gains reaches every door.
+    """
+    renewed = lending.extend(
+        db,
+        loan,
+        now,
+        current.loan_period_days,
+        current.renewals_allowed,
+        settle_due(db, loan, current, now),
+        wanted=lending.wanted(db, loan.book, now, library_today=library_today(db, now)),
+        wait=renewal_wait(db, current),
+        door=door,
+        by_user_id=by_user_id,
+    )
+    if renewed:
+        fees.stamp(db, loan, loan.book, suspends=current.suspends)
+    return renewed
+
+
+#: The codes an automatic renewal is refused with beyond `lending.renew`'s
+#: own (ticket 854): a card past its last day and a patron the lifecycle
+#: locked (owner, Q413), a block `restriction` finds, the fee block, and a
+#: loan already due at its hard due date, where a renewal would add nothing.
+AUTO_EXPIRED: Final = "card_expired"
+AUTO_LOCKED: Final = "patron_locked"
+AUTO_BLOCKED: Final = "patron_blocked"
+AUTO_FEE_BLOCKED: Final = "fee_blocked"
+AT_HARD_DUE_DATE: Final = "at_hard_due_date"
+
+
+def auto_renewal_terms(db: Session, loan: Loan) -> Rule | None:
+    """The terms a patron's `loan` renews by itself under, None where their
+    category's terms leave the automatic renewal off (owner, Q393), the default.
+
+    The borrower half switches it on, as a limit, and the copy's collection
+    gives the period and the renewals, as at the desk (`borrower_terms`).
+    **None outside library mode** (lead ruling): a household has no
+    categories, and a default row left switched on from library mode would
+    otherwise renew its loans unasked.
+    """
+    if not settings_store.library_mode(db):
+        return None
+    terms = borrower_terms(db, loan.loaned_to_patron_id, None, collection_id=loan.book.collection_id)
+    return terms if terms is not None and terms.auto_renews else None
+
+
+def auto_renews_anywhere(db: Session) -> bool:
+    """Whether any terms switch the automatic renewal on: in library mode, a
+    row naming no collection, the borrower half `auto_renewal_terms` reads it from."""
+    if not settings_store.library_mode(db):
+        return False
+    on = select(LoanRule.id).where(LoanRule.collection_id.is_(None), LoanRule.auto_renews.is_(True))
+    return db.scalar(on.limit(1)) is not None
+
+
+def renew_by_itself(db: Session, loan: Loan, current: Rule, now: datetime) -> str | None:
+    """Renew a patron's `loan` under `current` as the patron's own card would;
+    None where it renewed, else the code it was refused with. Does not commit.
+
+    **A renewal stamps the due date it was tried at** (`auto_renewal_tried_for`),
+    the date the loan had, so the loan is tried again at its new due date.
+    **Except a renewal the hard due date capped** (lead ruling): its new due
+    date is stamped as tried, since another try there could only be refused,
+    so one digest says renewed and nothing follows. **A refusal is not
+    stamped here**: the run stamps it once its digest is delivered (owner,
+    Q414), so a digest lost to a mail outage is written again next hour.
+
+    **The hand renewal's chain, not a restatement of it** (`renew_under`). The
+    card is read first, since it is about the patron, not the copy: a card
+    past its last day (the reading a request makes) and a locked patron
+    (owner, Q413), then a block, stored or by the overdue count
+    (`restriction`), which never refuses a hand renewal (ticket 851): a hand
+    renewal is the patron asking, this one the library acting unasked, and a
+    blocked card is one the library wants to see at the desk. The fee block
+    refuses it as it refuses the card's renewal. The patron may still renew by hand.
+    """
+    tried_at = loan.due_at
+    refused = _refused_by_itself(db, loan, current, now)
+    if refused is None:
+        loan.auto_renewal_tried_for = loan.due_at if at_hard_due_date(db, loan, current, now) else tried_at
+    return refused
+
+
+def _refused_by_itself(db: Session, loan: Loan, current: Rule, now: datetime) -> str | None:
+    # Every loan the run selects names a patron, so `or 0` only types it.
+    patron_id = loan.loaned_to_patron_id or 0
+    refused = _card_refuses_by_itself(db, patron_id, now)
+    if refused is not None:
+        return refused
+    try:
+        renewed = renew_under(db, loan, current, now, LoanDoor.AUTOMATIC, by_user_id=None)
+    except lending.RenewalRefused as refusal:
+        return refusal.code
+    return None if renewed else AT_HARD_DUE_DATE
+
+
+def _card_refuses_by_itself(db: Session, patron_id: int, now: datetime) -> str | None:
+    """Why the patron's card refuses an automatic renewal, else None, in
+    `renew_by_itself`'s order."""
+    if _card_expired(db, patron_id, now):
+        return AUTO_EXPIRED
+    if locked(db, patron_id):
+        return AUTO_LOCKED
+    if restriction(db, patron_id, now) is not None:
+        return AUTO_BLOCKED
+    return AUTO_FEE_BLOCKED if fees.at_the_limit(db, patron_id) else None
+
+
+def locked(db: Session, patron_id: int) -> bool:
+    """Whether the patron lifecycle locked this patron (ticket 875): the web
+    sign in and the door refuse them, only after the right password, and the
+    automatic renewal refuses their loans (owner, Q413)."""
+    return db.scalar(select(Patron.locked_at).where(Patron.id == patron_id)) is not None
 
 
 #: When a reading room loan is due where the hours give no closing that is
@@ -1474,7 +1717,8 @@ def prune(db: Session, now: datetime) -> int:
     loans among them.
 
     Nothing at all until an admin has applied a period, whatever the mode's
-    default says.
+    default says, **save the staff action log**, which keeps its own twelve
+    months whatever the loans' period (`staff_log.prune`, owner Q404).
     The ticker in `notifications.ticker` runs this on its schedule, and `POST
     /api/loans/circulation/prune` runs it now, as the overdue digest is run:
     one mechanism, not a second scheduler.
@@ -1483,6 +1727,9 @@ def prune(db: Session, now: datetime) -> int:
     (`digital_loans.prune_ended_before`): a member's history of borrowed files
     is loan history like any other.
     """
+    # Before the return below, which stops a library keeping its loans for
+    # ever: the log's twelve months hold there too.
+    staff_log.prune(db, now)
     current = retention(db)
     if current.days is None or not current.confirmed:
         return 0
@@ -1524,7 +1771,8 @@ class Typed:
 def declare_lost(
     db: Session, loan: Loan, now: datetime, by_user_id: int | None, typed: Typed | None = None
 ) -> None:
-    """Declare this open loan lost: freeze its overdue fee, charge its loss,
+    """Declare this open loan lost: freeze its overdue fee, or suspend the
+    patron to the cap under suspending terms (owner, Q412), charge its loss,
     close it as lost and move its copy to lost. Flushed, not committed.
 
     **The one declare**, for the desk's `POST /api/loans/{id}/lost` and the
@@ -1542,6 +1790,7 @@ def declare_lost(
     """
     lending.hold_open(db, loan)
     fees.freeze(db, loan, now)
+    suspend(db, loan, now, lost=True)
     replacement = fees.replacement_for(db, loan) if typed is None else typed.chosen
     fees.charge_loss(db, loan, replacement, by_user_id, now)
     lending.close_as_lost(loan, now, by_user_id)

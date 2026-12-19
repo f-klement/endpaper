@@ -177,6 +177,15 @@ def _notice_preview(keys: str) -> Preview:
     return lambda voice, _linked: notifications.notice_mail_text(voice, keys, SAMPLE_NAME, books)
 
 
+def _auto_renewal_preview(voice: mail_text.Voice, _linked: bool) -> Written:
+    """Every line the digest may carry, one book each, so the admin sees each text they may change."""
+    books = [
+        (SAMPLE_TITLES[index % len(SAMPLE_TITLES)], SAMPLE_DAY, code)
+        for index, code in enumerate(notifications.auto_renewal_outcomes())
+    ]
+    return notifications.auto_renewal_mail_text(voice, SAMPLE_NAME, books)
+
+
 #: Every message, written with the sample values through its send's own text
 #: function.
 _PREVIEWS: Final[Mapping[str, Preview]] = {
@@ -190,6 +199,7 @@ _PREVIEWS: Final[Mapping[str, Preview]] = {
     "ready": _notice_preview("ready"),
     "lapsing": _notice_preview("lapsing"),
     "dueSoon": _notice_preview("dueSoon"),
+    "autoRenewal": _auto_renewal_preview,
     "expiry": lambda voice, _linked: notifications.expiry_mail_text(voice, SAMPLE_NAME, SAMPLE_DAY),
     "verify": lambda voice, _linked: accounts.verification_mail_text(
         voice, mail_text.datum(SAMPLE_USERNAME), mail_text.datum(SAMPLE_CODE)

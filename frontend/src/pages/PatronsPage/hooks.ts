@@ -47,9 +47,11 @@ import {
   useDeletePatronNote,
   useEditPatronNote,
   useGetPatronRecord,
+  useImportPatrons,
   useInvitePatron,
   useLiftPatronBlock,
   usePlacePatronBlock,
+  usePreviewPatronImport,
   useRemovePatronBlock,
   useReplaceCard,
   useRenewPatron,
@@ -67,6 +69,8 @@ import {
   type HoldPlacedOut,
   type PatronBatchEdit,
   type PatronBatchOut,
+  type PatronImportOut,
+  type PatronImportPreviewOut,
   PatronCodePurpose,
   type PatronCodeOut,
   type PatronCreate,
@@ -258,6 +262,56 @@ export function usePatronBatchEdit(): UsePatronBatchEditResult {
       batch.mutate({ data: body }, { onSuccess: (done) => onDone(done) }),
     isEditing: batch.isPending,
     error: batch.error,
+  };
+}
+
+export interface UsePatronImportResult {
+  /** Read one CSV file and store nothing; `onRead` receives its category codes. */
+  read: (file: File, onRead: (read: PatronImportPreviewOut) => void) => void;
+  isReading: boolean;
+  readError: unknown;
+  /**
+   * Send one CSV file with the category each code is given, by id; `onDone`
+   * receives the report of what it did.
+   */
+  send: (
+    file: File,
+    categories: Record<string, number>,
+    onDone: (done: PatronImportOut) => void,
+  ) => void;
+  isImporting: boolean;
+  error: unknown;
+}
+
+/**
+ * Import another system's patrons from a CSV (ticket 862): read the file
+ * first for its category codes (Q417), then send it with their mapping.
+ * Drops the searches and the card plans, which may now find the patrons
+ * imported.
+ */
+export function usePatronImport(): UsePatronImportResult {
+  const queryClient = useQueryClient();
+  const preview = usePreviewPatronImport();
+  const upload = useImportPatrons({
+    mutation: {
+      onSuccess: () => {
+        void queryClient.invalidateQueries(EVERY_PATRON_SEARCH);
+        void queryClient.invalidateQueries({ queryKey: EVERY_CARD_PLAN });
+      },
+    },
+  });
+  return {
+    read: (file, onRead) =>
+      preview.mutate({ data: { file } }, { onSuccess: (read) => onRead(read) }),
+    isReading: preview.isPending,
+    readError: preview.error,
+    send: (file, categories, onDone) =>
+      upload.mutate(
+        { data: { file, categories: JSON.stringify(categories) } },
+        { onSuccess: (done) => onDone(done) },
+      ),
+    isImporting: upload.isPending,
+    error: upload.error,
   };
 }
 

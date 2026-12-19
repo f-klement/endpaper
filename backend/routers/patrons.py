@@ -39,8 +39,19 @@ from functools import partial
 from types import MappingProxyType
 from typing import Annotated, Any, Final
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Response, status
+from fastapi import (
+    APIRouter,
+    BackgroundTasks,
+    Depends,
+    File,
+    Form,
+    HTTPException,
+    Response,
+    UploadFile,
+    status,
+)
 from fastapi.exceptions import RequestValidationError
+from pydantic import TypeAdapter, ValidationError
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
@@ -51,13 +62,16 @@ import labels
 import lending
 import lifecycle
 import patron_access
+import patron_import
 import patrons
 import printing
 import serialisation
 import settings_store
+import staff_log
 from accounts import now
 from auth import get_current_user, require_admin
-from dependencies import DbSession, RowId, library_mode_only
+from config import MAX_UPLOAD_BYTES
+from dependencies import DbSession, Paging, RowId, library_mode_only
 from enums import (
     CodeDelivery,
     ContactNotice,
@@ -120,9 +134,11 @@ from schemas import (
     PatronUpdate,
     PatronUpdatedOut,
 )
+from schemas.common import Page
 from schemas.labels import CardPlanOut, CardRefused, CardRequest, PlannedCard
-from schemas.patron import PatronFieldIn, PatronFieldOut, PatronFieldValueOut
+from schemas.patron import PatronFieldIn, PatronFieldOut, PatronFieldValueOut, StaffActionOut
 from schemas.patron_card import PaidByAnotherOut
+from schemas.patron_import import PatronImportOut, PatronImportPreviewOut
 from schemas.patron_record import (
     HISTORY_SHOWN,
     LEFT_OUT,
@@ -519,28 +535,27 @@ def _set_extra_fields(db: Session, patron_id: int, values: list[dict[str, Any]])
         ) from None
 
 
-def _register(db: Session, fields: dict[str, Any], *, by_email: bool) -> Patron:
-    """Store a patron from these fields, issuing a card number where none was typed,
-    and queueing its card while `print_card_at_issue` is on (`printing.queue_card`).
+def _register(db: Session, fields: dict[str, Any], by_user_id: int, *, by_email: bool) -> Patron:
+    """Store a patron from these fields through `patrons.register`, which issues
+    a card number where none was typed, and queue that card while
+    `print_card_at_issue` is on (`printing.queue_card`).
 
     One typed is a 409 with `code: card_copy_shaped` where it reads as a copy's
     number or an ISBN, and a plain 409 where it is taken or withdrawn. Then a
     409 `possible_duplicate` (`_refuse_a_duplicate`), matching the email
-    address too where `by_email`, which only the admin's door asks.
+    address too where `by_email`, which only the admin's door asks. Logged as
+    registered by `by_user_id`, as `patrons.register` logs every registration.
     """
     issued = fields.get("card_number") is None
-    if issued:
-        fields["card_number"] = patrons.issue_card_number(db)
-    else:
+    if not issued:
         _refuse_a_card_number(db, fields["card_number"])
     _refuse_a_duplicate(db, fields, fields.get("email") if by_email else None)
     extra = fields.pop("extra_fields", [])
-    patron = Patron(**fields)
     at = datetime.now(UTC).replace(tzinfo=None)
-    patrons.enrol(db, patron, at)
+    patron = patrons.register(db, fields, by_user_id, at)
     _set_extra_fields(db, patron.id, extra)
     if issued:
-        printing.queue_card(db, patron.id, at)
+        printing.queue_card(db, [patron.id], at)
     db.commit()
     db.refresh(patron)
     return patron
@@ -552,11 +567,13 @@ def create_patron(payload: PatronCreate, db: DbSession, admin: Admin) -> PatronO
     how a typed one is refused."""
     fields = payload.model_dump()
     _fee_terms(db, fields)
-    return _records(db, admin, [_register(db, fields, by_email=True)])[0]
+    return _records(db, admin, [_register(db, fields, admin.id, by_email=True)])[0]
 
 
 @registration.post("", response_model=PatronRegisteredOut, status_code=status.HTTP_201_CREATED)
-def register_patron(payload: PatronRegister, db: DbSession) -> PatronRegisteredOut:
+def register_patron(
+    payload: PatronRegister, db: DbSession, member: Annotated[User, Depends(get_current_user)]
+) -> PatronRegisteredOut:
     """A member registers a patron at the desk, in library mode (Q231).
 
     The admin's registration without the fee terms (`PatronRegister`), refused
@@ -565,8 +582,89 @@ def register_patron(payload: PatronRegister, db: DbSession) -> PatronRegisteredO
     contact details typed. Never at a station: no `station_route` mark, so a
     shared device enters no patron's personal data.
     """
-    patron = _register(db, payload.model_dump(), by_email=False)
+    patron = _register(db, payload.model_dump(), member.id, by_email=False)
     return PatronRegisteredOut.model_validate(patron)
+
+
+#: The mapping an import request sends: each category code to a category id.
+_CATEGORY_MAPPING: Final = TypeAdapter(dict[str, int])
+
+
+def _patron_file(file: UploadFile) -> bytes:
+    """The uploaded patron file's bytes: a 413 past `MAX_UPLOAD_BYTES`, and a
+    400 coded `empty` for none, so the dialog words it in the reader's language."""
+    content = file.file.read(MAX_UPLOAD_BYTES + 1)
+    if len(content) > MAX_UPLOAD_BYTES:
+        raise HTTPException(status_code=413, detail="That file is too large to import.")
+    if not content:
+        raise HTTPException(status_code=400, detail={"message": "That file is empty.", "code": "empty"})
+    return content
+
+
+def _unreadable(error: patron_import.UnreadableFile) -> HTTPException:
+    """A file that cannot be imported at all: a 400 coded by `patron_import.Unreadable`."""
+    return HTTPException(status_code=400, detail={"message": str(error), "code": error.code})
+
+
+@router.post("/import/preview", response_model=PatronImportPreviewOut)
+def preview_patron_import(file: Annotated[UploadFile, File()], db: DbSession) -> PatronImportPreviewOut:
+    """Read a CSV of patrons and store nothing: its rows, and each distinct
+    category code in it with its row count and the category whose name it is,
+    for the librarian to map before importing (Q417). A file the import would
+    refuse whole is refused here the same way, so the dialog says so before
+    anything is stored. Synchronous, as the import is."""
+    try:
+        found = patron_import.preview(db, _patron_file(file))
+    except patron_import.UnreadableFile as error:
+        raise _unreadable(error) from None
+    return PatronImportPreviewOut.model_validate(found)
+
+
+@router.post("/import", response_model=PatronImportOut)
+def import_patrons(
+    file: Annotated[UploadFile, File()],
+    db: DbSession,
+    admin: Admin,
+    categories: Annotated[
+        str,
+        Form(
+            description=(
+                "Each category code in the file to the id of the category its rows are given, "
+                'as a JSON object such as {"PT": 1, "J": 2}. A row whose code it leaves out is refused.'
+            )
+        ),
+    ] = "{}",
+) -> PatronImportOut:
+    """Register the patrons of a CSV exported from another library system
+    (ticket 862), as `patron_import` says: a row the registration form would
+    refuse, whose card number it would, or whose category code `categories`
+    does not map, is refused and reported by its row while the rest imports.
+    The import sends no mail and opens no account.
+
+    A file that cannot be imported at all is a 400 whose `detail.code` is
+    `empty` or one of `patron_import.Unreadable`, so the dialog words it in
+    the reader's language. A `categories` that is no such object, or names a
+    category that does not exist or is retired, is a 400 with a string
+    detail, and nothing is stored. Neither is declared, since the document
+    declares no refusal but a 401, a 403 and a 404.
+
+    `def` and read synchronously, as `routers/imports.py` reads a CSV, so a
+    large file holds a worker thread rather than the event loop.
+    """
+    try:
+        mapping = _CATEGORY_MAPPING.validate_json(categories)
+    except ValidationError:
+        raise HTTPException(
+            status_code=400, detail="categories must be a JSON object of category codes to category ids."
+        ) from None
+    content = _patron_file(file)
+    try:
+        report = patron_import.import_patrons(db, content, admin.id, now(), mapping)
+    except patron_import.CategoryRefused as error:
+        raise HTTPException(status_code=400, detail=str(error)) from None
+    except patron_import.UnreadableFile as error:
+        raise _unreadable(error) from None
+    return PatronImportOut.model_validate(report)
 
 
 # The field routes come before `/{patron_id}`, which would otherwise take
@@ -632,14 +730,47 @@ def delete_patron_field(field: FieldById, db: DbSession) -> Response:
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
+@router.get("/actions", response_model=Page[StaffActionOut])
+def staff_actions(db: DbSession, paging: Paging) -> Page[StaffActionOut]:
+    """The staff action log, newest first (ticket 890, Q404, Q406): due date
+    edits, returns and renewals by staff, patrons registered and edited,
+    replaced cards, guarantors named or taken away, accounts closed,
+    erasures and settings changed, each with who and when, kept twelve
+    months. Fees are in the fee log. A patron and a loan are named by id
+    alone, and no book at all."""
+    rows, total = staff_log.page(db, paging.offset, paging.limit)
+    names = _usernames(db, [row.by_user_id for row in rows])
+    return Page[StaffActionOut](
+        items=[
+            StaffActionOut(
+                id=row.id,
+                at=row.at,
+                by=names.get(row.by_user_id),
+                action=row.action,
+                patron_id=row.patron_id,
+                loan_id=row.loan_id,
+                field=row.field,
+                before=row.before,
+                after=row.after,
+                withheld=staff_log.withheld(row),
+            )
+            for row in rows
+        ],
+        total=total,
+        page=paging.page,
+        page_size=paging.page_size,
+    )
+
+
 @router.post("/batch", response_model=PatronBatchOut)
-def batch_edit_patrons(payload: PatronBatchEdit, db: DbSession) -> PatronBatchOut:
+def batch_edit_patrons(payload: PatronBatchEdit, db: DbSession, admin: Admin) -> PatronBatchOut:
     """Set one category, one expiry or both on every patron selected (ticket 882).
 
     Refused whole, with the 409 `category_unavailable` of a single edit, for a
     category no patron may be given, so a batch never lands half. An expiry
     moved later counts a renewal per patron, as a single edit does; a
-    household drops the category as it does there.
+    household drops the category as it does there. Each field moved is
+    logged per patron (`staff_log`), as a single edit is.
     """
     changes = payload.model_dump(exclude_unset=True, exclude={"patron_ids"})
     _fee_terms(db, changes)
@@ -647,15 +778,18 @@ def batch_edit_patrons(payload: PatronBatchEdit, db: DbSession) -> PatronBatchOu
     rows = list(db.scalars(select(Patron).where(Patron.id.in_(requested))))
     # Each old expiry read before any edit: the renewal counts compare against it.
     renewals = [(patron, patron.expires_on) for patron in rows]
-    updated = sum(_batch_one(patron, changes) for patron in rows)
-    patrons.count_renewals(db, renewals, datetime.now(UTC).replace(tzinfo=None))
+    at = datetime.now(UTC).replace(tzinfo=None)
+    updated = sum(_batch_one(db, patron, changes, admin.id, at) for patron in rows)
+    patrons.count_renewals(db, renewals, at)
     db.commit()
     return PatronBatchOut(updated=updated, unchanged=len(rows) - updated, skipped=len(requested) - len(rows))
 
 
-def _batch_one(patron: Patron, changes: dict[str, Any]) -> bool:
-    """Apply a batch's changes to one patron; whether any field moved."""
+def _batch_one(db: Session, patron: Patron, changes: dict[str, Any], by_user_id: int, at: datetime) -> bool:
+    """Apply a batch's changes to one patron, logging each field moved; whether any did."""
     moved = {field: value for field, value in changes.items() if getattr(patron, field) != value}
+    before = {field: getattr(patron, field) for field in moved}
+    staff_log.patron_edited(db, patron.id, before, moved, by_user_id, at)
     for field, value in moved.items():
         setattr(patron, field, value)
     return bool(moved)
@@ -686,10 +820,14 @@ def update_patron(
     went. The edit saves either way. A new email ends any change of address
     the patron has waiting for its code, so a later confirm cannot undo the
     desk's.
+
+    Each field changed is logged (`staff_log`); a name, a contact detail,
+    the card number and a field an admin defined with no value (Q404).
     """
     changes = payload.model_dump(exclude_unset=True)
     _fee_terms(db, changes)
     at = datetime.now(UTC).replace(tzinfo=None)
+    logged = staff_log.patron_snapshot(db, patron)
     if "forgets_returned_loans" in changes:
         forgets = changes.pop("forgets_returned_loans")
         set_forgetting(db, patron, forgets, at)
@@ -705,6 +843,7 @@ def update_patron(
     if patron.email != before["email"]:
         patron_access.end_waiting_email(db, patron.id, at)
     patrons.count_renewal(db, patron, expired_on, at)
+    staff_log.patron_edited(db, patron.id, logged, staff_log.patron_snapshot(db, patron), admin.id, at)
     notice = _tell_of_contact(db, patron, before, at, background)
     db.commit()
     db.refresh(patron)
@@ -731,8 +870,10 @@ def replace_card(patron: PatronById, db: DbSession, admin: Admin) -> PatronOut:
     card is queued to print while `print_card_at_issue` is on.
     """
     at = datetime.now(UTC).replace(tzinfo=None)
+    replaced = {"card_number": patron.card_number}
     patrons.replace_card(db, patron, at)
-    printing.queue_card(db, patron.id, at)
+    staff_log.patron_edited(db, patron.id, replaced, {"card_number": patron.card_number}, admin.id, at)
+    printing.queue_card(db, [patron.id], at)
     db.commit()
     db.refresh(patron)
     return _records(db, admin, [patron])[0]
@@ -784,7 +925,7 @@ def set_guarantor(patron: PatronById, payload: DeskCardIn, db: DbSession, admin:
             status_code=status.HTTP_409_CONFLICT,
             detail={"message": _GUARANTOR_CONFLICTS[refusal], "code": refusal},
         )
-    patron.guarantor_id = guarantor.id
+    _move_guarantor(db, patron, guarantor.id, admin.id)
     db.commit()
     db.refresh(patron)
     return _records(db, admin, [patron])[0]
@@ -794,7 +935,7 @@ def set_guarantor(patron: PatronById, payload: DeskCardIn, db: DbSession, admin:
 def clear_guarantor(patron: PatronById, db: DbSession, admin: Admin) -> PatronOut:
     """Take this patron's guarantor away: their notices come back to them, and
     the guarantor no longer reads their loans or fees. Answers the record."""
-    patron.guarantor_id = None
+    _move_guarantor(db, patron, None, admin.id)
     db.commit()
     db.refresh(patron)
     return _records(db, admin, [patron])[0]
@@ -817,13 +958,24 @@ def unlock_patron(patron: PatronById, db: DbSession, admin: Admin) -> PatronOut:
     return _records(db, admin, [patron])[0]
 
 
+def _move_guarantor(db: Session, patron: Patron, guarantor_id: int | None, by_user_id: int) -> None:
+    """Name `guarantor_id` as the patron's guarantor, or none, and log the move by id (`staff_log`)."""
+    before = {"guarantor_id": patron.guarantor_id}
+    at = datetime.now(UTC).replace(tzinfo=None)
+    staff_log.patron_edited(db, patron.id, before, {"guarantor_id": guarantor_id}, by_user_id, at)
+    patron.guarantor_id = guarantor_id
+
+
 @router.delete("/{patron_id}", status_code=status.HTTP_204_NO_CONTENT)
-def delete_patron(patron: PatronById, db: DbSession) -> Response:
+def delete_patron(patron: PatronById, db: DbSession, admin: Admin) -> Response:
     """Erase a patron: their record goes, and every loan they had keeps its dates and loses their name.
 
     `patrons.erase`, the one erasure, so this and any bulk erasure cannot differ.
+    The staff action log keeps the erasure under the patron's id alone (Q404).
     """
-    patrons.erase(db, [patron.id], datetime.now(UTC).replace(tzinfo=None))
+    at = datetime.now(UTC).replace(tzinfo=None)
+    staff_log.patron_erased(db, patron.id, admin.id, at)
+    patrons.erase(db, [patron.id], at)
     db.commit()
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
@@ -928,13 +1080,15 @@ def _send_code(
     dependencies=[Depends(patron_accounts_offered)],
 )
 @refuses(status.HTTP_404_NOT_FOUND)
-def close_patron_account(patron: PatronById, db: DbSession) -> Response:
+def close_patron_account(patron: PatronById, db: DbSession, admin: Admin) -> Response:
     """Close a patron's account and withdraw any code still waiting. The patron and the loans stay.
 
-    404 when there is neither an account nor a waiting code to close.
+    404 when there is neither an account nor a waiting code to close. Logged
+    (`staff_log.account_closed`).
     """
     if not patrons.forget_accounts(db, [patron.id]):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="This patron has no account.")
+    staff_log.account_closed(db, patron.id, admin.id, datetime.now(UTC).replace(tzinfo=None))
     db.commit()
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
@@ -1131,7 +1285,8 @@ def renew_patron(
 ) -> PatronRecordOut:
     """Renew a free patron's registration for a year, from the later of its
     end and today, in one action (ticket 877); counted as an edit moving the
-    end later is. `expires_on` is the end the viewer saw.
+    end later is, and logged as one (`staff_log`). `expires_on` is the end the
+    viewer saw.
 
     **A member in library mode may**, as they register a patron (Q231) and
     charge the yearly card fee (Q267): the year is the rule's, not a
@@ -1154,6 +1309,9 @@ def renew_patron(
             status_code=status.HTTP_409_CONFLICT, detail={"message": str(error), "code": error.code}
         ) from error
     patrons.count_renewal(db, patron, payload.expires_on, at)
+    # The end the viewer saw is the one it had: `renew_free` refused any other.
+    moved = {"expires_on": patron.expires_on}
+    staff_log.patron_edited(db, patron.id, {"expires_on": payload.expires_on}, moved, viewer.id, at)
     db.commit()
     db.refresh(patron)
     return _staff_record(db, viewer, patron)

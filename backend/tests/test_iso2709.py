@@ -8,6 +8,7 @@ test's, since the suite has no YAZ.
 
 import ast
 import io
+import itertools
 from collections.abc import Callable
 from pathlib import Path
 
@@ -195,6 +196,37 @@ class TestSniff:
 
     def test_a_length_past_the_content_is_not(self):
         assert not iso2709.sniff(b"99999" + record()[5:])
+
+
+class TestARecordSetIsConvertedAsItIsRead:
+    """`each_converted` reads a set file lazily from where its load stopped."""
+
+    def test_a_record_is_converted_only_when_it_is_reached(self):
+        fake = FakeConverter()
+        records = iso2709.each_converted(iso2709.framed(io.BytesIO(record() * 3)), None, fake)
+        next(records)
+        assert len(fake.handed) == 1
+
+    def test_framed_records_skipped_before_it_are_never_converted(self):
+        fake = FakeConverter()
+        framed = itertools.islice(
+            iso2709.framed(io.BytesIO(record(title=b"One") + record(title=b"Two"))), 1, None
+        )
+        assert list(iso2709.each_converted(framed, None, fake)) == [b"<record>1</record>"]
+        assert [b"Two" in handed for handed, _ in fake.handed] == [True]
+
+    def test_a_framing_refusal_answers_none_and_reaches_no_library(self):
+        fake = FakeConverter()
+        got = list(iso2709.each_converted(iso2709.framed(io.BytesIO(record() + b"garbage")), None, fake))
+        assert got == [b"<record>1</record>", None]
+        assert len(fake.handed) == 1
+
+    def test_it_holds_no_record_cap(self):
+        """A set file is counted against its own cap before it is read, so this has none."""
+        fake = FakeConverter()
+        many = iso2709.framed(io.BytesIO(record() * 3))
+        assert len(list(iso2709.each_converted(many, RecordCharset.UTF8, fake))) == 3
+        assert {charset for _, charset in fake.handed} == {RecordCharset.UTF8}
 
 
 class TestTheConverterIsReachedOnlyThroughTheSeam:

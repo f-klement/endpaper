@@ -17,7 +17,8 @@ from sqlalchemy.orm import Session
 import circulation
 import fees
 import settings_store
-from auth import require_admin
+import staff_log
+from auth import SettingsAdmin, require_admin
 from dependencies import DbSession
 from enums import SettingKey
 from models import User
@@ -81,7 +82,7 @@ def get_library_profile(db: DbSession, admin: AdminUser) -> LibraryEditorOut:
 
 
 @router.put("/profile", response_model=LibraryEditorOut)
-def set_library_profile(payload: LibraryProfileIn, db: DbSession, admin: AdminUser) -> LibraryEditorOut:
+def set_library_profile(payload: LibraryProfileIn, db: DbSession, admin: SettingsAdmin) -> LibraryEditorOut:
     """Replace the name, the hours and the library's time zone, and answer
     them as stored, with the closed days ahead a loan out is still due on, as
     the read does. **The one writer of the zone** (`fees.zone`), which fees,
@@ -97,8 +98,10 @@ def set_library_profile(payload: LibraryProfileIn, db: DbSession, admin: AdminUs
     (`OpeningHours.kept_from`), but they count toward the ceiling first: the
     editor never sends one, since every read leaves them out. A past one within
     it is kept, so an overdue fee still skips the day the library was closed.
-    `opening_hours: null` removes the table.
+    `opening_hours: null` removes the table. Each of the three moved is kept
+    in the staff action log by its name (`staff_log.settings_changed`).
     """
+    before = _stored_profile(db)
     settings_store.set_value(db, SettingKey.LIBRARY_NAME, payload.name)
     settings_store.set_value(db, SettingKey.LIBRARY_TIME_ZONE, payload.time_zone)
     hours = payload.opening_hours
@@ -107,7 +110,21 @@ def set_library_profile(payload: LibraryProfileIn, db: DbSession, admin: AdminUs
     else:
         kept = hours.kept_from(datetime.now(UTC).date())
         settings_store.set_json(db, SettingKey.OPENING_HOURS, kept.model_dump(mode="json"))
+    at = datetime.now(UTC).replace(tzinfo=None)
+    staff_log.settings_changed(db, before, _stored_profile(db), admin.id, at, with_values=False)
+    db.commit()
     return _editor(db, admin)
+
+
+def _stored_profile(db: Session) -> dict[str, object]:
+    """The rows the profile writes, as stored, for the staff action log to compare."""
+    # Each key named at its read, not looped: the pinned key guard in
+    # test_settings_store reads the key off the call and refuses one it cannot name.
+    return {
+        SettingKey.LIBRARY_NAME.value: settings_store.get_raw(db, SettingKey.LIBRARY_NAME),
+        SettingKey.LIBRARY_TIME_ZONE.value: settings_store.get_raw(db, SettingKey.LIBRARY_TIME_ZONE),
+        SettingKey.OPENING_HOURS.value: settings_store.get_raw(db, SettingKey.OPENING_HOURS),
+    }
 
 
 @router.get("/public", response_model=LibraryProfile)
@@ -133,7 +150,7 @@ def get_legal_pages(db: DbSession, _admin: AdminUser) -> LegalPages:
 
 
 @router.put("/legal", response_model=LegalPages)
-def set_legal_pages(payload: LegalPages, db: DbSession, _admin: AdminUser) -> LegalPages:
+def set_legal_pages(payload: LegalPages, db: DbSession, _admin: SettingsAdmin) -> LegalPages:
     """Replace the pages and the address whole, and answer them as stored.
 
     **422** for a link that is not an absolute http(s) URL, and for a text past

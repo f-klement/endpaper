@@ -1699,6 +1699,9 @@ class OverdueSender(StrEnum):
     #: The expiry notice of ticket 877: one patron told their registration ends
     #: soon. Kept out of the digest by `notifications._NOTICES` like the three above.
     EXPIRY = "expiry"
+    #: The automatic renewal digest of ticket 854: one mail per patron per run,
+    #: what renewed by itself and what did not. A notice of `_NOTICES` too.
+    AUTO_RENEWAL = "auto_renewal"
 
 
 class PatronBlockKind(StrEnum):
@@ -1711,8 +1714,9 @@ class PatronBlockKind(StrEnum):
 
     #: Placed by staff at the record, with a reason and an optional end date.
     MANUAL = "manual"
-    #: Days without borrowing for a late return (ticket 858, Q394). No door
-    #: writes one yet; the kind is here so that ticket adds no migration.
+    #: Days without borrowing for a late return (ticket 858, Q394), written at
+    #: a return, a late renewal or a declare lost by `circulation.suspend`
+    #: where the borrower's terms suspend (Q411, Q412).
     SUSPENSION = "suspension"
 
 
@@ -1745,6 +1749,8 @@ class PatronMessageKind(StrEnum):
     #: A printed overdue notice (ticket 876), logged when an admin marks its job
     #: printed: paper counts as mail here, so the list stays complete.
     OVERDUE_LETTER = "overdue_letter"
+    #: The automatic renewal digest (ticket 854), under its sender's value.
+    AUTO_RENEWAL = "auto_renewal"
 
 
 class OverdueNotifyReason(StrEnum):
@@ -2510,6 +2516,33 @@ class VocabularyLoadPhase(StrEnum):
     FAILED = "failed"
 
 
+class StaffAction(StrEnum):
+    """One kind of staff action the staff action log keeps (ticket 890, owner Q404).
+
+    `staff_log` is the one writer and `models.StaffActionEntry` the row.
+    **Behind `models.DegradingEnum` rather than a CHECK**, for `RosterAction`'s
+    reason: the set grows with what staff may change.
+    """
+
+    #: A due date typed on an open loan (`lending.redate`; owner, Q389).
+    DUE_DATE_EDITED = "due_date_edited"
+    #: A patron's record changed: a field, the card, the guarantor, the
+    #: registration renewed.
+    PATRON_EDITED = "patron_edited"
+    #: A patron erased (`patrons.erase`), from their record.
+    PATRON_ERASED = "patron_erased"
+    #: A patron registered, by an admin or a member at the desk (Q231).
+    PATRON_CREATED = "patron_created"
+    #: A patron's account closed, and any code still waiting withdrawn.
+    ACCOUNT_CLOSED = "account_closed"
+    #: A loan taken back by staff, naming the loan and never its borrower (Q406).
+    LOAN_RETURNED = "loan_returned"
+    #: A loan renewed by staff, its due date before and after (Q406).
+    LOAN_RENEWED = "loan_renewed"
+    #: A setting changed, by its name.
+    SETTING_CHANGED = "setting_changed"
+
+
 class RosterAction(StrEnum):
     """One change to this library's catalogue configuration, as the history records it.
 
@@ -2801,6 +2834,8 @@ class LoanDoor(StrEnum):
     SELF_SERVICE = "self_service"
     #: A stocktake that sighted a copy claimed returned, which returns its loan.
     STOCKTAKE = "stocktake"
+    #: The hourly run that renews a loan by itself before it falls due (ticket 854).
+    AUTOMATIC = "automatic"
 
 
 class BorrowerKind(StrEnum):
@@ -3127,6 +3162,8 @@ class Ticker(StrEnum):
     DUE_SOON = "due_soon"
     #: The expiry notice to patrons (`notifications.run_expiry_notices`).
     EXPIRY = "expiry"
+    #: The automatic renewal (`notifications.run_auto_renewals`, ticket 854).
+    AUTO_RENEWAL = "auto_renewal"
     #: The loan history prune.
     PRUNE = "prune"
     #: `patron_access.purge`.

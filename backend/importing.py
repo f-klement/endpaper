@@ -45,6 +45,7 @@ ISBN exists in this house.
 """
 
 import logging
+import re
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -60,6 +61,7 @@ from sqlalchemy.orm import Session, object_session
 import accession
 import book_columns
 import csv_import
+import digital_loans
 import evidence
 import logs
 import marc
@@ -71,9 +73,19 @@ import tags
 import tallies
 from catalogue import Heading, Link, Record
 from database import hold_book_ceilings
-from enums import OwnershipStatus, ReadStatus, RecordOrigin
+from enums import BookFormat, OwnershipStatus, ReadStatus, RecordOrigin, RecordSetLoadKind
 from errors import MetAnotherChange
-from models import BOOK_COLUMNS, MAX_ONLINE_LINKS_PER_BOOK, Book, Harvest, ImportBatch, Note, OnlineLink
+from models import (
+    BOOK_COLUMNS,
+    MAX_ONLINE_LINKS_PER_BOOK,
+    RECORD_SET_KEY_MAX,
+    Book,
+    Harvest,
+    ImportBatch,
+    Note,
+    OnlineLink,
+    RecordSetLoad,
+)
 from reading import Reading, Records
 from schemas import ImportResultOut
 from schemas.book import BookCreate, admits_a_container
@@ -1567,6 +1579,281 @@ def _fill_marc_gaps(book: Book, stored: Stored) -> bool:
     values = {attribute: getattr(stored, attribute) for attribute in _MARC_GAP_FIELDS}
     evidence.fill_gaps(book, values, withheld=withheld)
     return _kept_back(book, values, withheld)
+
+
+# ── Record sets ───────────────────────────────────────────────────────────────
+#
+# Ticket 896, phase 4: a vendor's set file applied to its set, a chunk at a time.
+# `record_sets.py` owns the load (its spool, its steps, its row); this owns what one
+# chunk writes, through the spine like every importer.
+
+
+class SetKeys:
+    """The Books of one record set, by their records' `001`, on the shelf and in the trash.
+
+    **Within the set and nowhere else**: no ISBN ladder, since matching across a set's
+    boundary is what keeping a set Book on its own instance forbids (owner Q330), and within
+    a set `001` is the vendor's own identity. `uq_books_record_set_key` makes each key one
+    Book, trashed included, so a re-licensed record restores the Book it was.
+
+    **Read through `Shelf`** as the admin running the load sees it, as `HarvestKeys` is.
+    """
+
+    __slots__ = ("_live", "_trashed")
+
+    def __init__(self, live: dict[str, int], trashed: dict[str, int]) -> None:
+        self._live = live
+        self._trashed = trashed
+
+    @classmethod
+    def of(cls, db: Session, viewer_id: int, record_set_id: int) -> SetKeys:
+        """Every Book of the set `viewer_id` sees, live and trashed."""
+        in_the_set = Book.record_set_id == record_set_id
+
+        def keyed(shelf: Shelf) -> dict[str, int]:
+            rows = shelf.where(in_the_set).select(Book.record_set_key, Book.id)
+            return dict(rows)
+
+        return cls(keyed(Shelf.seen_by(db, viewer_id)), keyed(Shelf.trashed_by(db, viewer_id)))
+
+    def answer(self, key: str) -> recognition.Answer:
+        """Which Book the record with this key is: `Seen`, `InTrash`, or `Unknown` to create."""
+        if key in self._live:
+            return recognition.Seen(self._live[key])
+        if key in self._trashed:
+            return recognition.InTrash(frozenset({self._trashed[key]}))
+        return recognition.Unknown()
+
+    def live(self, key: str, book_id: int) -> None:
+        """Key a Book this load created or restored as on the shelf."""
+        self._trashed.pop(key, None)
+        self._live[key] = book_id
+
+    def trashed(self, key: str) -> int | None:
+        """Move the live Book under `key` to the trash side, answering its id, or None."""
+        book_id = self._live.pop(key, None)
+        if book_id is not None:
+            self._trashed[key] = book_id
+        return book_id
+
+    def left_out(self, seen: set[str]) -> list[int]:
+        """The live Books whose key a full file did not name, or none where it named no key.
+
+        **A file that keeps nothing withdraws nothing by leaving out**: every record refused,
+        say for want of a `001`, is a broken file, not a vendor emptying its set, and sweeping
+        on it would trash the whole set.
+        """
+        if not seen:
+            return []
+        return [book_id for key, book_id in self._live.items() if key not in seen]
+
+
+#: A character no set key may hold: a C0 control or DEL.
+_CONTROL: Final = re.compile(r"[\x00-\x1f\x7f]")
+
+
+def usable_set_key(key: str) -> bool:
+    """Whether a record's `001` can key a set Book: it fits the column and holds no control
+    character. **A control character is refused because `record_sets` keeps a full load's
+    keys one per line between its steps**: a key holding a line break would come back as
+    two keys, and the sweep would withdraw the Book it names."""
+    return len(key) <= RECORD_SET_KEY_MAX and not _CONTROL.search(key)
+
+
+#: What a vendor's update overwrites on a set Book (owner Q327): every work fact a MARC record
+#: carries, the record's value or none, so a field the vendor dropped is dropped here too.
+#: `categories` and `google_books_id` are work facts no MARC record carries, so a load leaves
+#: them as they are rather than clearing what an enrichment found.
+_SET_OVERWRITES: Final = ("isbn", *_MARC_RECORD_FIELDS)
+
+#: How many Books one statement reads by id where a load reads many.
+_SET_BATCH: Final = 500
+
+
+class SetImport:
+    """One record set load's records applied to its set, a chunk per `apply`.
+
+    **What it creates is nobody's, public, `licensed` and on its own instance**, which
+    `ck_books_record_set_is_nobodys` and `ck_books_licensed_is_a_sets` hold in the database.
+    **What it matches it overwrites** (owner Q327), links included, and clears
+    `record_modified_here`: the record is the vendor's. **What it withdraws goes to the
+    trash** (owner Q328), through `digital_loans.trash`, the one writer of `deleted_at`.
+
+    Counts go onto the load row as they happen; `apply` never commits, so the caller commits
+    the chunk and its `position` together.
+    """
+
+    __slots__ = ("_db", "_keys", "_load", "_pending", "_viewer_id")
+
+    def __init__(self, db: Session, viewer_id: int, load: RecordSetLoad, keys: SetKeys) -> None:
+        self._db = db
+        self._viewer_id = viewer_id
+        self._load = load
+        self._keys = keys
+        #: Books withdrawn in this chunk and not yet trashed, by key: trashed together at
+        #: the chunk's end, or before a later record of the chunk names the same key.
+        self._pending: dict[str, Book] = {}
+
+    @classmethod
+    def for_load(cls, db: Session, viewer_id: int, load: RecordSetLoad) -> SetImport:
+        """`load`'s records, matched as `viewer_id` sees its set."""
+        return cls(db, viewer_id, load, SetKeys.of(db, viewer_id, load.record_set_id))
+
+    def apply(self, chunk: Sequence[marc.KeyedRecord]) -> set[str]:
+        """Apply one chunk, answering the keys it named that a full load must keep."""
+        tally = _Tally()
+        seen: set[str] = set()
+        with _a_vanished_match_met_another_change(self._db, self._viewer_id, tally):
+            for entry in chunk:
+                self._load.records_seen += 1
+                key = self._apply_one(entry, tally)
+                if key is not None:
+                    seen.add(key)
+            self._trash_pending()
+            self._db.flush()
+        return seen
+
+    def sweep(self, seen: set[str]) -> None:
+        """Withdraw every live Book of the set a full file left out. Never commits."""
+        left_out = self._keys.left_out(seen)
+        for start in range(0, len(left_out), _SET_BATCH):
+            ids = left_out[start : start + _SET_BATCH]
+            books = Shelf.seen_by(self._db, self._viewer_id).where(Book.id.in_(ids)).all()
+            self._load.withdrawn += len(books) - len(digital_loans.trash(self._db, books))
+        self._db.flush()
+
+    def _apply_one(self, entry: marc.KeyedRecord, tally: _Tally) -> str | None:
+        """One record: refused, withdrawn or settled. Answers its key where the file keeps it."""
+        key = entry.key
+        if key is None or not usable_set_key(key):
+            # Without a key a later load cannot find the record, so it would be created
+            # again on every load.
+            self._load.refused += 1
+            return None
+        if entry.withdrawn or self._load.kind == RecordSetLoadKind.DELETES:
+            self._withdraw(key)
+            return None
+        if entry.record is None:
+            # In the file, so a full load's sweep keeps its Book; unreadable, so nothing is written.
+            self._load.refused += 1
+            return key
+        self._settle(key, entry.record, entry.links, tally)
+        return key
+
+    def _settle(self, key: str, record: Record, links: Sequence[Link], tally: _Tally) -> None:
+        """A readable record created, or overwritten on the Book its key names."""
+        stored = stored_record(record)
+        answer, restored = self._answer(key)
+        created_before = tally.created
+        book = _settle_one(
+            answer,
+            tally,
+            load=lambda book_id: self._db.get_one(Book, book_id),
+            # The vendor's own title, which the admin loading the file already holds.
+            unmatched_title=stored.title or "",
+            create=lambda: self._create(stored, key),
+            fill_gaps=lambda matched: _overwrite(matched, stored),
+            create_missing=True,
+        )
+        if book is None:
+            return
+        changed = self._rewritten(book, record, links)
+        if tally.created > created_before:
+            self._load.added += 1
+        elif changed or restored:
+            self._load.updated += 1
+
+    def _answer(self, key: str) -> tuple[recognition.Answer, bool]:
+        """Which Book `key` names, a trashed one restored first, and whether it was.
+
+        A Book withdrawn earlier in the chunk is trashed first, so the record naming it
+        again restores it rather than finding it still live and then losing it.
+        """
+        if key in self._pending:
+            self._trash_pending()
+        answer = self._keys.answer(key)
+        if isinstance(answer, recognition.InTrash):
+            return self._restore(key, next(iter(answer.book_ids))), True
+        return answer, False
+
+    def _rewritten(self, book: Book, record: Record, links: Sequence[Link]) -> bool:
+        """A settled Book's links replaced and its headings confirmed, answering whether its
+        row, its instance or its links changed."""
+        changed = self._db.is_modified(book) or self._db.is_modified(book.instance)
+        changed = _replace_links(book, links) or changed
+        evidence.confirm_file_headings(book, record.headings, self._db)
+        return changed
+
+    def _restore(self, key: str, book_id: int) -> recognition.Seen:
+        """Put back the trashed Book a re-licensed record names, as `POST /{id}/restore` does."""
+        digital_loans.restore(self._db, self._db.get_one(Book, book_id))
+        self._keys.live(key, book_id)
+        return recognition.Seen(book_id)
+
+    def _withdraw(self, key: str) -> None:
+        """Mark the live Book under `key` for the trash, if there is one."""
+        book_id = self._keys.trashed(key)
+        if book_id is not None:
+            self._pending[key] = self._db.get_one(Book, book_id)
+
+    def _trash_pending(self) -> None:
+        """Trash the Books withdrawn so far in this chunk, counting each that went."""
+        books = list(self._pending.values())
+        self._pending.clear()
+        if books:
+            self._load.withdrawn += len(books) - len(digital_loans.trash(self._db, books))
+
+    def _create(self, stored: Stored, key: str) -> Book:
+        """A Book for a record the set does not hold yet: nobody's, public, licensed, an ebook.
+
+        Its own instance, as every new Book gets: a set record never shares one with the
+        library's own copy (owner Q330).
+        """
+        book = Book(
+            **{name: getattr(stored, name) for name in _MARC_RECORD_FIELDS},
+            isbn=stored.isbn,
+            added_by_user_id=None,
+            record_set_id=self._load.record_set_id,
+            record_set_key=key,
+            ownership=OwnershipStatus.LICENSED,
+            format=BookFormat.EBOOK,
+            record_origin=RecordOrigin.RECORD_SET,
+            record_modified_here=False,
+        )
+        self._db.add(book)
+        self._db.flush()
+        self._keys.live(key, book.id)
+        return book
+
+
+def _overwrite(book: Book, stored: Stored) -> None:
+    """Write the vendor's record over a set Book (owner Q327), each column only where it
+    differs, so a load of an unchanged file moves no datestamp."""
+    for name in _SET_OVERWRITES:
+        value = getattr(stored, name)
+        if getattr(book, name) != value:
+            setattr(book, name, value)
+    book.record_modified_here = False
+
+
+def _replace_links(book: Book, links: Sequence[Link]) -> bool:
+    """Replace a set Book's online links with its record's `856` fields, answering whether
+    anything changed.
+
+    **Replaced, never unioned** as `_keep_links` does: a vendor moving its platform must not
+    leave the dead URL beside the live one. Deduplicated and capped by `_links_to_add`.
+    **No ceiling lock**, which `_keep_links` takes against a merge carrying links onto the
+    same Book: a set Book is never merged (`folding.fold` refuses it), and its instance is
+    its own.
+    """
+    wanted = _links_to_add([], links)
+    held = [(row.url, row.label, row.relation) for row in book.online_links]
+    if held == [(link.url, link.label, link.relation) for link in wanted]:
+        return False
+    book.online_links = [
+        OnlineLink(url=link.url, label=link.label, relation=link.relation) for link in wanted
+    ]
+    return True
 
 
 # ── Copies ────────────────────────────────────────────────────────────────────

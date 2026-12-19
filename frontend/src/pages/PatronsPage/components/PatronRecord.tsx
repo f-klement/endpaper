@@ -449,6 +449,7 @@ const MESSAGE_KIND: Record<PatronMessageKind, MessageKey> = {
   [PatronMessageKind.pickup_ready]: "mailTexts.message.ready",
   [PatronMessageKind.pickup_lapsing]: "mailTexts.message.lapsing",
   [PatronMessageKind.due_soon]: "mailTexts.message.dueSoon",
+  [PatronMessageKind.auto_renewal]: "mailTexts.message.autoRenewal",
   [PatronMessageKind.expiry]: "mailTexts.message.expiry",
   [PatronMessageKind.contact_changed]:
     "patronRecord.messageKind.contactChanged",

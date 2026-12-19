@@ -121,6 +121,7 @@ from enums import (
     SettlementKind,
     SlipFormat,
     SlipLayout,
+    StaffAction,
     StationKind,
     SuggestionState,
     TagCategory,
@@ -2923,6 +2924,12 @@ class Patron(Base):
         Boolean, nullable=False, default=True, server_default="1"
     )
     wants_expiry_mail: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, server_default="1")
+    # Whether the automatic renewal may renew this patron's loans (ticket 854,
+    # Q393): on until the patron or the desk turns it off. Read only where
+    # their category's terms switch it on (`LoanRule.auto_renews`).
+    wants_auto_renewal: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True, server_default="1"
+    )
     # No `ondelete`, as `loans.loaned_to_patron_id`: `patrons.erase` clears it
     # on the children first, so a delete that skipped the erasure is refused
     # rather than leaving a child pointing at nobody.
@@ -3132,7 +3139,9 @@ class PatronBlock(Base):
     at the lend (`circulation.restriction`), so they end the moment the books
     come back or the money is paid, with nothing to lift.
 
-    * `reason`: why, for staff. Never on the patron's screen, and in the
+    * `reason`: why, for staff; a suspension's names the days late and the
+      due date and never the book (`circulation.SUSPENSION_LATE`), which the
+      record words. Never on the patron's screen, and in the
       admin's export of the patron, as a note is.
     * `message`: what the patron reads at sign in beside the block, or null
       for the plain line. The station and the counter screen never show it.
@@ -3693,6 +3702,11 @@ class Loan(Base):
     # When the due soon notice reached the patron (`notifications.due_soon_for_patrons`).
     # Null until then; a renewal after it makes the loan due soon again, once.
     due_soon_notified_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    # The due date the automatic renewal last tried this loan at (ticket 854,
+    # Q393): the date it had before the try, renewed or not. A loan is tried
+    # once per due date, so a refusal is mailed once and not every hour; a
+    # hand renewal or a redate gives it a date not yet tried.
+    auto_renewal_tried_for: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 
     book: Mapped[Book] = relationship("Book", back_populates="loans")
     loaned_to: Mapped[User | None] = relationship(
@@ -3704,35 +3718,55 @@ class Loan(Base):
     loaned_to_patron: Mapped[Patron | None] = relationship("Patron")
 
 
-class LoanDueEdit(Base):
-    """One due date staff typed on an open loan (ticket 857, owner Q384 and
-    Q389): when, the date it had (null for a loan due never), the date typed,
-    and who typed it. **Every edit is a row**, so a second edit keeps the
-    first for the staff action log (ticket 890) to fold in. Written by
-    `lending.redate` alone. **A renewal or a closed day move writes none**:
-    `due_to` is what staff typed, not what the loan is due now.
+#: The widest name of a field or a setting the staff action log keeps: a
+#: settings field is named for what it switches, and a settings request by its
+#: method and path, which runs past 64 (`staff_log.settings_route`).
+STAFF_FIELD_MAX: Final = 128
+#: The widest value the staff action log keeps on either side of a change: a
+#: date and time, an id or a switch, never free text (`staff_log`).
+STAFF_VALUE_MAX: Final = 32
 
-    **Cascade deleted with its loan**, by the database, so the retention
-    prune's and a purge's bulk DELETE take it with no step of their own. It
-    names no patron: a patron's erasure keeps the loan as the ledger and
-    this with it, and `by_user_id` names staff, as `loaned_by_user_id` does.
+
+class StaffActionEntry(Base):
+    """One staff action, or one field it changed, in the staff action log
+    (ticket 890, owner Q404): when, who, what kind, about which patron and
+    loan, and the field with its value before and after.
+
+    **One row per field changed**, so an edit of three fields is three rows
+    with one `at`; an action that changes no field, an erasure, is one row
+    with a null `field`. `before` and `after` are null where the field's value
+    is withheld (`staff_log.WITHHELD`: a name, a contact detail, a card
+    number) or was empty. Written by `staff_log` alone.
+
+    **The patron and the loan are named by id only, with no foreign key**
+    (owner Q404): an erasure or the loan retention deletes the row they name
+    and leaves this one, with no person in it, until `staff_log.prune`
+    deletes it after `staff_log.KEPT_DAYS`. `by_user_id` names staff, as
+    `loaned_by_user_id` does.
     """
 
-    __tablename__ = "loan_due_edits"
+    __tablename__ = "staff_actions"
+
+    __table_args__ = (
+        # Ids never reused, for `Pickup`'s reason.
+        {"sqlite_autoincrement": True},
+    )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
-    loan_id: Mapped[int] = mapped_column(
-        Integer,
-        ForeignKey("loans.id", name="fk_loan_due_edits_loan_id", ondelete="CASCADE"),
-        nullable=False,
-        index=True,
-    )
-    at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
-    due_from: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
-    due_to: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    # Naive UTC, as every timestamp here. Indexed for the prune and the page.
+    at: Mapped[datetime] = mapped_column(DateTime, nullable=False, index=True)
     by_user_id: Mapped[int] = mapped_column(
-        Integer, ForeignKey("users.id", name="fk_loan_due_edits_by_user_id"), nullable=False
+        Integer, ForeignKey("users.id", name="fk_staff_actions_by_user_id"), nullable=False, index=True
     )
+    #: `DegradingEnum`, so a kind a newer build recorded reads as None rather
+    #: than failing the log's page; nullable so the degrade has somewhere to
+    #: land, as `CatalogueRosterEvent.action` is.
+    action: Mapped[StaffAction | None] = mapped_column(DegradingEnum(StaffAction, 24), nullable=True)
+    patron_id: Mapped[int | None] = mapped_column(Integer, nullable=True, index=True)
+    loan_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    field: Mapped[str | None] = mapped_column(String(STAFF_FIELD_MAX), nullable=True)
+    before: Mapped[str | None] = mapped_column(String(STAFF_VALUE_MAX), nullable=True)
+    after: Mapped[str | None] = mapped_column(String(STAFF_VALUE_MAX), nullable=True)
 
 
 #: The most days a loan period may run, and the most renewals a rule may allow:
@@ -3745,6 +3779,15 @@ RETENTION_MAX_DAYS: Final = LOAN_PERIOD_MAX_DAYS * 10
 #: How many days a copy made ready waits on the counter where a rule names
 #: no other (owner, Q103 of ticket 825).
 PICKUP_HOLD_DEFAULT_DAYS: Final = 7
+#: A suspension is off (both null) or whole: so many days per day late and a
+#: cap, each at least one. A rate with no cap is refused, since Q394 caps it.
+#: **Each IS NOT NULL is load bearing**: a CHECK passes on NULL, and `NULL >= 1`
+#: is NULL, so without them a rate with no cap would be stored.
+LOAN_RULE_SUSPENSION_SQL: Final = (
+    "(suspension_days_per_late_day IS NULL AND suspension_max_days IS NULL) "
+    "OR (suspension_days_per_late_day IS NOT NULL AND suspension_max_days IS NOT NULL "
+    "AND suspension_days_per_late_day >= 1 AND suspension_max_days >= 1)"
+)
 
 
 class LoanRule(Base):
@@ -3796,6 +3839,18 @@ class LoanRule(Base):
       default. **The borrower half, and null on every row naming a
       collection** (`ck_loan_rules_shelf_sets_no_overdue_block`), as a limit
       is. `circulation.restriction`.
+    * `suspension_days_per_late_day`, `suspension_max_days`: a late return
+      earns this many days without borrowing for each day late, at most the
+      second, **instead of an overdue fee** (owner, Q394 of ticket 858): a
+      category suspends or charges, never both. Both null is off, the
+      default; one without the other is refused (`ck_loan_rules_suspension`).
+      **The borrower half, and null on every row naming a collection**
+      (`ck_loan_rules_shelf_sets_no_suspension`). `circulation.suspend`.
+    * `auto_renews`: whether this category's loans renew by themselves before
+      they fall due (owner, Q393 of ticket 854). Off, the default. **The
+      borrower half**, like the limits: a row naming a collection carries one
+      that nothing reads, and its terms screen sends none.
+      `circulation.renew_by_itself`.
     """
 
     __tablename__ = "loan_rules"
@@ -3845,6 +3900,11 @@ class LoanRule(Base):
             "collection_id IS NULL OR overdue_block_at IS NULL",
             name="ck_loan_rules_shelf_sets_no_overdue_block",
         ),
+        CheckConstraint(LOAN_RULE_SUSPENSION_SQL, name="ck_loan_rules_suspension"),
+        CheckConstraint(
+            "collection_id IS NULL OR suspension_days_per_late_day IS NULL",
+            name="ck_loan_rules_shelf_sets_no_suspension",
+        ),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
@@ -3865,6 +3925,9 @@ class LoanRule(Base):
     renew_not_before_days: Mapped[int | None] = mapped_column(Integer, nullable=True)
     hard_due_on: Mapped[date | None] = mapped_column(Date, nullable=True)
     overdue_block_at: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    suspension_days_per_late_day: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    suspension_max_days: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    auto_renews: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="0")
 
 
 #: A free rule carries nothing but its key; a charging rule carries an amount,

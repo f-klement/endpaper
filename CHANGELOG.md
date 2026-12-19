@@ -54,6 +54,12 @@
 - An admin can switch on the patron lifecycle: a patron the library has not seen for 24 months is locked, at 30 anonymised and at 36 deleted, each period adjustable, skipping anyone with a loan out, a fee owing, a pickup or hold waiting or a child still in use; switching it on or shortening a stage shows how many patrons each stage would take and asks to confirm, and an admin can unlock a locked patron.
 - A copy carries an alert and a line of accompanying materials, shown with it at every desk scan, a station's included, and on the book page's lend and return; lending a copy marked damaged asks once for confirmation, of whoever hands it over.
 - The desk can date a return to an earlier day, up to seven days back: book drop mode dates every return to the last open day, or another day picked, so a book dropped in over a closed weekend owes no late fee for it; a self service station cannot date a return.
+- On SQLite, a step a failed operation rolls back is now undone even when its savepoint had been released; it used to stay committed.
+- A patron category can suspend borrowing for a number of days per day late, up to a cap, instead of charging an overdue fee; a late renewal, or a later due date typed on a late loan, suspends for the days late so far, and declaring a copy lost suspends for the cap.
+- In library mode, a patron category can renew its loans by themselves the day before they fall due, unless a hold, the renewal limit, the hard due date, an expired card, a locked patron, a block or fees stand in the way; a patron may opt out on their card or at the desk, and each run mails them one digest of what renewed and what did not.
+- A staff action log on the lending settings page: who registered, changed or closed a patron's record, who took back, renewed or redated a loan, and who changed a setting, and when, kept for twelve months.
+- In library mode, an admin can load a vendor's record set file, ISO 2709 or MARCXML up to 256 MiB and 250,000 records, uploaded or read from a mounted folder, through the API in steps a client continues; the screen is to come.
+- An admin imports patrons from a CSV exported by another library system, Koha's included, picking in the dialog, in library mode, the category each category code in the file stands for; a row whose card number is taken, withdrawn or repeated, whose code was given no category, or which the registration form would refuse, is listed by row in the report and the rest imports. The import sends no mail and opens no account.
 
 ## v0.23.0
 

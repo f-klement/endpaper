@@ -24,7 +24,7 @@ from sqlalchemy.orm import Session
 import patron_access
 import settings_store
 from accounts import now
-from auth import request_is_https, require_admin
+from auth import SettingsAdmin, request_is_https, require_admin
 from dependencies import DbSession, RowId, library_mode_only
 from enums import SettingKey
 from ratelimit import (
@@ -149,7 +149,9 @@ def get_patron_validation(db: DbSession) -> PatronValidationOut:
 
 
 @router.put("", response_model=PatronValidationOut)
-def set_patron_validation(payload: PatronValidationIn, db: DbSession) -> PatronValidationOut:
+def set_patron_validation(
+    payload: PatronValidationIn, db: DbSession, _admin: SettingsAdmin
+) -> PatronValidationOut:
     """Switch the HTTP door, SIP2 or both on or off, and answer them as stored.
 
     A switch left out of the body is left as stored. On with no caller is

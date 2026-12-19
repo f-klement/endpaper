@@ -8,11 +8,12 @@ from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 import pytest
+from sqlalchemy import func, select
 
 import fees
 import settings_store
-from enums import SettingKey
-from models import Book, Loan
+from enums import SettingKey, StaffAction
+from models import Book, Loan, StaffActionEntry
 from ratelimit import PUBLIC_CATALOGUE_LIMIT
 from schemas.library import LIBRARY_NAME_MAX
 
@@ -252,3 +253,20 @@ class TestAnybodyReadsTheLegalPagesInLibraryMode:
         for _ in range(PUBLIC_CATALOGUE_LIMIT.max_attempts):
             assert client.get("/api/library/legal/public").status_code == 200
         assert client.get("/api/library/legal/public").status_code == 429
+
+
+class TestAProfileChangeIsLogged:
+    """Owner Q406: each part of the profile moved is in the staff action log by
+    its name; the name and the hours are free text, so never their values."""
+
+    def test_the_name_moved_is_logged_by_name_alone_and_the_unmoved_parts_not_at_all(self, client, admin, db):
+        put(client, admin["headers"], profile())
+        earlier = db.scalar(select(func.count()).select_from(StaffActionEntry))
+
+        res = put(client, admin["headers"], profile(name="Gemeindebibliothek"))
+
+        assert res.status_code == 200, res.text
+        db.expire_all()
+        rows = db.scalars(select(StaffActionEntry).order_by(StaffActionEntry.id).offset(earlier))
+        logged = [(row.action, row.field, row.before, row.after) for row in rows]
+        assert logged == [(StaffAction.SETTING_CHANGED, SettingKey.LIBRARY_NAME.value, None, None)]

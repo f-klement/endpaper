@@ -253,7 +253,9 @@ export const getUpdateSettingsUrl = () => {
  *
  * Only fields actually present are written. That is what lets the admin form
  * submit without the API key: the browser never received the real value, so
- * sending the field back would blank it.
+ * sending the field back would blank it. Each field it moves is kept in the
+ * staff action log by its name and never its value, which may be a secret
+ * (`_log_the_settings`).
  *
  * **Switching the patron lifecycle on, or shortening a stage while it is
  * on, is refused with a 409 carrying `code: lifecycle_unconfirmed`, the
@@ -328,7 +330,9 @@ export type UpdateSettingsMutationVariables = { data: SettingsUpdate };
  *
  * Only fields actually present are written. That is what lets the admin form
  * submit without the API key: the browser never received the real value, so
- * sending the field back would blank it.
+ * sending the field back would blank it. Each field it moves is kept in the
+ * staff action log by its name and never its value, which may be a secret
+ * (`_log_the_settings`).
  *
  * **Switching the patron lifecycle on, or shortening a stage while it is
  * on, is refused with a 409 carrying `code: lifecycle_unconfirmed`, the

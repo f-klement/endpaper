@@ -39,6 +39,7 @@ import * as publicCatalogue from "../../src/api/generated/endpoints/public/publi
 import * as purchaseSuggestions from "../../src/api/generated/endpoints/purchase-suggestions/purchase-suggestions";
 import * as readwise from "../../src/api/generated/endpoints/readwise/readwise";
 import * as recordReports from "../../src/api/generated/endpoints/record-reports/record-reports";
+import * as recordSets from "../../src/api/generated/endpoints/record-sets/record-sets";
 import * as settings from "../../src/api/generated/endpoints/settings/settings";
 import * as stations from "../../src/api/generated/endpoints/stations/stations";
 import * as statistics from "../../src/api/generated/endpoints/statistics/statistics";
@@ -242,6 +243,9 @@ const KEYS: Record<string, readonly unknown[]> = {
   // The admin's patron register. Under `/api/patrons`, so a catalogue write
   // leaves it; only its own routes write a patron.
   searchPatrons: patrons.getSearchPatronsQueryKey({ q: "pat" }),
+  // Who did what to a patron, a loan or a setting, admin only. Under
+  // `/api/patrons`, so a catalogue write leaves it.
+  staffActions: patrons.getStaffActionsQueryKey(),
   // A signed in patron's own first name and password date. Under
   // `/api/patron`, so a catalogue write leaves it. Read by `usePatron`, which
   // removes it whenever the patron's token goes, by any path.
@@ -592,6 +596,13 @@ const KEYS: Record<string, readonly unknown[]> = {
   // drops it (`usePurchaseSuggestions`), and the page asks again on mount.
   listPurchaseSuggestions:
     purchaseSuggestions.getListPurchaseSuggestionsQueryKey(),
+  // A library's vendor record sets, one set's loads, and the files in the
+  // record set folder, admin only. Under `/api/record-sets`, so a catalogue
+  // write leaves them; no page reads them yet, and the screen that will is
+  // where their writes are placed.
+  listRecordSets: recordSets.getListRecordSetsQueryKey(),
+  listRecordSetLoads: recordSets.getListRecordSetLoadsQueryKey(1),
+  recordSetFolder: recordSets.getRecordSetFolderQueryKey(),
 };
 
 /**
@@ -880,6 +891,7 @@ describe("the catalogue is everything derived from the books table", () => {
       "listEmails",
       "listTestAccounts",
       "searchPatrons",
+      "staffActions",
       "findPatrons",
       "getPatron",
       "getPatronRecord",

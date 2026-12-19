@@ -311,6 +311,10 @@ function PatronMailBlock({
         onSave={onSave}
         health={health[OverdueSender.due_soon]}
       />
+      {/* The automatic renewal's digest (ticket 854) has no switch here: a
+          patron category's terms are its switch, and the server keeps its
+          record only while some terms renew by themselves. */}
+      <AutoRenewalMailLine health={health[OverdueSender.auto_renewal]} />
       <ExpiryMailToggle
         settings={settings}
         isSaving={isSaving}
@@ -429,6 +433,22 @@ function ExpiryMailToggle({
         disabled={isSaving}
         onChange={(checked) => onSave({ expiry_patron_mail_enabled: checked })}
       />
+      <SenderHealthLine health={health} />
+    </>
+  );
+}
+
+/**
+ * The automatic renewal digest's record, named, since no switch above it says
+ * which mail it is about. Nothing while the server sends no record.
+ */
+function AutoRenewalMailLine({ health }: { health: SenderHealth | undefined }) {
+  const { t } = useTranslation();
+
+  if (health === undefined) return null;
+  return (
+    <>
+      <p className={HINT_CLASS}>{t("settings.overdueSenderAutoRenewal")}</p>
       <SenderHealthLine health={health} />
     </>
   );

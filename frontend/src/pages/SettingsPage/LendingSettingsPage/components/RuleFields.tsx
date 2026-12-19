@@ -72,11 +72,13 @@ interface Boxes {
   requests: string;
   hardDue: string;
   overdueBlock: string;
+  suspendRate: string;
+  suspendCap: string;
 }
 
 /**
  * The boxes as the server takes them: the item half, and the borrower half's
- * two limits, hard due date and overdue block.
+ * two limits, hard due date, overdue block and automatic renewal.
  */
 interface Read {
   item: ShelfTermsIn;
@@ -84,6 +86,9 @@ interface Read {
   requests: number | null;
   hardDue: string | null;
   overdueBlock: number | null;
+  suspendRate: number | null;
+  suspendCap: number | null;
+  autoRenews: boolean;
 }
 
 /** A box as a whole number of at least `least`, null when blank, undefined when neither. */
@@ -101,15 +106,28 @@ function readCount(text: string, least: number): number | null | undefined {
  * block as off. The date box hands over a full date or nothing, so it needs
  * no reading.
  */
-function readBoxes(boxes: Boxes): Read | null {
+function readBoxes(boxes: Boxes, autoRenews: boolean): Read | null {
   const period = readCount(boxes.period, 1);
   const renewals = readCount(boxes.renewals, 0);
   const wait = readCount(boxes.wait, 1);
   const limit = readCount(boxes.limit, 1);
   const requests = readCount(boxes.requests, 1);
   const overdueBlock = readCount(boxes.overdueBlock, 1);
-  const counts = [period, renewals, wait, limit, requests, overdueBlock];
-  if (counts.includes(undefined)) return null;
+  const suspendRate = readCount(boxes.suspendRate, 1);
+  const suspendCap = readCount(boxes.suspendCap, 1);
+  const counts = [
+    period,
+    renewals,
+    wait,
+    limit,
+    requests,
+    overdueBlock,
+    suspendRate,
+    suspendCap,
+  ];
+  if (counts.includes(undefined) || halfASuspension(suspendRate, suspendCap)) {
+    return null;
+  }
   return {
     item: {
       loan_period_days: settled(period),
@@ -120,7 +138,21 @@ function readBoxes(boxes: Boxes): Read | null {
     requests: settled(requests),
     hardDue: boxes.hardDue === "" ? null : boxes.hardDue,
     overdueBlock: settled(overdueBlock),
+    suspendRate: settled(suspendRate),
+    suspendCap: settled(suspendCap),
+    autoRenews,
   };
+}
+
+/**
+ * Whether one of the suspension's two boxes is filled and the other blank:
+ * the server takes the days per day late and their cap together or neither.
+ */
+function halfASuspension(
+  rate: number | null | undefined,
+  cap: number | null | undefined,
+): boolean {
+  return (rate === null) !== (cap === null);
 }
 
 /** A box already read as sound: its count, or null where it was blank. */
@@ -140,9 +172,9 @@ function hasPassed(day: string): boolean {
 /**
  * The item half's boxes (period, renewals, the wait before a renewal), and the
  * borrower half's (two limits, the hard due date, the overdue count that
- * blocks) where `withBorrower`, started from `rule` and saved whole once every
- * box reads. One home for how a box is read, so the terms per category and
- * per collection cannot read one apart.
+ * blocks, the automatic renewal) where `withBorrower`, started from `rule` and
+ * saved whole once every box reads. One home for how a box is read, so the
+ * terms per category and per collection cannot read one apart.
  */
 function TermsBoxes({
   rule,
@@ -156,6 +188,9 @@ function TermsBoxes({
     max_open_requests?: number | null;
     hard_due_on?: string | null;
     overdue_block_at?: number | null;
+    suspension_days_per_late_day?: number | null;
+    suspension_max_days?: number | null;
+    auto_renews?: boolean;
   };
   withBorrower: boolean;
   isSaving: boolean;
@@ -171,13 +206,16 @@ function TermsBoxes({
     requests: asText(rule.max_open_requests),
     hardDue: rule.hard_due_on ?? "",
     overdueBlock: asText(rule.overdue_block_at),
+    suspendRate: asText(rule.suspension_days_per_late_day),
+    suspendCap: asText(rule.suspension_max_days),
   });
+  const [autoRenews, setAutoRenews] = useState(rule.auto_renews ?? false);
   const [unreadable, setUnreadable] = useState(false);
   const box = (name: keyof Boxes) => (value: string) =>
     setBoxes({ ...boxes, [name]: value });
 
   function save() {
-    const read = readBoxes(boxes);
+    const read = readBoxes(boxes, autoRenews);
     setUnreadable(read === null);
     if (read !== null) onSave(read);
   }
@@ -221,6 +259,23 @@ function TermsBoxes({
             onChange={box("overdueBlock")}
             min={1}
           />
+          <NumberField
+            label={t("settings.circulation.suspendRate")}
+            value={boxes.suspendRate}
+            onChange={box("suspendRate")}
+            min={1}
+          />
+          <NumberField
+            label={t("settings.circulation.suspendCap")}
+            value={boxes.suspendCap}
+            onChange={box("suspendCap")}
+            min={1}
+          />
+          {boxes.suspendRate.trim() !== "" && (
+            <p className="text-sm text-paper-600 dark:text-paper-400">
+              {t("settings.circulation.suspendsInstead")}
+            </p>
+          )}
           <label className="block">
             <span className="text-sm">{t("settings.circulation.hardDue")}</span>
             <input
@@ -235,6 +290,15 @@ function TermsBoxes({
               {t("settings.circulation.hardDuePassed")}
             </p>
           )}
+          <label className="flex items-start gap-2 text-sm">
+            <input
+              type="checkbox"
+              checked={autoRenews}
+              onChange={(event) => setAutoRenews(event.target.checked)}
+              className="mt-0.5"
+            />
+            <span>{t("settings.circulation.autoRenews")}</span>
+          </label>
         </>
       )}
       <Button disabled={isSaving} onClick={save}>
@@ -273,13 +337,25 @@ export default function RuleFields({
       withBorrower
       isSaving={isSaving}
       saveLabel={saveLabel}
-      onSave={({ item, limit, requests, hardDue, overdueBlock }) =>
+      onSave={({
+        item,
+        limit,
+        requests,
+        hardDue,
+        overdueBlock,
+        suspendRate,
+        suspendCap,
+        autoRenews,
+      }) =>
         onSave({
           ...item,
           max_concurrent_loans: limit,
           max_open_requests: requests,
           hard_due_on: hardDue,
           overdue_block_at: overdueBlock,
+          suspension_days_per_late_day: suspendRate,
+          suspension_max_days: suspendCap,
+          auto_renews: autoRenews,
           pickup_hold_days: rule.pickup_hold_days,
         })
       }

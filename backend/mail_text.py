@@ -107,6 +107,25 @@ ENGLISH: Final[Mapping[str, str]] = {
     "expiry.intro": "Your registration with the library ends on {date}.",
     "expiry.ask": "To renew it, please ask at the desk.",
     "expiry.closing": "",
+    "autoRenewal.subject.one": "Renewal of {count} book you borrowed",
+    "autoRenewal.subject.other": "Renewal of {count} books you borrowed",
+    "autoRenewal.intro.one": "The library renewed this book you borrowed before it falls due, or tried to:",
+    "autoRenewal.intro.other": (
+        "The library renewed these books you borrowed before they fall due, or tried to:"
+    ),
+    "autoRenewal.renewed": "{title}: renewed, now due {due}",
+    "autoRenewal.wanted": "{title}: not renewed, as someone is waiting for it; due {due}",
+    "autoRenewal.exhausted": "{title}: not renewed, as it was renewed as often as allowed; due {due}",
+    "autoRenewal.hardDue": "{title}: not renewed, as the loan period ends; due {due}",
+    "autoRenewal.blocked": "{title}: not renewed, please see the desk; due {due}",
+    "autoRenewal.expired": "{title}: not renewed, as the library registration has ended; due {due}",
+    "autoRenewal.locked": (
+        "{title}: not renewed, as the library account is locked, please see the desk; due {due}"
+    ),
+    "autoRenewal.refused": "{title}: not renewed; due {due}",
+    "autoRenewal.ask.one": "Please bring the book not renewed back by its date.",
+    "autoRenewal.ask.other": "Please bring back each book not renewed by its date.",
+    "autoRenewal.closing": "",
     "verify.subject": "Confirm your address",
     "verify.body": (
         "Someone asked to confirm this address for the account {username}.\n\n"
@@ -397,6 +416,30 @@ GERMAN: Final[Mapping[str, str]] = {
     "expiry.intro": "Die Anmeldung bei der Bibliothek läuft am {date} ab.",
     "expiry.ask": "Zum Verlängern bitte an der Ausleihe melden.",
     "expiry.closing": "",
+    "autoRenewal.subject.one": "Verlängerung von {count} ausgeliehenem Buch",
+    "autoRenewal.subject.other": "Verlängerung von {count} ausgeliehenen Büchern",
+    "autoRenewal.intro.one": (
+        "Die Bibliothek hat dieses ausgeliehene Buch vor dem Fälligkeitstag verlängert oder es versucht:"
+    ),
+    "autoRenewal.intro.other": (
+        "Die Bibliothek hat diese ausgeliehenen Bücher vor dem Fälligkeitstag verlängert oder es versucht:"
+    ),
+    "autoRenewal.renewed": "{title}: verlängert, jetzt fällig am {due}",
+    "autoRenewal.wanted": "{title}: nicht verlängert, da jemand darauf wartet; fällig am {due}",
+    "autoRenewal.exhausted": "{title}: nicht verlängert, da so oft wie erlaubt verlängert; fällig am {due}",
+    "autoRenewal.hardDue": "{title}: nicht verlängert, da die Leihfrist endet; fällig am {due}",
+    "autoRenewal.blocked": "{title}: nicht verlängert, bitte an der Ausleihe melden; fällig am {due}",
+    "autoRenewal.expired": (
+        "{title}: nicht verlängert, da die Anmeldung bei der Bibliothek abgelaufen ist; fällig am {due}"
+    ),
+    "autoRenewal.locked": (
+        "{title}: nicht verlängert, da das Konto bei der Bibliothek gesperrt ist, "
+        "bitte an der Ausleihe melden; fällig am {due}"
+    ),
+    "autoRenewal.refused": "{title}: nicht verlängert; fällig am {due}",
+    "autoRenewal.ask.one": "Bitte das nicht verlängerte Buch bis zu seinem Tag zurückbringen.",
+    "autoRenewal.ask.other": "Bitte jedes nicht verlängerte Buch bis zu seinem Tag zurückbringen.",
+    "autoRenewal.closing": "",
     "verify.subject": "Adresse bestätigen",
     "verify.body": (
         "Für das Konto {username} wurde angefragt, diese Adresse zu bestätigen.\n\n"
@@ -812,6 +855,22 @@ MESSAGES: Final[Mapping[str, Message]] = {
     "ready": _notice("ready", shared=frozenset({"ready.entry"})),
     "lapsing": _notice("lapsing", shared=frozenset({"ready.entry"})),
     "dueSoon": _notice("dueSoon", own=frozenset({"dueSoon.entry"})),
+    # What the automatic renewal did, one line per loan (ticket 854).
+    "autoRenewal": _notice(
+        "autoRenewal",
+        own=frozenset(
+            {
+                "autoRenewal.renewed",
+                "autoRenewal.wanted",
+                "autoRenewal.exhausted",
+                "autoRenewal.hardDue",
+                "autoRenewal.blocked",
+                "autoRenewal.expired",
+                "autoRenewal.locked",
+                "autoRenewal.refused",
+            }
+        ),
+    ),
     # A patron's registration nearing its end (ticket 877).
     "expiry": Message(
         keys=frozenset({"expiry.subject", "expiry.intro", "expiry.ask", "expiry.closing"}),

@@ -473,6 +473,7 @@ const MAILS: readonly { field: keyof PatronNotices; label: MessageKey }[] = [
   { field: "wants_pickup_mail", label: "patrons.mails.pickup" },
   { field: "wants_due_soon_mail", label: "patrons.mails.dueSoon" },
   { field: "wants_expiry_mail", label: "patrons.mails.expiry" },
+  { field: "wants_auto_renewal", label: "patrons.mails.autoRenewal" },
 ];
 
 /** The courtesy mail boxes, where the form offers them: on an edit. */

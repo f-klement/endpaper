@@ -385,7 +385,7 @@ class TestWhatCountsAsTheLibrarySeeingThem:
         patron = _patron(db, "C1", LONG_AGO)
         _open_loan(db, patron)
         loan = db.scalars(select(Loan).where(Loan.loaned_to_patron_id == patron)).one()
-        lending.give_back(db, loan, self.SEEN_AT, LoanDoor.DESK)
+        lending.give_back(db, loan, self.SEEN_AT, LoanDoor.DESK, by_user_id=_desk_user(db, "returns").id)
         db.commit()
 
         _run(db)

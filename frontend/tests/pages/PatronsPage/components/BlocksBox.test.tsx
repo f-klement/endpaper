@@ -69,6 +69,58 @@ describe("BlocksBox", () => {
     expect(screen.getByText(/^desk, /)).toBeInTheDocument();
   });
 
+  it("labels a suspension as one, with its reach", () => {
+    renderBlocks([
+      block({
+        kind: "suspension",
+        reason: "Days late: 5. Due: 2027-01-20.",
+        message: null,
+        placed_by: null,
+      }),
+    ]);
+
+    const through = numericDate("2027-01-31", Locale.en);
+    expect(
+      screen.getByText(`Suspension, through ${through}`),
+    ).toBeInTheDocument();
+  });
+
+  it("words a suspension's days late and due date, and a declare lost's, in the viewer's language", () => {
+    renderBlocks([
+      block({
+        id: 1,
+        kind: "suspension",
+        reason: "Days late: 5. Due: 2027-01-20.",
+        message: null,
+        placed_by: null,
+      }),
+      block({
+        id: 2,
+        kind: "suspension",
+        reason: "Declared lost.",
+        message: null,
+        placed_by: null,
+      }),
+    ]);
+
+    const due = numericDate("2027-01-20", Locale.en);
+    expect(screen.getByText(`Days late: 5, due ${due}`)).toBeInTheDocument();
+    expect(screen.getByText("Declared lost")).toBeInTheDocument();
+  });
+
+  it("shows a suspension's reason in neither shape as written", () => {
+    renderBlocks([
+      block({
+        kind: "suspension",
+        reason: "Restored by hand",
+        message: null,
+        placed_by: null,
+      }),
+    ]);
+
+    expect(screen.getByText("Restored by hand")).toBeInTheDocument();
+  });
+
   it("says the block in force until its last day", () => {
     renderBlocks([block()], {
       kind: "manual",

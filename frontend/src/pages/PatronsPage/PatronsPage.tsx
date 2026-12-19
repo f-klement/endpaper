@@ -22,6 +22,7 @@ import { BLANK_DRAFT, draftOf, patronFullName, patronListName } from "../types";
 import BatchEditDialog from "./components/BatchEditDialog";
 import CardDialog from "./components/CardDialog";
 import DeskSearch from "./components/DeskSearch";
+import ImportPatronsDialog from "./components/ImportPatronsDialog";
 import InviteSlip from "./components/InviteSlip";
 import PatronRecord from "./components/PatronRecord";
 import PatronRow from "./components/PatronRow";
@@ -136,6 +137,7 @@ function Register() {
   const [saved, setSaved] = useState<PatronUpdatedOut | null>(null);
   const [batching, setBatching] = useState(false);
   const [batched, setBatched] = useState<PatronBatchOut | null>(null);
+  const [importing, setImporting] = useState(false);
   const search = usePatronSearch(term);
   const writes = usePatronWrites();
   const account = usePatronAccount();
@@ -166,9 +168,18 @@ function Register() {
         icon="user"
         title={t("patrons.title")}
         actions={
-          <Button size="sm" onClick={() => open({ kind: "new" })}>
-            {t("patrons.new")}
-          </Button>
+          <>
+            <Button
+              size="sm"
+              variant="secondary"
+              onClick={() => setImporting(true)}
+            >
+              {t("patrons.import.open")}
+            </Button>
+            <Button size="sm" onClick={() => open({ kind: "new" })}>
+              {t("patrons.new")}
+            </Button>
+          </>
         }
       />
 
@@ -247,6 +258,8 @@ function Register() {
       {account.slip !== null && (
         <InviteSlip slip={account.slip} onClose={account.dropSlip} />
       )}
+
+      {importing && <ImportPatronsDialog onClose={() => setImporting(false)} />}
     </Page>
   );
 }
@@ -557,6 +570,7 @@ function OpenForm({
         wants_pickup_mail: patron.wants_pickup_mail ?? true,
         wants_due_soon_mail: patron.wants_due_soon_mail ?? true,
         wants_expiry_mail: patron.wants_expiry_mail ?? true,
+        wants_auto_renewal: patron.wants_auto_renewal ?? true,
       }}
       onSubmit={(body) =>
         writes.update(patron, body, (saved) => {

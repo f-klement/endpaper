@@ -17,6 +17,7 @@ at each door, where `tests/test_house_rules.py` requires it and its suppression 
 """
 
 import re
+from collections.abc import Iterable, Iterator
 from typing import Final
 from xml.etree import ElementTree
 
@@ -372,3 +373,44 @@ def fed(parser: ElementTree.XMLParser, content: str | bytes) -> ElementTree.Elem
         target.handed(len(chunk))
         parser.feed(chunk)
     return parser.close()
+
+
+#: How much of the previous part a streamed document's prescan reads again, in bytes.
+#:
+#: **So a construct cut by a part boundary is still seen whole**: the longest namespace
+#: declaration refused is `MAX_NAMESPACE` bytes and a crowded tag of `MAX_ATTRIBUTES` short
+#: attributes a few hundred, so a tag longer than this that a boundary cuts reaches expat
+#: unscanned. That costs only the cheapness of the refusal: expat still builds through
+#: `DepthBoundedTree`, which refuses every name and attribute bound by count.
+STREAM_OVERLAP: Final = 64 * 1024
+
+
+def fed_parts(parser: ElementTree.XMLParser, parts: Iterable[bytes]) -> Iterator[None]:
+    """`fed` over a document too large to hold, handed over one part at a time.
+
+    **Yields after each part**, so the caller takes what the target finished before the next
+    part grows the tree: a record set file is up to 256 MiB, and its records are cut from
+    the tree as they end (`marc._RecordCutter`). Closes the parser after the last part and
+    yields once more. Each part is prescanned for `fed`'s two refusals with the previous
+    part's last `STREAM_OVERLAP` bytes before it, and fed `PARSE_CHUNK` at a time.
+
+    Raises `TypeError` for `fed`'s reason when the target is not a `DepthBoundedTree`.
+    """
+    target = parser.target
+    if not isinstance(target, DepthBoundedTree):
+        raise TypeError(f"fed_parts builds through a DepthBoundedTree, not {type(target).__name__}")
+    tail = b""
+    for part in parts:
+        window = tail + part
+        if _declares_a_long_namespace(window):
+            raise ElementTree.ParseError(_TOO_LONG)
+        if _carries_a_crowded_tag(window):
+            raise ElementTree.ParseError(_TOO_MANY_ATTRIBUTES)
+        tail = window[-STREAM_OVERLAP:]
+        for offset in range(0, len(part), PARSE_CHUNK):
+            chunk = part[offset : offset + PARSE_CHUNK]
+            target.handed(len(chunk))
+            parser.feed(chunk)
+        yield
+    parser.close()
+    yield

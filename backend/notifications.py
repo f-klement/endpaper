@@ -46,6 +46,8 @@ import traceback
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta, tzinfo
+from itertools import groupby
+from operator import itemgetter
 from types import MappingProxyType
 from typing import Any, Final, Literal, TypeIs, assert_never, get_args
 from urllib.parse import urlparse
@@ -838,7 +840,8 @@ async def _page(
 
 
 #: Which setting switches each sender on. One table, so "is this on" is asked
-#: the same way for all three and adding a fourth is one line.
+#: the same way for all of them and adding one is one line; the automatic
+#: renewal digest alone has none (`_switched_on`).
 _ENABLED_KEY: Final[dict[OverdueSender, SettingKey]] = {
     OverdueSender.IN_APP: SettingKey.OVERDUE_IN_APP_ENABLED,
     OverdueSender.WEBHOOK: SettingKey.OVERDUE_WEBHOOK_ENABLED,
@@ -852,7 +855,7 @@ _ENABLED_KEY: Final[dict[OverdueSender, SettingKey]] = {
     OverdueSender.EXPIRY: SettingKey.EXPIRY_PATRON_MAIL_ENABLED,
 }
 
-#: The patron notices of ticket 845 and 877: senders for their health row and their
+#: The patron notices of tickets 845, 877 and 854: senders for their health row and their
 #: tally (owner, Q253), and each its own pass on the tick. **Never a channel of
 #: the digest**, and `_enabled` is where that holds: handed to `run_digest`,
 #: one would be sent the household's overdue digest, and to `page_admins`, a
@@ -862,6 +865,7 @@ _NoticeSender = Literal[
     OverdueSender.PICKUP_LAPSING,
     OverdueSender.DUE_SOON,
     OverdueSender.EXPIRY,
+    OverdueSender.AUTO_RENEWAL,
 ]
 _NOTICES: Final[frozenset[OverdueSender]] = frozenset(get_args(_NoticeSender))
 
@@ -922,6 +926,8 @@ _CONFIGURED_BY: Final[dict[OverdueSender, frozenset[SettingKey]]] = {
     ),
     OverdueSender.DUE_SOON: frozenset({SettingKey.DUE_SOON_PATRON_MAIL_ENABLED, *settings_store.MAIL_KEYS}),
     OverdueSender.EXPIRY: frozenset({SettingKey.EXPIRY_PATRON_MAIL_ENABLED, *settings_store.MAIL_KEYS}),
+    # No switch of its own: the terms that renew by themselves are its switch (Q393).
+    OverdueSender.AUTO_RENEWAL: frozenset(settings_store.MAIL_KEYS),
 }
 
 
@@ -972,6 +978,7 @@ def pushes_outward(sender: OverdueSender) -> bool:
             | OverdueSender.PICKUP_LAPSING
             | OverdueSender.DUE_SOON
             | OverdueSender.EXPIRY
+            | OverdueSender.AUTO_RENEWAL
         ):
             return True
         case OverdueSender.IN_APP:
@@ -1067,6 +1074,7 @@ _MailSender = Literal[
     OverdueSender.PICKUP_LAPSING,
     OverdueSender.DUE_SOON,
     OverdueSender.EXPIRY,
+    OverdueSender.AUTO_RENEWAL,
 ]
 
 
@@ -1338,7 +1346,7 @@ async def _run_sender(
         # The type, never the error's own message. `httpx.HTTPStatusError`
         # renders the request URL, and for Telegram the URL is the bot token.
         logger.warning(
-            "The %s reminder to %s failed, leaving %d loans to retry: %s",
+            "The %s reminder to %s about %d loans failed: %s",
             sender.value,
             destination,
             loans,
@@ -1369,7 +1377,7 @@ async def _run_sender(
         # and source line, which is code and never a value. `detail` is a
         # constant for the same reason: it reaches the API and every backup.
         logger.error(
-            "The %s reminder to %s failed unexpectedly, leaving %d loans to retry: %s\n%s",
+            "The %s reminder to %s about %d loans failed unexpectedly: %s\n%s",
             sender.value,
             destination,
             loans,
@@ -1722,10 +1730,19 @@ def health(db: Session, now: datetime) -> list[dict[str, Any]]:
     for sender in OverdueSender:
         if not pushes_outward(sender):
             continue
-        if not settings_store.get_bool(db, _ENABLED_KEY[sender]):
+        if not _switched_on(db, sender):
             continue
         entries.append(_health_of(sender, record.get(sender.value), now))
     return entries
+
+
+def _switched_on(db: Session, sender: OverdueSender) -> bool:
+    """Whether `sender` is on: its switch in `_ENABLED_KEY`, or for the
+    automatic renewal digest, which has none, whether any terms renew by
+    themselves (Q393), since a renewal is what it reports."""
+    if sender is OverdueSender.AUTO_RENEWAL:
+        return circulation.auto_renews_anywhere(db)
+    return settings_store.get_bool(db, _ENABLED_KEY[sender])
 
 
 def _health_of(sender: OverdueSender, stored: Any, now: datetime) -> dict[str, Any]:
@@ -2529,6 +2546,225 @@ async def run_due_soon_notices(db: Session) -> int:
     return len(delivered)
 
 
+#: How long before it falls due a loan is renewed by itself (ticket 854): the
+#: last day, so a hold placed while it was out still refuses it, and the
+#: hourly tick has the whole day to reach it. **Not always within the wait** a
+#: rule sets: `renewable_from` opens at local midnight, so after a 23 hour day
+#: a loan due just past midnight is reached before it opens. Its `too_soon`
+#: refusal is neither stamped nor mailed (`_renew_one`), and the next hourly
+#: run tries it again.
+AUTO_RENEWAL_LEAD: Final = timedelta(days=1)
+
+
+def due_for_auto_renewal(db: Session, now: datetime) -> list[Loan]:
+    """Open loans to a patron falling due within `AUTO_RENEWAL_LEAD`, not yet
+    tried at the due date they have, **private Books included**.
+
+    The due soon notice's selection (`due_soon_for_patrons`) at a shorter
+    lead: never a reading room loan, a loan claimed returned or one on a
+    trashed Book, and never a loan to a patron who opted out (owner, Q393).
+    **Tried once per due date** (`Loan.auto_renewal_tried_for`): a refusal
+    is mailed once rather than every hour, and a hand renewal or a redate
+    gives the loan a date to try again. Whether the patron's category renews
+    by itself is read per loan, by `circulation.auto_renewal_terms`.
+    """
+    return (
+        db.query(Loan)
+        .join(Book, Loan.book_id == Book.id)
+        .join(Patron, Loan.loaned_to_patron_id == Patron.id)
+        .options(joinedload(Loan.book))
+        .filter(
+            *_open_loan_clauses(),
+            Loan.due_at > now,
+            Loan.due_at <= now + AUTO_RENEWAL_LEAD,
+            Patron.wants_auto_renewal.is_(True),
+            Loan.in_building.is_(False),
+            Loan.auto_renewal_tried_for.is_(None) | (Loan.auto_renewal_tried_for != Loan.due_at),
+        )
+        .order_by(Loan.loaned_to_patron_id, Loan.due_at, Loan.id)
+        .all()
+    )
+
+
+async def run_auto_renewals(db: Session) -> int:
+    """Renew each loan falling due whose patron's category renews by itself,
+    then mail each patron one digest of what renewed and what did not; how
+    many loans the digests report (ticket 854, owner Q393).
+
+    **Nothing is read where no terms switch it on** (`auto_renews_anywhere`),
+    the default, so an hourly run costs one statement. **The renewals run in
+    a worker thread, in their own session, committed patron by patron**
+    (`_renew_due_loans`): every loan due on one day enters the lead in the
+    same hourly run, and on the loop, holding the write lock to the last, they
+    would stall every request. **Every renewal is committed before the first
+    mail**, for `_count_notices`' reason. **A refusal is stamped as tried only
+    once its digest is delivered** (owner, Q414): a digest lost to a mail
+    outage reports it again next hour. A renewal is stamped when it is made
+    and is not reported again, since the card shows it. **A digest with no
+    address is stamped as a delivered one is**, as the expiry notice stamps
+    one: it never will be delivered, and would run every hour of the lead.
+    """
+    if not circulation.auto_renews_anywhere(db):
+        return 0
+    now = datetime.now(UTC).replace(tzinfo=None)
+    answers = await asyncio.to_thread(_renew_due_loans, now)
+    tried = {loan_id: code for loan_id, code, _due in answers}
+    # Ends this session's snapshot, so it reads what the worker committed.
+    db.commit()
+    if not tried:
+        return _nothing_to_send(db, OverdueSender.AUTO_RENEWAL)
+    voice = mail_text.voice(db)
+    letters = _auto_renewal_letters(db, tried, voice)
+    delivered = await _post_letters(db, now, OverdueSender.AUTO_RENEWAL, letters, voice)
+    told = set(delivered) | {i for _patron, ids, _address, written in letters if written is None for i in ids}
+    refused = [(loan_id, due) for loan_id, code, due in answers if code is not None and loan_id in told]
+    _stamp_refused(db, refused)
+    db.commit()
+    return len(tried)
+
+
+#: A loan the automatic renewal tried: its id, the code it was refused with,
+#: None where it renewed, and the due date it was tried at.
+_AutoRenewed = tuple[int, str | None, datetime | None]
+
+
+def _stamp_refused(db: Session, refused: list[tuple[int, datetime | None]]) -> None:
+    """Stamp each refused loan as tried at the due date it was refused at,
+    **only where that is still its due date**: a loan renewed by hand while
+    the digests went out is tried again at its new one. One statement per date."""
+    for due in {due for _loan_id, due in refused}:
+        db.execute(
+            update(Loan)
+            .where(Loan.id.in_([loan_id for loan_id, at in refused if at == due]), Loan.due_at == due)
+            .values(auto_renewal_tried_for=due)
+            .execution_options(synchronize_session=False)
+        )
+
+
+def _renew_due_loans(now: datetime) -> list[_AutoRenewed]:
+    """Each loan `due_for_auto_renewal` selects whose terms renew it, renewed
+    by `_renew_one`, in a session of its own and **committed patron by
+    patron**, so SQLite's one write lock is held for one patron's loans at a
+    time and a desk write between two patrons waits that long only.
+
+    **A database error outside one loan's savepoint ends the run**, rolled
+    back and logged as `_renew_one` logs one: a patron's commit, or a failed
+    loan's stamp, refused by a locked database. What earlier patrons renewed
+    is committed and still answered, so their digests are written.
+    """
+    tried: list[_AutoRenewed] = []
+    with SessionLocal() as db:
+        loans = due_for_auto_renewal(db, now)
+        selected = [(loan.loaned_to_patron_id, loan.id, loan.due_at) for loan in loans]
+        # Expires every loan the selection read. Without it the first
+        # patron's loans are renewed as selected. Today no transaction is
+        # open here, since pysqlite begins one only before a write and a
+        # savepoint opens its own (`database`); should one ever be open at
+        # the selection (once Python 3.16 removes pysqlite's legacy mode,
+        # say), its snapshot would also span the first patron's writes, and
+        # a desk commit meanwhile would fail them as stale.
+        db.commit()
+        for patron_id, group in groupby(selected, key=itemgetter(0)):
+            try:
+                renewed = (_renew_one(db, loan_id, due, now) for _patron, loan_id, due in group)
+                answers = [answer for answer in renewed if answer]
+                db.commit()
+            except errors.DATABASE_ERRORS as error:
+                db.rollback()
+                _log_database_failure(error, _failed(error, patron_id=patron_id))
+                return tried
+            tried += answers
+    return tried
+
+
+def _renew_one(db: Session, loan_id: int, due: datetime | None, now: datetime) -> _AutoRenewed | None:
+    """The loan `loan_id`, selected due at `due`, renewed by itself where its
+    terms say so, and what came of it; None where it is left out of the digest.
+
+    **Left out**: a loan no longer as selected (`_as_selected`), unstamped; a
+    loan whose terms leave it off, unstamped, so it is tried once they switch
+    it on; a `too_soon` refusal, for `AUTO_RENEWAL_LEAD`'s reason; and **a
+    loan that failed**, in a savepoint of its own, which is rolled back,
+    logged and stamped as tried, so one bad row neither stops every other
+    loan's renewal nor fails the run again every hour.
+    """
+    try:
+        with db.begin_nested():
+            loan = db.get(Loan, loan_id)
+            if loan is None or not _as_selected(loan, due):
+                return None
+            terms = circulation.auto_renewal_terms(db, loan)
+            code = None if terms is None else circulation.renew_by_itself(db, loan, terms, now)
+    except errors.DATABASE_ERRORS as error:
+        _log_database_failure(error, _failed(error, loan_id=loan_id))
+    except Exception as error:
+        logger.exception("An automatic renewal failed", extra=_failed(error, loan_id=loan_id))
+    else:
+        return None if terms is None or code == lending.TOO_SOON else (loan_id, code, due)
+    db.execute(
+        update(Loan)
+        .where(Loan.id == loan_id)
+        .values(auto_renewal_tried_for=Loan.due_at)
+        .execution_options(synchronize_session=False)
+    )
+    return None
+
+
+def _as_selected(loan: Loan, due: datetime | None) -> bool:
+    """Whether `loan` is still as `due_for_auto_renewal` selected it, due at
+    `due`. The run commits after the selection and patron by patron, so by
+    its patron's turn a loan may have been returned, claimed returned or renewed by hand: renewed
+    by itself now, it would fail, or mail a refusal for a book already back."""
+    if loan.returned_at is not None or loan.claimed_returned_at is not None:
+        return False
+    return loan.due_at == due
+
+
+def _log_database_failure(error: DBAPIError | PendingRollbackError, extra: dict[str, object]) -> None:
+    """Logged as the ticker logs a failure: a database error by type and
+    frames, never the driver's message, which on Postgres can quote the row."""
+    logger.error(
+        "An automatic renewal failed: %s\n%s",
+        errors.database_error_summary(error),
+        errors.frames(error),
+        extra=extra,
+    )
+
+
+def _failed(error: Exception, **ids: int | None) -> dict[str, object]:
+    return logs.event("auto_renewal.failed", **ids, error_type=type(error).__name__)
+
+
+def _auto_renewal_letters(db: Session, tried: dict[int, str | None], voice: mail_text.Voice) -> list[_Letter]:
+    """One digest per patron of the loans `tried` names, to whoever answers
+    for them, as `_mail_each_patron` addresses a due soon notice: a child's
+    to their guarantor (Q405). Written before any send, for that function's reason."""
+    zone = fees.zone(db) or UTC
+    loans = (
+        db.query(Loan)
+        .options(joinedload(Loan.book))
+        .filter(Loan.id.in_(tried))
+        .order_by(Loan.loaned_to_patron_id, Loan.due_at, Loan.id)
+        .all()
+    )
+    holders = _holders(db, loans)
+    letters: list[_Letter] = []
+    for group in _each_patrons(loans):
+        patron = holders.get(group[0].loaned_to_patron_id or 0)
+        address = _patron_address(patron)
+        written = (
+            None
+            if patron is None or address is None
+            else auto_renewal_mail_text(
+                voice,
+                patron.full_name,
+                [(*_due_book(loan, zone), tried[loan.id]) for loan in group],
+            )
+        )
+        letters.append((group[0].loaned_to_patron_id or 0, [loan.id for loan in group], address, written))
+    return letters
+
+
 def expiring_for_patrons(db: Session, today: date, days: int) -> list[Patron]:
     """Patrons whose registration ends within `days` of `today`, today
     included, not yet told of that end (ticket 877).
@@ -2643,8 +2879,7 @@ async def _mail_each_patron[Row: (Pickup, Loan)](
     """
     voice = mail_text.voice(db)
     zone = fees.zone(db) or UTC
-    found = db.query(Patron).options(selectinload(Patron.guarantor)).filter(Patron.id.in_(_patron_ids(rows)))
-    holders = {patron.id: patron for patron in found}
+    holders = _holders(db, rows)
     own_first = sender in _CHILDS_OWN_FIRST
     letters: list[_Letter] = []
     for group in _each_patrons(rows):
@@ -2722,6 +2957,12 @@ def _patron_ids(rows: list[Pickup] | list[Loan]) -> set[int]:
     return {row.loaned_to_patron_id for row in rows if row.loaned_to_patron_id is not None}
 
 
+def _holders(db: Session, rows: list[Pickup] | list[Loan]) -> dict[int, Patron]:
+    """The patrons `rows` name, by id, each with their guarantor, in one statement."""
+    found = db.query(Patron).options(selectinload(Patron.guarantor)).filter(Patron.id.in_(_patron_ids(rows)))
+    return {patron.id: patron for patron in found}
+
+
 def _each_patrons[Row: (Pickup, Loan)](rows: list[Row]) -> list[list[Row]]:
     """`rows` cut into one list per patron, in the order the selection gave."""
     groups: dict[int | None, list[Row]] = {}
@@ -2781,7 +3022,78 @@ def notice_mail_text(
     carries a title, for `_subject`'s reason; the body goes to the patron alone.
     """
     line = _NOTICE_LINES[keys]
-    lines = [line(voice, _title(voice, title), day) for title, day in books]
+    return _notice_written(
+        voice, keys, name, [line(voice, _title(voice, title), day) for title, day in books]
+    )
+
+
+#: One loan the automatic renewal tried: its title, the day it is due now, and
+#: the code it was refused with, None where it renewed.
+AutoRenewalBook = tuple[str | None, date, str | None]
+
+
+def _auto_renewal_lines() -> dict[str | None, str]:
+    """The line each outcome of `circulation.renew_by_itself` is told by; a
+    code not named here, such as a loan rule giving no period, by
+    `autoRenewal.refused`. **Built at the call, never a module table**:
+    `lending` imports this module, so its codes are not yet bound while this
+    one loads, and a table here fails the import."""
+    return {
+        None: "autoRenewal.renewed",
+        lending.WANTED: "autoRenewal.wanted",
+        lending.RENEWALS_EXHAUSTED: "autoRenewal.exhausted",
+        circulation.AT_HARD_DUE_DATE: "autoRenewal.hardDue",
+        circulation.AUTO_EXPIRED: "autoRenewal.expired",
+        circulation.AUTO_LOCKED: "autoRenewal.locked",
+        circulation.AUTO_BLOCKED: "autoRenewal.blocked",
+        # The patron's own mail, yet it names no money, as a Lectern's refusal does not.
+        circulation.AUTO_FEE_BLOCKED: "autoRenewal.blocked",
+    }
+
+
+def auto_renewal_outcomes() -> tuple[str | None, ...]:
+    """One outcome for each line the digest may write, the last told by
+    `autoRenewal.refused`, for the admin's preview."""
+    one_each = {line: code for code, line in _auto_renewal_lines().items()}
+    return (*one_each.values(), "no_loan_period")
+
+
+def auto_renewal_mail_text(
+    voice: mail_text.Voice, name: str | None, books: Sequence[AutoRenewalBook]
+) -> tuple[mail_text.Said, mail_text.Said]:
+    """The automatic renewal digest's subject and body (ticket 854): one line
+    per loan tried, renewed or not, between the greeting, the intro, the ask
+    and a closing, as `notice_mail_text` writes them. **The ask only where a
+    loan was not renewed**, counted by those: it asks for those books back.
+    From plain values, so the admin's preview writes it through the code the
+    send runs."""
+    told = _auto_renewal_lines()
+    lines = [
+        mail_text.say(
+            voice,
+            told.get(code, "autoRenewal.refused"),
+            title=_title(voice, title),
+            due=mail_text.long_date(voice, day),
+        )
+        for title, day, code in books
+    ]
+    refused = sum(code is not None for _title, _day, code in books)
+    return _notice_written(voice, "autoRenewal", name, lines, asked=refused)
+
+
+def _notice_written(
+    voice: mail_text.Voice,
+    keys: str,
+    name: str | None,
+    lines: list[mail_text.Said],
+    *,
+    asked: int | None = None,
+) -> tuple[mail_text.Said, mail_text.Said]:
+    """A notice written around its `lines`, `keys` naming its message
+    (`notice_mail_text`). The ask is counted by `asked`, every line where None,
+    and left out where it is 0."""
+    count = len(lines) if asked is None else asked
+    ask: list[mail_text.Line] = ["", mail_text.counted(voice, f"{keys}.ask", count)] if count else []
     body = mail_text.lines(
         [
             _greeting(voice, name),
@@ -2789,8 +3101,7 @@ def notice_mail_text(
             mail_text.counted(voice, f"{keys}.intro", len(lines)),
             "",
             *lines,
-            "",
-            mail_text.counted(voice, f"{keys}.ask", len(lines)),
+            *ask,
             *mail_text.closing(voice, keys),
         ]
     )
@@ -2884,8 +3195,10 @@ Chore = Callable[[Session, datetime], Awaitable[bool]]
 
 
 async def ticker(*purges: Purge, chores: Sequence[Chore] = ()) -> None:
-    """Run the digest, the automatic declare lost and the patron notices once an
-    hour, forever, then each of `purges`, then each of `chores`.
+    """Run the digest, the automatic declare lost, the automatic renewal and the
+    patron notices once an hour, forever, then each of `purges`, then each of
+    `chores`. The renewal runs before the due soon notice, which a renewed
+    loan then leaves.
 
     **The purges and chores are handed in by `main.lifespan`, never imported here.**
     `patron_access.purge` is one, and `patron_access` imports `accounts`,
@@ -2935,6 +3248,7 @@ async def ticker(*purges: Purge, chores: Sequence[Chore] = ()) -> None:
             _beat(Ticker.LOST.value, await asyncio.to_thread(_run_purge, circulation.declare_overdue_lost))
             _beat(Ticker.PICKUP_READY.value, await _notice_once(run_ready_notices, "ready"))
             _beat(Ticker.PICKUP_LAPSING.value, await _notice_once(run_lapsing_notices, "lapsing"))
+            _beat(Ticker.AUTO_RENEWAL.value, await _notice_once(run_auto_renewals, "auto renewal"))
             _beat(Ticker.DUE_SOON.value, await _notice_once(run_due_soon_notices, "due soon"))
             _beat(Ticker.EXPIRY.value, await _notice_once(run_expiry_notices, "expiry"))
             _beat(Ticker.PRUNE.value, _prune_loan_history())

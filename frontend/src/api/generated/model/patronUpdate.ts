@@ -30,6 +30,7 @@ export interface PatronUpdate {
   preferred_name?: string | null;
   street?: string | null;
   surname?: string | null;
+  wants_auto_renewal?: boolean;
   wants_due_soon_mail?: boolean;
   wants_expiry_mail?: boolean;
   wants_pickup_mail?: boolean;

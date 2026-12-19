@@ -96,11 +96,14 @@ class PatronNotices(BaseModel):
 
     Pickups covers both the ready mail and the reminder before a copy goes
     back; the overdue notice and the account mails have no switch.
+    `wants_auto_renewal` is no mail but the patron's opt out of the automatic
+    renewal (ticket 854, Q393), chosen with them on the same screen.
     """
 
     wants_pickup_mail: bool
     wants_due_soon_mail: bool
     wants_expiry_mail: bool
+    wants_auto_renewal: bool
 
 
 class RestrictionOut(BaseModel):
@@ -138,6 +141,10 @@ class PatronCardOut(BaseModel):
 
     `restriction` is the block stopping them borrowing, null for none, read
     at sign in so the card says it before the desk does.
+
+    `auto_renews` is whether their terms renew a loan by itself before it
+    falls due (ticket 854, Q393), so the card offers the opt out only where
+    there is something to opt out of. Their own choice is in `notices`.
     """
 
     open: list[PatronCardLoanOut]
@@ -151,6 +158,7 @@ class PatronCardOut(BaseModel):
     refused_requests: list[RefusedRequestOut]
     paid_by_others: list[PaidByAnotherOut]
     restriction: RestrictionOut | None
+    auto_renews: bool = False
 
 
 class PatronHoldOut(BaseModel):

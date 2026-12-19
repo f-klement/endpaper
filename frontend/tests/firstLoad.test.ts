@@ -8,10 +8,14 @@
  *
  * Pages are the same: a page imported statically anywhere on the way is in
  * every first load. `app/routes.tsx` and `app/App.tsx` open them lazily.
+ *
+ * Each walk runs once, in a `beforeAll`, and the arms read its result: a walk
+ * parses every module it reaches, so a walk inside an arm ties that arm's
+ * budget to the node's speed, which is no defect this file is there to catch.
  */
-import { describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it } from "vitest";
 
-import { lazyImportsOf, staticallyReached } from "./lazyImports";
+import { lazyImportsOf, staticallyReached, WARMING } from "./lazyImports";
 import { modulesUnder } from "./sourceModules";
 
 const DECODER = "@zxing/library";
@@ -50,9 +54,9 @@ function folderOf(module: string): string | null {
   return parts[0] === "pages" && parts.length > 2 ? parts[1]! : null;
 }
 
-/** The page modules `root` reaches statically that a first load may not carry. */
-function pagesCarried(root: string): string[] {
-  return [...staticallyReached(root).keys()]
+/** A static walk's page modules that a first load may not carry. */
+function pagesCarried(reached: Map<string, string[]>): string[] {
+  return [...reached.keys()]
     .filter((module) => {
       const folder = folderOf(module);
       return (
@@ -77,37 +81,54 @@ function laterPages(): string[] {
 const namesDecoder = (specifier: string) =>
   specifier === DECODER || specifier.startsWith(`${DECODER}/`);
 
-/** The modules `root` reaches statically that import the decoder. */
-function decoderImporters(root: string): string[] {
-  return [...staticallyReached(root)]
+/** A static walk's modules that import the decoder. */
+function decoderImporters(reached: Map<string, string[]>): string[] {
+  return [...reached]
     .filter(([, packages]) => packages.some(namesDecoder))
     .map(([module]) => module);
 }
 
+/** Every walk the arms read, each taken once. */
+const walks = {
+  fromMain: new Map<string, string[]>(),
+  lazilyFromMain: [] as string[],
+  fromScanner: new Map<string, string[]>(),
+  fromDeskPage: new Map<string, string[]>(),
+  laterPages: [] as string[],
+};
+
+// The hook's budget is `WARMING`: the walks assert nothing, and a slow parse
+// is no defect here, for the reason given there.
+beforeAll(() => {
+  walks.fromMain = staticallyReached("main.tsx");
+  walks.lazilyFromMain = lazyImportsOf("main.tsx");
+  walks.fromScanner = staticallyReached("pages/components/BarcodeScanner.tsx");
+  walks.fromDeskPage = staticallyReached("pages/DeskPage/index.ts");
+  walks.laterPages = laterPages();
+}, WARMING);
+
 describe("the first load", () => {
   it("reaches no module that imports the barcode decoder", () => {
-    expect(decoderImporters("main.tsx")).toEqual([]);
+    expect(decoderImporters(walks.fromMain)).toEqual([]);
   });
 
   it("reaches the scanner's shell, which opens the decoder lazily", () => {
     // So the arm above walked through the barrel every page imports, rather
     // than passing on a walk that stopped at the root.
-    expect(
-      staticallyReached("main.tsx").has("pages/components/ScannerShell.tsx"),
-    ).toBe(true);
-    expect(lazyImportsOf("main.tsx")).toContain(
+    expect(walks.fromMain.has("pages/components/ScannerShell.tsx")).toBe(true);
+    expect(walks.lazilyFromMain).toContain(
       "pages/components/BarcodeScanner.tsx",
     );
   });
 
   it("records packages for a module below the root", () => {
-    expect(
-      staticallyReached("main.tsx").get("pages/components/ScannerShell.tsx"),
-    ).toContain("react");
+    expect(walks.fromMain.get("pages/components/ScannerShell.tsx")).toContain(
+      "react",
+    );
   });
 
   it("names a module that imports the decoder, read the same way", () => {
-    expect(decoderImporters("pages/components/BarcodeScanner.tsx")).toEqual([
+    expect(decoderImporters(walks.fromScanner)).toEqual([
       "pages/components/BarcodeScanner.tsx",
     ]);
   });
@@ -115,23 +136,22 @@ describe("the first load", () => {
 
 describe("the first load's pages", () => {
   it("are only the ones drawn on landing or without a session", () => {
-    expect(pagesCarried("main.tsx")).toEqual([]);
+    expect(pagesCarried(walks.fromMain)).toEqual([]);
   });
 
   it("leave every other page to an import()", () => {
     // So the arm above passed because the pages moved, not because the walk
     // lost them: each one is still reached, lazily.
-    const lazily = lazyImportsOf("main.tsx");
     expect(
-      laterPages().filter(
-        (folder) => !lazily.includes(`pages/${folder}/index.ts`),
+      walks.laterPages.filter(
+        (folder) => !walks.lazilyFromMain.includes(`pages/${folder}/index.ts`),
       ),
     ).toEqual([]);
-    expect(laterPages()).toContain("StationPage");
+    expect(walks.laterPages).toContain("StationPage");
   });
 
   it("names a page module reached statically, read the same way", () => {
-    expect(pagesCarried("pages/DeskPage/index.ts")).toContain(
+    expect(pagesCarried(walks.fromDeskPage)).toContain(
       "pages/DeskPage/DeskPage.tsx",
     );
   });

@@ -450,6 +450,17 @@ def lending_store_dir() -> Path | None:
     return Path(raw).resolve() if raw else None
 
 
+def record_set_dir() -> Path | None:
+    """The folder record set files are loaded from, or None where none is mounted (owner Q329).
+
+    Environment only and read only, for `lending_store_dir`'s reason: a path an admin could
+    type would let any admin session make this server read any file it can open. A vendor's
+    file too large to send through a browser is put here by the operator instead.
+    """
+    raw = os.getenv("RECORD_SET_DIR", "").strip()
+    return Path(raw).resolve() if raw else None
+
+
 def sip2_port() -> str:
     """The TCP port the SIP2 listener takes, as written; empty leaves it off.
 

@@ -11,8 +11,11 @@
  *
  * Pickups covers both the ready mail and the reminder before a copy goes
  * back; the overdue notice and the account mails have no switch.
+ * `wants_auto_renewal` is no mail but the patron's opt out of the automatic
+ * renewal (ticket 854, Q393), chosen with them on the same screen.
  */
 export interface PatronNotices {
+  wants_auto_renewal: boolean;
   wants_due_soon_mail: boolean;
   wants_expiry_mail: boolean;
   wants_pickup_mail: boolean;

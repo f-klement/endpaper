@@ -4,7 +4,9 @@
  * The renewal rules of ticket 855 as boxes: the wait before a renewal on both
  * halves' boxes (Q317), the hard due date on a category's alone (Q318), each
  * sent back whole on a save so a save of another box keeps them; and the
- * overdue count that blocks a patron (ticket 851), a category's alone.
+ * overdue count that blocks a patron (ticket 851), the suspension days a late
+ * return earns instead of a fee (ticket 858) and the automatic renewal
+ * (ticket 854), each a category's alone.
  */
 
 import { fireEvent, screen } from "@testing-library/react";
@@ -24,8 +26,14 @@ const WAIT =
   "Renewal opens this many days before the due date (blank for any time)";
 const OVERDUE_BLOCK =
   "Overdue loans that block a patron from borrowing (blank for no block)";
+const SUSPEND_RATE =
+  "Days of suspension from borrowing for each day a loan comes back late (blank for overdue fees instead)";
+const SUSPEND_CAP =
+  "Most days one late return suspends (needed with the days above)";
 const HARD_DUE =
   "Hard due date: the desk and renewals shorten a due date to the last open day on or before this date (blank for none)";
+const AUTO_RENEWS =
+  "Renew loans by themselves the day before they are due, where nothing refuses it";
 
 const RULE: LoanRuleIn = {
   loan_period_days: 28,
@@ -167,6 +175,86 @@ describe("RuleFields", () => {
     expect(screen.getByRole("alert")).toBeInTheDocument();
     expect(onSave).not.toHaveBeenCalled();
   });
+
+  it("sends the suspension days per day late and their cap typed into a category's terms", async () => {
+    const onSave = renderRule(RULE);
+    const user = userEvent.setup();
+    await user.type(screen.getByLabelText(SUSPEND_RATE), "2");
+    await user.type(screen.getByLabelText(SUSPEND_CAP), "14");
+    await user.click(screen.getByRole("button", { name: "Save" }));
+
+    expect(onSave).toHaveBeenCalledWith(
+      expect.objectContaining({
+        suspension_days_per_late_day: 2,
+        suspension_max_days: 14,
+      }),
+    );
+  });
+
+  it("says a category that suspends is charged no overdue fee", async () => {
+    renderRule(RULE);
+    const user = userEvent.setup();
+    const instead =
+      "A late return under these terms suspends borrowing and is charged no overdue fee.";
+    expect(screen.queryByText(instead)).toBeNull();
+
+    await user.type(screen.getByLabelText(SUSPEND_RATE), "1");
+
+    expect(screen.getByText(instead)).toBeInTheDocument();
+  });
+
+  it("refuses suspension days with no cap rather than sending them", async () => {
+    const onSave = renderRule(RULE);
+    const user = userEvent.setup();
+    await user.type(screen.getByLabelText(SUSPEND_RATE), "2");
+    await user.click(screen.getByRole("button", { name: "Save" }));
+
+    expect(screen.getByRole("alert")).toBeInTheDocument();
+    expect(onSave).not.toHaveBeenCalled();
+  });
+
+  it("turns suspension off, back to fees, when both boxes are emptied", async () => {
+    const onSave = renderRule({
+      ...RULE,
+      suspension_days_per_late_day: 1,
+      suspension_max_days: 7,
+    });
+    const user = userEvent.setup();
+    await user.clear(screen.getByLabelText(SUSPEND_RATE));
+    await user.clear(screen.getByLabelText(SUSPEND_CAP));
+    await user.click(screen.getByRole("button", { name: "Save" }));
+
+    expect(onSave).toHaveBeenCalledWith(
+      expect.objectContaining({
+        suspension_days_per_late_day: null,
+        suspension_max_days: null,
+      }),
+    );
+  });
+});
+
+describe("RuleFields automatic renewal", () => {
+  it("sends a category's terms switched to renew by themselves", async () => {
+    const onSave = renderRule(RULE);
+    const user = userEvent.setup();
+    await user.click(screen.getByLabelText(AUTO_RENEWS));
+    await user.click(screen.getByRole("button", { name: "Save" }));
+
+    expect(onSave).toHaveBeenCalledWith(
+      expect.objectContaining({ auto_renews: true }),
+    );
+  });
+
+  it("keeps terms that renew by themselves on a save of another box", async () => {
+    const onSave = renderRule({ ...RULE, auto_renews: true });
+    const user = userEvent.setup();
+    await user.type(screen.getByLabelText(OVERDUE_BLOCK), "3");
+    await user.click(screen.getByRole("button", { name: "Save" }));
+
+    expect(onSave).toHaveBeenCalledWith(
+      expect.objectContaining({ auto_renews: true, overdue_block_at: 3 }),
+    );
+  });
 });
 
 describe("ShelfRuleFields", () => {
@@ -186,6 +274,8 @@ describe("ShelfRuleFields", () => {
 
     expect(screen.queryByLabelText(HARD_DUE)).not.toBeInTheDocument();
     expect(screen.queryByLabelText(OVERDUE_BLOCK)).not.toBeInTheDocument();
+    expect(screen.queryByLabelText(SUSPEND_RATE)).not.toBeInTheDocument();
+    expect(screen.queryByLabelText(AUTO_RENEWS)).not.toBeInTheDocument();
     expect(onSave).toHaveBeenCalledWith({
       loan_period_days: 14,
       renewals_allowed: 1,

@@ -20,6 +20,7 @@ export const Ticker = {
   pickup_lapsing: "pickup_lapsing",
   due_soon: "due_soon",
   expiry: "expiry",
+  auto_renewal: "auto_renewal",
   prune: "prune",
   patron_access: "patron_access",
   snapshots: "snapshots",

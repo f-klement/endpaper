@@ -25,7 +25,7 @@ import lcp_licences
 import logs
 import marking
 import settings_store
-from auth import get_current_user, require_admin
+from auth import SettingsAdmin, get_current_user, require_admin
 from dependencies import BookForRead, CurrentUser, DbSession, Paging, RowId
 from digital_loans import Refusal, Refused, Undelivered
 from errors import a_lost_race_answers_409
@@ -129,7 +129,7 @@ def get_digital_loan_rule(db: DbSession) -> DigitalLoanRule:
 
 
 @router.put("/rule", response_model=DigitalLoanRule)
-def put_digital_loan_rule(payload: DigitalLoanRule, db: DbSession, admin: Admin) -> DigitalLoanRule:
+def put_digital_loan_rule(payload: DigitalLoanRule, db: DbSession, admin: SettingsAdmin) -> DigitalLoanRule:
     """Set how many days a new loan of a file runs. A running loan keeps its end."""
     digital_loans.set_period_days(db, payload.loan_days)
     db.commit()

@@ -8,6 +8,7 @@ carries the host rather than the URL.
 
 import ast
 import asyncio
+import dataclasses
 import hashlib
 import hmac
 import json
@@ -30,6 +31,7 @@ from sqlalchemy.exc import OperationalError
 
 import circulation
 import fees
+import lending
 import mail_text
 import mailer
 import notifications
@@ -1634,7 +1636,8 @@ class TestTheInAppChannel:
         """
         on = {
             sender
-            for sender in OverdueSender
+            # The automatic renewal digest has no switch: its terms are (ticket 854).
+            for sender in notifications._ENABLED_KEY
             if settings_store.DEFAULTS[notifications._ENABLED_KEY[sender]] == "true"
         }
         assert on == {OverdueSender.IN_APP}
@@ -2785,6 +2788,7 @@ class TestThePatronsOwnNotice:
             OverdueSender.PICKUP_LAPSING,
             OverdueSender.DUE_SOON,
             OverdueSender.EXPIRY,
+            OverdueSender.AUTO_RENEWAL,
         )
 
     @pytest.mark.asyncio
@@ -4654,3 +4658,494 @@ class TestTheMessageLog:
         await notifications.run_ready_notices(ready_mail_on)
 
         assert _logged(ready_mail_on) == []
+
+
+# ── The automatic renewal (ticket 854, owner Q393) ────────────────────────────
+
+
+@pytest.fixture
+def auto_renewing(db):
+    """The default terms renewing by themselves in library mode, over a mail server."""
+    settings_store.set_value(db, SettingKey.LIBRARY_MODE, "true")
+    circulation.set_rule(db, dataclasses.replace(circulation.DEFAULT_RULE, auto_renews=True))
+    settings_store.set_value(db, SettingKey.MAIL_SERVER, "smtp.example.org")
+    settings_store.set_value(db, SettingKey.MAIL_DEFAULT_SENDER, "library@example.org")
+    db.commit()
+    return db
+
+
+def _falling_due(db, loan: Loan, hours: int = 12) -> Loan:
+    """`loan`, due `hours` from now."""
+    loan.due_at = now() + timedelta(hours=hours)
+    db.commit()
+    return loan
+
+
+class TestTheAutomaticRenewalSelection:
+    def test_a_loan_falling_due_within_a_day_is_selected(self, db, lend_to_patron):
+        loan = _falling_due(db, lend_to_patron(name="Ada", email="ada@example.org", title="Dune"))
+
+        assert [row.id for row in notifications.due_for_auto_renewal(db, now())] == [loan.id]
+
+    def test_a_loan_falling_due_later_is_not_selected_yet(self, db, lend_to_patron):
+        _falling_due(db, lend_to_patron(name="Ada", email="ada@example.org", title="Dune"), hours=36)
+
+        assert notifications.due_for_auto_renewal(db, now()) == []
+
+    def test_an_overdue_loan_is_not_selected(self, db, lend_to_patron):
+        lend_to_patron(name="Ada", email="ada@example.org", title="Dune", days_late=1)
+
+        assert notifications.due_for_auto_renewal(db, now()) == []
+
+    def test_a_patron_who_opted_out_is_passed_over(self, db, lend_to_patron):
+        loan = _falling_due(db, lend_to_patron(name="Ada", email="ada@example.org", title="Dune"))
+        db.get(Patron, loan.loaned_to_patron_id).wants_auto_renewal = False
+        db.commit()
+
+        assert notifications.due_for_auto_renewal(db, now()) == []
+
+    def test_a_reading_room_loan_is_never_selected(self, db, lend_to_patron):
+        loan = _falling_due(db, lend_to_patron(name="Ada", email="ada@example.org", title="Dune"))
+        loan.in_building = True
+        db.commit()
+
+        assert notifications.due_for_auto_renewal(db, now()) == []
+
+    def test_a_loan_tried_at_its_due_date_is_not_tried_again(self, db, lend_to_patron):
+        loan = _falling_due(db, lend_to_patron(name="Ada", email="ada@example.org", title="Dune"))
+        loan.auto_renewal_tried_for = loan.due_at
+        db.commit()
+
+        assert notifications.due_for_auto_renewal(db, now()) == []
+
+    def test_a_loan_tried_at_an_earlier_due_date_is_selected_again(self, db, lend_to_patron):
+        """A hand renewal or a redate moved the date since the run tried it."""
+        loan = _falling_due(db, lend_to_patron(name="Ada", email="ada@example.org", title="Dune"))
+        assert loan.due_at is not None
+        loan.auto_renewal_tried_for = loan.due_at - timedelta(days=14)
+        db.commit()
+
+        assert [row.id for row in notifications.due_for_auto_renewal(db, now())] == [loan.id]
+
+
+class TestTheAutomaticRenewal:
+    async def test_each_patron_is_mailed_one_digest_of_their_own_loans(
+        self, auto_renewing, lend_to_patron, sent_mail
+    ):
+        _falling_due(auto_renewing, lend_to_patron(name="Ada", email="ada@example.org", title="Dune"))
+        _falling_due(auto_renewing, lend_to_patron(name="Bo", email="bo@example.org", title="Emma"))
+
+        assert await notifications.run_auto_renewals(auto_renewing) == 2
+
+        ada = _ready_mail(sent_mail)[("ada@example.org",)]
+        assert (len(sent_mail), "Dune: renewed" in ada, "Emma" in ada) == (2, True, False)
+
+    async def test_the_digest_names_what_renewed_and_what_did_not(
+        self, auto_renewing, lend_to_patron, sent_mail
+    ):
+        ada = lend_to_patron(name="Ada", email="ada@example.org", title="Dune")
+        renewed = _falling_due(auto_renewing, ada)
+        emma = Book(title="Emma", added_by_user_id=renewed.loaned_by_user_id)
+        auto_renewing.add(emma)
+        auto_renewing.flush()
+        auto_renewing.add(
+            Loan(
+                book_id=emma.id,
+                loaned_to_patron_id=renewed.loaned_to_patron_id,
+                loaned_by_user_id=renewed.loaned_by_user_id,
+                due_at=now() + timedelta(hours=6),
+                renewals=2,
+            )
+        )
+        auto_renewing.commit()
+
+        await notifications.run_auto_renewals(auto_renewing)
+
+        body = _ready_mail(sent_mail)[("ada@example.org",)]
+        spent = "Emma: not renewed, as it was renewed as often as allowed"
+        assert ("Dune: renewed" in body, spent in body) == (True, True)
+
+    async def test_a_loan_renewed_by_itself_is_tried_again_at_its_new_due_date(
+        self, auto_renewing, lend_to_patron, sent_mail
+    ):
+        loan = _falling_due(auto_renewing, lend_to_patron(name="Ada", email="ada@example.org", title="Dune"))
+
+        await notifications.run_auto_renewals(auto_renewing)
+
+        auto_renewing.refresh(loan)
+        assert loan.due_at is not None
+        later = notifications.due_for_auto_renewal(auto_renewing, loan.due_at - timedelta(hours=12))
+        assert [row.id for row in later] == [loan.id]
+
+    async def test_a_second_run_at_the_same_due_date_mails_nothing_more(
+        self, auto_renewing, lend_to_patron, sent_mail
+    ):
+        loan = _falling_due(auto_renewing, lend_to_patron(name="Ada", email="ada@example.org", title="Dune"))
+        loan.renewals = 2
+        auto_renewing.commit()
+
+        await notifications.run_auto_renewals(auto_renewing)
+
+        assert (await notifications.run_auto_renewals(auto_renewing), len(sent_mail)) == (0, 1)
+
+    async def test_terms_left_off_renew_nothing_and_mail_nothing(self, db, lend_to_patron, sent_mail):
+        loan = _falling_due(db, lend_to_patron(name="Ada", email="ada@example.org", title="Dune"))
+        due = loan.due_at
+
+        assert await notifications.run_auto_renewals(db) == 0
+
+        db.refresh(loan)
+        assert (loan.due_at, loan.auto_renewal_tried_for, sent_mail) == (due, None, [])
+
+    async def test_a_patron_with_no_address_is_renewed_all_the_same(
+        self, auto_renewing, lend_to_patron, sent_mail
+    ):
+        loan = _falling_due(auto_renewing, lend_to_patron(name="Ada", email=None, title="Dune"))
+
+        await notifications.run_auto_renewals(auto_renewing)
+
+        auto_renewing.refresh(loan)
+        assert (loan.renewals, sent_mail) == (1, [])
+
+    async def test_a_child_s_digest_goes_to_the_guarantor_alone(
+        self, auto_renewing, lend_to_patron, sent_mail
+    ):
+        """Owner, Q405: only a pickup notice tries the child's own address first."""
+        loan = _falling_due(auto_renewing, lend_to_patron(name="Ada", email="ada@example.org", title="Dune"))
+        guarantor = Patron(card_number="C-Mo", surname="Mo", email="mo@example.org")
+        auto_renewing.add(guarantor)
+        auto_renewing.flush()
+        auto_renewing.get(Patron, loan.loaned_to_patron_id).guarantor_id = guarantor.id
+        auto_renewing.commit()
+
+        await notifications.run_auto_renewals(auto_renewing)
+
+        assert [config.recipients for config, *_ in sent_mail] == [("mo@example.org",)]
+
+    async def test_a_digest_where_every_loan_renewed_asks_for_nothing_back(
+        self, auto_renewing, lend_to_patron, sent_mail
+    ):
+        _falling_due(auto_renewing, lend_to_patron(name="Ada", email="ada@example.org", title="Dune"))
+
+        await notifications.run_auto_renewals(auto_renewing)
+
+        assert "bring" not in _ready_mail(sent_mail)[("ada@example.org",)]
+
+    async def test_a_digest_naming_a_refusal_asks_for_that_book_back(
+        self, auto_renewing, lend_to_patron, sent_mail
+    ):
+        loan = _falling_due(auto_renewing, lend_to_patron(name="Ada", email="ada@example.org", title="Dune"))
+        loan.renewals = 2
+        auto_renewing.commit()
+
+        await notifications.run_auto_renewals(auto_renewing)
+
+        ask = "Please bring the book not renewed back by its date."
+        assert ask in _ready_mail(sent_mail)[("ada@example.org",)]
+
+    async def test_a_refusal_whose_digest_was_lost_is_mailed_again_and_a_renewal_is_not(
+        self, auto_renewing, lend_to_patron, monkeypatch
+    ):
+        """Owner, Q414: the refusal stays unstamped until its digest is delivered."""
+        ada = lend_to_patron(name="Ada", email="ada@example.org", title="Dune")
+        renewed = _falling_due(auto_renewing, ada)
+        emma = Book(title="Emma", added_by_user_id=renewed.loaned_by_user_id)
+        auto_renewing.add(emma)
+        auto_renewing.flush()
+        auto_renewing.add(
+            Loan(
+                book_id=emma.id,
+                loaned_to_patron_id=renewed.loaned_to_patron_id,
+                loaned_by_user_id=renewed.loaned_by_user_id,
+                due_at=now() + timedelta(hours=6),
+                renewals=2,
+            )
+        )
+        auto_renewing.commit()
+        _mail_to(monkeypatch, failing=("ada@example.org",))
+        await notifications.run_auto_renewals(auto_renewing)
+        bodies: list[str] = []
+        monkeypatch.setattr(mailer, "send", lambda _config, _subject, body: bodies.append(body))
+
+        await notifications.run_auto_renewals(auto_renewing)
+
+        assert [("Emma" in body, "Dune" in body) for body in bodies] == [(True, False)]
+
+    async def test_a_loan_that_fails_is_passed_over_and_not_tried_again(
+        self, auto_renewing, lend_to_patron, sent_mail, monkeypatch
+    ):
+        ada = lend_to_patron(name="Ada", email="ada@example.org", title="Dune")
+        broken = _falling_due(auto_renewing, ada)
+        fine = _falling_due(auto_renewing, lend_to_patron(name="Bo", email="bo@example.org", title="Emma"))
+        renew = circulation.renew_by_itself
+
+        def failing_for_one(db, loan, terms, at):
+            if loan.id == broken.id:
+                raise RuntimeError("a bad row")
+            return renew(db, loan, terms, at)
+
+        monkeypatch.setattr(circulation, "renew_by_itself", failing_for_one)
+
+        await notifications.run_auto_renewals(auto_renewing)
+
+        auto_renewing.refresh(broken)
+        auto_renewing.refresh(fine)
+        stamped = broken.auto_renewal_tried_for == broken.due_at
+        assert (broken.renewals, stamped, fine.renewals) == (0, True, 1)
+        assert [config.recipients for config, *_ in sent_mail] == [("bo@example.org",)]
+
+    async def test_a_loan_failing_on_the_database_is_passed_over_and_logged_without_its_row(
+        self, auto_renewing, lend_to_patron, sent_mail, monkeypatch, caplog
+    ):
+        from tests.test_errors import postgres_shaped_error
+
+        ada = lend_to_patron(name="Ada", email="ada@example.org", title="Dune")
+        broken = _falling_due(auto_renewing, ada)
+        fine = _falling_due(auto_renewing, lend_to_patron(name="Bo", email="bo@example.org", title="Emma"))
+        renew = circulation.renew_by_itself
+        # Built away from the raise: the log carries the frames, and a frame's
+        # source line is the test's own text, which must not be the marker.
+        failure = postgres_shaped_error("RENEWAL-DETAIL-MARKER")
+
+        def failing_for_one(db, loan, terms, at):
+            if loan.id == broken.id:
+                raise failure
+            return renew(db, loan, terms, at)
+
+        monkeypatch.setattr(circulation, "renew_by_itself", failing_for_one)
+
+        with caplog.at_level(logging.DEBUG):
+            await notifications.run_auto_renewals(auto_renewing)
+
+        auto_renewing.refresh(broken)
+        auto_renewing.refresh(fine)
+        stamped = broken.auto_renewal_tried_for == broken.due_at
+        assert (broken.renewals, stamped, fine.renewals) == (0, True, 1)
+        assert "An automatic renewal failed: IntegrityError(IntegrityError) on uq_marker_probe" in caplog.text
+        assert "RENEWAL-DETAIL-MARKER" not in caplog.text
+
+    async def test_a_run_with_nothing_switched_on_reads_no_loan(
+        self, db, lend_to_patron, sent_mail, monkeypatch
+    ):
+        """Off everywhere, the default: the hourly run selects nothing at all."""
+        settings_store.set_value(db, SettingKey.LIBRARY_MODE, "true")
+        db.commit()
+        _falling_due(db, lend_to_patron(name="Ada", email="ada@example.org", title="Dune"))
+        selected: list[datetime] = []
+        select_due = notifications.due_for_auto_renewal
+
+        def spying(session, at):
+            selected.append(at)
+            return select_due(session, at)
+
+        monkeypatch.setattr(notifications, "due_for_auto_renewal", spying)
+
+        assert (await notifications.run_auto_renewals(db), selected, sent_mail) == (0, [], [])
+
+    async def test_a_loan_reached_before_its_wait_opens_is_neither_stamped_nor_mailed(
+        self, auto_renewing, lend_to_patron, sent_mail, monkeypatch
+    ):
+        """A daylight saving night can bring a loan into the lead before
+        `renewable_from`: the next hourly run tries it again."""
+        loan = _falling_due(auto_renewing, lend_to_patron(name="Ada", email="ada@example.org", title="Dune"))
+        monkeypatch.setattr(circulation, "renew_by_itself", lambda *_args: lending.TOO_SOON)
+
+        await notifications.run_auto_renewals(auto_renewing)
+
+        auto_renewing.refresh(loan)
+        assert (loan.auto_renewal_tried_for, sent_mail) == (None, [])
+
+    async def test_outside_library_mode_nothing_renews_by_itself(self, db, lend_to_patron, sent_mail):
+        """Lead ruling: a default row left switched on from library mode renews no household loan."""
+        circulation.set_rule(db, dataclasses.replace(circulation.DEFAULT_RULE, auto_renews=True))
+        db.commit()
+        loan = _falling_due(db, lend_to_patron(name="Ada", email="ada@example.org", title="Dune"))
+
+        assert await notifications.run_auto_renewals(db) == 0
+
+        db.refresh(loan)
+        assert (loan.renewals, sent_mail) == (0, [])
+
+    async def test_the_renewals_run_off_the_event_loop(
+        self, auto_renewing, lend_to_patron, sent_mail, monkeypatch
+    ):
+        """On the loop, a run renewing a busy day's loans would stall every request until its last."""
+        _falling_due(auto_renewing, lend_to_patron(name="Ada", email="ada@example.org", title="Dune"))
+        on_the_loop: list[bool] = []
+        terms = circulation.auto_renewal_terms
+
+        def noting_the_loop(db, loan):
+            try:
+                asyncio.get_running_loop()
+            except RuntimeError:
+                on_the_loop.append(False)
+            else:
+                on_the_loop.append(True)
+            return terms(db, loan)
+
+        monkeypatch.setattr(circulation, "auto_renewal_terms", noting_the_loop)
+
+        await notifications.run_auto_renewals(auto_renewing)
+
+        assert on_the_loop == [False]
+
+    async def test_a_patron_s_renewal_is_seen_at_the_desk_before_the_next_patron_s_turn(
+        self, auto_renewing, lend_to_patron, sent_mail, monkeypatch
+    ):
+        """Committed patron by patron, so the write lock is never held for the whole run."""
+        ada = _falling_due(auto_renewing, lend_to_patron(name="Ada", email="ada@example.org", title="Dune"))
+        bo = _falling_due(auto_renewing, lend_to_patron(name="Bo", email="bo@example.org", title="Emma"))
+        ada_id, bo_id = ada.id, bo.id
+        seen: list[int] = []
+        terms = circulation.auto_renewal_terms
+
+        def reading_ada_s_at_bo_s_turn(db, loan):
+            if loan.id == bo_id:
+                with SessionLocal() as desk:
+                    seen.append(desk.get_one(Loan, ada_id).renewals)
+            return terms(db, loan)
+
+        monkeypatch.setattr(circulation, "auto_renewal_terms", reading_ada_s_at_bo_s_turn)
+
+        await notifications.run_auto_renewals(auto_renewing)
+
+        assert seen == [1]
+
+    async def test_a_loan_returned_between_two_patrons_turns_is_neither_mailed_nor_logged_as_failed(
+        self, auto_renewing, lend_to_patron, sent_mail, monkeypatch, caplog
+    ):
+        """Returned after Ada's commit and before Bo's turn, where a real desk write
+        lands, since the worker holds no transaction there. Inside Ada's savepoint
+        the write would pass only while a released savepoint commits."""
+        _falling_due(auto_renewing, lend_to_patron(name="Ada", email="ada@example.org", title="Dune"))
+        bo = lend_to_patron(name="Bo", email="bo@example.org", title="Emma")
+        returned_id = _falling_due(auto_renewing, bo).id
+        renew_one = notifications._renew_one
+
+        def returned_at_the_desk_before_bo_s_turn(db, loan_id, *args):
+            if loan_id == returned_id:
+                with SessionLocal() as desk:
+                    desk.get_one(Loan, returned_id).returned_at = now()
+                    desk.commit()
+            return renew_one(db, loan_id, *args)
+
+        monkeypatch.setattr(notifications, "_renew_one", returned_at_the_desk_before_bo_s_turn)
+
+        with caplog.at_level(logging.DEBUG):
+            assert await notifications.run_auto_renewals(auto_renewing) == 1
+
+        assert [config.recipients for config, *_ in sent_mail] == [("ada@example.org",)]
+        assert "An automatic renewal failed" not in caplog.text
+
+    async def test_a_loan_returned_after_the_selection_is_left_out_at_the_first_patron_s_turn(
+        self, auto_renewing, lend_to_patron, sent_mail, monkeypatch, caplog
+    ):
+        """The selection's commit expires what it read, so the first patron's loan is
+        re-read too, and left out: neither mailed nor tried and failed."""
+        returned_id = _falling_due(
+            auto_renewing, lend_to_patron(name="Ada", email="ada@example.org", title="Dune")
+        ).id
+        renew_one = notifications._renew_one
+
+        def returned_at_the_desk_first(db, loan_id, *args):
+            with SessionLocal() as desk:
+                desk.get_one(Loan, returned_id).returned_at = now()
+                desk.commit()
+            return renew_one(db, loan_id, *args)
+
+        monkeypatch.setattr(notifications, "_renew_one", returned_at_the_desk_first)
+
+        with caplog.at_level(logging.DEBUG):
+            assert (await notifications.run_auto_renewals(auto_renewing), sent_mail) == (0, [])
+
+        assert "An automatic renewal failed" not in caplog.text
+
+    async def test_a_database_failure_at_a_patron_s_commit_still_mails_those_renewed_before(
+        self, auto_renewing, lend_to_patron, sent_mail, monkeypatch, caplog
+    ):
+        """A locked database refusing one patron's commit ends the run and undoes
+        that patron's renewal, and what was committed before it is still mailed:
+        the patron learns of it."""
+        _falling_due(auto_renewing, lend_to_patron(name="Ada", email="ada@example.org", title="Dune"))
+        bo = lend_to_patron(name="Bo", email="bo@example.org", title="Emma")
+        bo_id = _falling_due(auto_renewing, bo).id
+        renew_one = notifications._renew_one
+        # Aimed by what the run has done, not by counting its commits: the first
+        # commit once Bo's loan has been tried is Bo's, however many came before.
+        bo_tried: list[bool] = []
+        refused: list[bool] = []
+
+        def noting_bo_s_turn(db, loan_id, *args):
+            if loan_id == bo_id:
+                bo_tried.append(True)
+            return renew_one(db, loan_id, *args)
+
+        def locked_at_bo_s_commit():
+            session = SessionLocal()
+            commit = session.commit
+
+            def locked_once_bo_is_tried():
+                if bo_tried and not refused:
+                    refused.append(True)
+                    raise OperationalError("COMMIT", {}, Exception("database is locked"))
+                commit()
+
+            monkeypatch.setattr(session, "commit", locked_once_bo_is_tried)
+            return session
+
+        monkeypatch.setattr(notifications, "_renew_one", noting_bo_s_turn)
+        monkeypatch.setattr(notifications, "SessionLocal", locked_at_bo_s_commit)
+
+        with caplog.at_level(logging.DEBUG):
+            assert await notifications.run_auto_renewals(auto_renewing) == 1
+
+        assert [config.recipients for config, *_ in sent_mail] == [("ada@example.org",)]
+        assert "An automatic renewal failed: OperationalError" in caplog.text
+        with SessionLocal() as fresh:
+            bo = fresh.get_one(Loan, bo_id)
+            assert (bo.renewals, bo.auto_renewal_tried_for) == (0, None)
+
+    async def test_a_refusal_is_not_stamped_at_a_due_date_a_hand_renewal_set_meanwhile(
+        self, auto_renewing, lend_to_patron, sent_mail, monkeypatch
+    ):
+        """Renewed by hand while the digests went out, the loan is tried again at its new date."""
+        loan = _falling_due(auto_renewing, lend_to_patron(name="Ada", email="ada@example.org", title="Dune"))
+        loan.renewals = 2
+        auto_renewing.commit()
+        post = notifications._post_letters
+
+        async def renewed_by_hand_meanwhile(db, *args):
+            db.get(Loan, loan.id).due_at = now() + timedelta(days=14)
+            db.flush()
+            return await post(db, *args)
+
+        monkeypatch.setattr(notifications, "_post_letters", renewed_by_hand_meanwhile)
+
+        await notifications.run_auto_renewals(auto_renewing)
+
+        auto_renewing.refresh(loan)
+        assert loan.auto_renewal_tried_for is None
+
+    async def test_a_refusal_for_a_patron_with_no_address_is_not_tried_every_hour(
+        self, auto_renewing, lend_to_patron, sent_mail
+    ):
+        """Its digest will never be delivered, so it is stamped as a delivered one is."""
+        loan = _falling_due(auto_renewing, lend_to_patron(name="Ada", email=None, title="Dune"))
+        loan.renewals = 2
+        auto_renewing.commit()
+
+        await notifications.run_auto_renewals(auto_renewing)
+
+        assert notifications.due_for_auto_renewal(auto_renewing, now()) == []
+
+
+class TestTheAutomaticRenewalHealthRow:
+    def test_no_row_while_no_terms_renew_by_themselves(self, db):
+        senders = [entry["sender"] for entry in notifications.health(db, now())]
+
+        assert OverdueSender.AUTO_RENEWAL not in senders
+
+    def test_a_row_once_terms_renew_by_themselves(self, auto_renewing):
+        senders = [entry["sender"] for entry in notifications.health(auto_renewing, now())]
+
+        assert OverdueSender.AUTO_RENEWAL in senders

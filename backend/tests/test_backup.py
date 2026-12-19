@@ -3529,6 +3529,8 @@ class TestLoanTermsSurvive:
         [
             {"max_concurrent_loans": 2},
             {"overdue_block_at": 2},
+            {"suspension_days_per_late_day": 2, "suspension_max_days": 7},
+            {"suspension_max_days": 7},
             {"hard_due_on": "2027-01-31"},
             {"collection_id": 999},
         ],
@@ -3551,6 +3553,24 @@ class TestLoanTermsSurvive:
         res = _restore(client, admin, rewrite(data, manifest))
 
         assert res.status_code == 400, res.text
+
+    @pytest.mark.parametrize("half", [{"suspension_days_per_late_day": 2}, {"suspension_max_days": 7}])
+    def test_a_hand_edited_borrowers_row_with_half_a_suspension_is_refused_with_a_400(
+        self, client, admin, db, half
+    ):
+        import circulation
+
+        circulation.set_rule(db, circulation.Rule(14, 1, None, None))
+        db.commit()
+        data = client.get("/api/backup", headers=admin["headers"]).content
+        manifest = read_manifest(data)
+        [row] = manifest["tables"]["loan_rules"]
+        row.update(half)
+
+        res = _restore(client, admin, rewrite(data, manifest))
+
+        assert res.status_code == 400, res.text
+        assert "half a suspension" in res.json()["detail"]
 
 
 class TestAReadingRoomSurvives:

@@ -6430,9 +6430,12 @@ class TestTheCarrierTestIsTheOnlyWayIn:
     #: does not read as a person: a heading carrying a title, a family, a
     #: reference record.
     #:
+    #: `marc.py::read_keyed` reads a vendor record set, a file the admin chose
+    #: for its ebooks: the carrier test would refuse every record it is for.
+    #:
     #: `test_the_exemption_still_exists_to_be_exempted` is what stops this
     #: outliving its subject.
-    EXEMPT = frozenset({"marc.py::read", "authority.py::_naf_person"})
+    EXEMPT = frozenset({"marc.py::read", "marc.py::read_keyed", "authority.py::_naf_person"})
 
     @staticmethod
     def _functions(root: Path = BACKEND) -> dict[str, set[str]]:
@@ -6524,7 +6527,7 @@ class TestTheCarrierTestIsTheOnlyWayIn:
     def test_a_marc_parse_path_cannot_skip_the_carrier_test(self):
         """Reading a MARC record's fields obliges you to ask about its carrier.
 
-        Two exemptions, `EXEMPT` above, and outside them the correct answer is zero:
+        Three exemptions, `EXEMPT` above, and outside them the correct answer is zero:
         `Fields` exists to turn one record into book fields, and a caller doing
         that without asking whether it is a book is the defect.
 
@@ -6534,11 +6537,12 @@ class TestTheCarrierTestIsTheOnlyWayIn:
         `metadata.py` and this walked that file alone. So the number went up
         because the walk widened, not because a path was added, and the number
         that matters is that one of the three is exempt and two are not. The
-        name authority file's reader is a fourth, and exempt.
+        name authority file's reader is a fourth, and the record set reader a
+        fifth, both exempt.
         """
         functions = self._functions()
         readers = self._readers(functions)
-        assert len(readers) == 4, sorted(readers)
+        assert len(readers) == 5, sorted(readers)
         # **`_marc_lookup` needs both names and not either, and that is a
         # regression this guard shipped for one round.** A critic deleted the
         # carrier door from its ranking arm and all three checks in this class

@@ -417,6 +417,60 @@ def _sqlite_pragmas(connection: Any, _record: Any) -> None:
         cursor.close()
 
 
+#: Whether `_a_savepoint_opens_its_transaction` acts. Parsed rather than matched
+#: as a substring, for `_speaks_postgres`'s reason.
+_SPEAKS_SQLITE: Final = make_url(DATABASE_URL).get_backend_name() == "sqlite"
+
+
+@event.listens_for(engine, "savepoint")
+def _a_savepoint_opens_its_transaction(connection: Any, _name: str | None) -> None:
+    """On SQLite, open the transaction a savepoint belongs to, if none is open.
+
+    **pysqlite opens a transaction only before a write**, so a
+    `Session.begin_nested()` ahead of the transaction's first write issued
+    SAVEPOINT outermost, its RELEASE committed, and the rollback meant to undo
+    the step undid nothing. Every `begin_nested` caller counts on that
+    rollback. Remove this and
+    `tests/test_database.py::TestASavepointBelongsToItsTransaction` goes red.
+
+    **Here and not SQLAlchemy's recipe**, which turns pysqlite's handling off
+    and BEGINs every transaction at its first statement. Under WAL that holds a
+    read's snapshot until the first write, and a write after another writer's
+    commit then fails "database is locked" at once (`SQLITE_BUSY_SNAPSHOT`,
+    which `busy_timeout` does not retry): any request that reads, then writes,
+    as a run of the suite under the recipe measured.
+
+    **IMMEDIATE, for the same reason**: it takes the write lock now, waiting
+    `busy_timeout` for it as a write after pysqlite's own BEGIN does, so the
+    reads inside the savepoint cannot go stale before its write.
+
+    **On the driver, not through SQLAlchemy's driver SQL call**, so the BEGIN reaches no
+    `before_cursor_execute` listener, as pysqlite's own BEGIN never did.
+
+    **Its failure is wrapped as SQLAlchemy's**, because SQLAlchemy dispatches
+    this event outside its own error handling. A busy BEGIN would otherwise
+    escape as the driver's `sqlite3.OperationalError`, past `tallies.counted`
+    and `errors.DATABASE_ERRORS`, and a writer holding the lock would turn a
+    public search into a 500.
+    """
+    if not _SPEAKS_SQLITE:
+        return
+    driver = connection.connection.driver_connection
+    if not driver.in_transaction:
+        _begin_immediate(connection, driver)
+
+
+def _begin_immediate(connection: Any, driver: Any) -> None:
+    """BEGIN IMMEDIATE on `driver`, its failure raised as SQLAlchemy's `DBAPIError` of the same kind."""
+    dbapi_error = connection.dialect.loaded_dbapi.Error
+    try:
+        driver.execute("BEGIN IMMEDIATE")
+    except dbapi_error as error:
+        raise exc.DBAPIError.instance(
+            "BEGIN IMMEDIATE", None, error, dbapi_error, dialect=connection.dialect
+        ) from error
+
+
 #: What `PRAGMA synchronous` may be set to. Anything else is refused rather than
 #: passed through, because this value is read from the environment and reaches a
 #: statement that cannot be parameterised.

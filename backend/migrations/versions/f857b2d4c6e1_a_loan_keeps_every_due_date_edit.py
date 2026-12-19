@@ -5,7 +5,7 @@ Revises: c866e1a4f5b2
 Create Date: 2026-12-16
 
 Ticket 857: `loan_due_edits`, one row per due date staff typed on an open
-loan, cascade deleted with it. `models.LoanDueEdit` says what it holds. Empty,
+loan, cascade deleted with it. `b890d4e2a6c1` folds it into `staff_actions`. Empty,
 so nothing is backfilled: no loan before this revision had its date edited.
 """
 

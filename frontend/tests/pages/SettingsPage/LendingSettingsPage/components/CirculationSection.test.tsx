@@ -129,6 +129,9 @@ describe("CirculationSection", () => {
       renew_not_before_days: null,
       hard_due_on: null,
       overdue_block_at: null,
+      suspension_days_per_late_day: null,
+      suspension_max_days: null,
+      auto_renews: false,
     });
   });
 

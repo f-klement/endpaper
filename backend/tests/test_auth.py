@@ -1,11 +1,17 @@
 """Tests for backend/auth.py: password hashing and JWT handling."""
 
+import ast
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Final
 
 import bcrypt
 import jwt
 import pytest
+from fastapi.dependencies.models import Dependant
+from fastapi.routing import APIRoute, iter_route_contexts
 
+import main
 import settings_store
 from auth import (
     ALGORITHM,
@@ -14,13 +20,17 @@ from auth import (
     create_access_token,
     hash_password,
     issue_counter_token,
+    settings_admin,
     verify_password,
 )
 from config import secret_key
 from enums import SettingKey
 from models import User
+from tests.bindings import SourceNames
 from tests.conftest import PRODUCTION_GENSALT
 from tests.helpers import PNG_BYTES
+
+_BACKEND: Final = Path(__file__).resolve().parent.parent
 
 # A cost-12 hash of "legacy-password", in the format passlib wrote before the
 # switch to the bcrypt library. Existing accounts must keep working.
@@ -191,3 +201,156 @@ class TestTheCounterTokenOnTheAdminsScreen:
         settings_store.bump_token_epoch(db)
         db.commit()
         assert counter_token(db) is None
+
+
+#: The functions that write a setting kept outside the settings table: the loan
+#: terms (`loan_rules`), the fee terms (`fee_rules`), the card fee terms
+#: (`card_fee_rules`), the credential key and the catalogue logins it seals,
+#: named because no `settings_store` call reaches them.
+_TERMS_WRITERS: Final = frozenset(
+    {
+        ("circulation", "set_rule"),
+        ("circulation", "remove_terms"),
+        ("fees", "set_rule"),
+        ("fees", "remove_rule"),
+        ("fees", "set_card_rule"),
+        ("fees", "remove_card_rule"),
+        ("credentials", "generate_key"),
+        ("credentials", "store_key"),
+        ("credentials", "forget_key"),
+        ("credentials", "put"),
+        ("credentials", "forget"),
+    }
+)
+
+#: The routes that reach a writer above and write no setting: an OPDS server
+#: is catalogue configuration, not logged (`staff_log`), and editing its
+#: address or removing it forgets its login with it. Its login routes are not
+#: here: a login is a credential, logged by its request.
+_CATALOGUE_CONFIGURATION: Final = frozenset(
+    {
+        ("routers.opds", "edit_server"),
+        ("routers.opds", "remove_server"),
+    }
+)
+
+#: The methods that write nothing.
+_READS: Final = frozenset({"GET", "HEAD"})
+
+
+def _module_name(path: Path) -> str:
+    relative = path.relative_to(_BACKEND).with_suffix("")
+    return ".".join(relative.parts)
+
+
+def _imports(tree: ast.Module) -> tuple[dict[str, str], dict[str, tuple[str, str]]]:
+    """The module's local names for other modules, and for functions imported from one.
+
+    Read through `tests.bindings.SourceNames`, which `test_bindings.py` holds
+    every alias read to; rebindings are left out, as the call graph follows
+    imports alone.
+    """
+    modules: dict[str, str] = {}
+    functions: dict[str, tuple[str, str]] = {}
+    for binding in SourceNames(tree).bindings:
+        if binding.written is None:
+            continue
+        modules[binding.local] = binding.target
+        if binding.from_module is not None:
+            functions[binding.local] = (binding.from_module, binding.written)
+    return modules, functions
+
+
+def _bookkeeping_key(call: ast.Call) -> bool:
+    """Whether `call` names a `_BOOKKEEPING` key as its second argument."""
+    if len(call.args) < 2 or not isinstance(key := call.args[1], ast.Attribute):
+        return False
+    named = isinstance(key.value, ast.Name) and key.value.id == "SettingKey"
+    return named and SettingKey(getattr(SettingKey, key.attr)) in settings_store._BOOKKEEPING
+
+
+def _settings_write(call: ast.Call, modules: dict[str, str]) -> bool:
+    """Whether `call` is a `settings_store` writer (`set_*`, `swap_*`) of a
+    key that is not bookkeeping."""
+    callee = call.func
+    if not (isinstance(callee, ast.Attribute) and isinstance(callee.value, ast.Name)):
+        return False
+    writer = callee.attr.startswith(("set_", "swap_"))
+    return modules.get(callee.value.id) == "settings_store" and writer and not _bookkeeping_key(call)
+
+
+def _references(
+    function: ast.AST, module: str, modules: dict[str, str], functions: dict[str, tuple[str, str]]
+) -> set[tuple[str, str]]:
+    """Every module level function `function` names, called or passed on."""
+    named: set[tuple[str, str]] = set()
+    for node in ast.walk(function):
+        if isinstance(node, ast.Name) and node.id in functions:
+            named.add(functions[node.id])
+        elif isinstance(node, ast.Name):
+            named.add((module, node.id))
+        elif isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
+            named.add((modules.get(node.value.id, ""), node.attr))
+    return named
+
+
+def _settings_writers() -> set[tuple[str, str]]:
+    """Every backend function that writes a setting, directly or through
+    another: a call graph over the modules, by the names they import.
+
+    **`settings_store` is left out of the graph**: its own writers of a
+    record (`record_beat`, `bump_token_epoch`) are the app keeping books, and
+    its public `set_` and `swap_` writers are the roots, by the key they write.
+    """
+    graph: dict[tuple[str, str], set[tuple[str, str]]] = {}
+    writers = set(_TERMS_WRITERS)
+    for path in [*_BACKEND.glob("*.py"), *_BACKEND.glob("routers/*.py")]:
+        module = _module_name(path)
+        if module == "settings_store":
+            continue
+        tree = ast.parse(path.read_text())
+        modules, functions = _imports(tree)
+        for node in tree.body:
+            if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+                graph[(module, node.name)] = _references(node, module, modules, functions)
+                calls = (call for call in ast.walk(node) if isinstance(call, ast.Call))
+                if any(_settings_write(call, modules) for call in calls):
+                    writers.add((module, node.name))
+    while grown := {caller for caller, named in graph.items() if caller not in writers and named & writers}:
+        writers |= grown
+    return writers
+
+
+def _takes_settings_admin(dependant: Dependant) -> bool:
+    return any(dep.call is settings_admin or _takes_settings_admin(dep) for dep in dependant.dependencies)
+
+
+class TestEverySettingsRouteIsLogged:
+    """Owner Q406: every settings change is in the staff action log, through
+    the one seam the routes share (`SettingsAdmin`)."""
+
+    def test_a_route_that_writes_a_setting_takes_the_logged_admin(self):
+        """**Derived, not listed**: a route is a settings route when its handler
+        reaches a write of a setting through any chain of module level calls, so
+        a new route is refused the day it is added. Measured: with
+        `SettingsAdmin` taken off `set_fee_settings`, this
+        names it."""
+        writers = _settings_writers()
+        unlogged = set()
+        for context in iter_route_contexts(main.app.routes):
+            route = context.original_route
+            if not isinstance(route, APIRoute) or set(context.methods or route.methods or ()) <= _READS:
+                continue
+            handler = (route.endpoint.__module__, route.endpoint.__name__)
+            if handler in writers - _CATALOGUE_CONFIGURATION and not _takes_settings_admin(context.dependant):
+                unlogged.add(route.endpoint.__name__)
+        left = sorted(unlogged)
+        assert not left, f"Settings routes the staff action log misses: {', '.join(left)}"
+
+    def test_the_derivation_finds_the_settings_routes_it_was_written_for(self):
+        """Without this a graph that reached nothing would pass the rule above."""
+        writers = _settings_writers()
+        assert {("routers.settings", "update_settings"), ("routers.fees", "set_fee_settings")} <= writers
+        assert {("routers.loans", "put_cell_terms"), ("routers.fees", "remove_card_rule")} <= writers
+        keyed = {("routers.settings", "forget_credential_key"), ("routers.settings", "set_source_credential")}
+        assert keyed | {("routers.opds", "forget_server_credential")} <= writers

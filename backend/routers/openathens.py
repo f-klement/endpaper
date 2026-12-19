@@ -22,7 +22,7 @@ import openathens
 import patron_access
 import settings_store
 from accounts import now
-from auth import require_admin
+from auth import SettingsAdmin, require_admin
 from dependencies import DbSession, library_mode_only
 from enums import SettingKey
 from models import PatronCategory, User
@@ -112,7 +112,7 @@ def get_openathens_settings(db: DbSession, current_user: Admin) -> OpenAthensSet
 
 @router.put("/settings", response_model=OpenAthensSettingsOut)
 def set_openathens_settings(
-    payload: OpenAthensSettingsIn, db: DbSession, current_user: Admin
+    payload: OpenAthensSettingsIn, db: DbSession, current_user: SettingsAdmin
 ) -> OpenAthensSettingsOut:
     """Replace the OpenAthens settings, the API key only when sent, and answer them as stored.
 

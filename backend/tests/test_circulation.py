@@ -34,6 +34,7 @@ from models import (
     Collection,
     DigitalLoan,
     Fee,
+    FeeRule,
     Loan,
     LoanRule,
     Patron,
@@ -1560,6 +1561,380 @@ class TestTheRestrictionInForce:
             )
         )
         db.commit()
+
+
+class TestALateReturnSuspends:
+    """`circulation.suspend`: days without borrowing for a late return, under a
+    category that suspends rather than charges (ticket 858, Q394)."""
+
+    @staticmethod
+    def _suspending(db, rate: int = 2, cap: int = 10) -> None:
+        _library(db)
+        circulation.set_rule(
+            db, replace(circulation.DEFAULT_RULE, suspension_days_per_late_day=rate, suspension_max_days=cap)
+        )
+        db.commit()
+
+    @staticmethod
+    def _out(db, lender: User, days_late: int, card: str = "S1") -> Loan:
+        patron = Patron(card_number=card, surname="Lee")
+        book = Book(title="The Late One")
+        db.add_all([patron, book])
+        db.flush()
+        loan = Loan(
+            book_id=book.id,
+            loaned_to_patron_id=patron.id,
+            loaned_by_user_id=lender.id,
+            loaned_at=NOW - timedelta(days=40),
+            due_at=NOW - timedelta(days=days_late),
+        )
+        db.add(loan)
+        db.commit()
+        return loan
+
+    def test_each_day_late_earns_the_rate_from_the_return_day(self, db, lender):
+        self._suspending(db, rate=2, cap=10)
+        loan = self._out(db, lender, days_late=3)
+
+        block = circulation.suspend(db, loan, NOW)
+
+        assert block is not None
+        assert (block.kind, block.ends_on) == (PatronBlockKind.SUSPENSION, NOW.date() + timedelta(days=5))
+
+    def test_a_long_lateness_is_suspended_for_the_cap(self, db, lender):
+        self._suspending(db, rate=2, cap=10)
+        block = circulation.suspend(db, self._out(db, lender, days_late=30), NOW)
+
+        assert block is not None
+        assert block.ends_on == NOW.date() + timedelta(days=9)
+
+    def test_the_suspension_holds_the_patron_until_its_last_day(self, db, lender):
+        self._suspending(db, rate=1, cap=10)
+        loan = self._out(db, lender, days_late=2)
+        circulation.suspend(db, loan, NOW)
+        db.commit()
+
+        patron = loan.loaned_to_patron_id
+        assert patron is not None
+        held = [circulation.restriction(db, patron, NOW + timedelta(days=d)) for d in (1, 2)]
+
+        assert [restriction is not None for restriction in held] == [True, False]
+
+    def test_the_staff_reason_names_the_days_late_and_the_due_date_and_never_the_copy(self, db, lender):
+        self._suspending(db)
+        loan = self._out(db, lender, days_late=1)
+        block = circulation.suspend(db, loan, NOW)
+
+        assert block is not None
+        assert block.reason == f"Days late: 1. Due: {(NOW - timedelta(days=1)).date().isoformat()}."
+
+    def test_late_days_are_dates_where_the_library_is(self, db, lender):
+        """Due 23:30 and back 00:30 two days on in Vienna, which UTC reads as one day late."""
+        _hours(db)
+        circulation.set_rule(
+            db, replace(circulation.DEFAULT_RULE, suspension_days_per_late_day=1, suspension_max_days=30)
+        )
+        loan = self._out(db, lender, days_late=1)
+        loan.due_at = datetime(2026, 12, 1, 22, 30)
+        back = datetime(2026, 12, 2, 23, 30)
+
+        block = circulation.suspend(db, loan, back)
+
+        assert block is not None
+        assert (block.reason[:13], block.ends_on) == ("Days late: 2.", date(2026, 12, 4))
+
+    def test_a_dated_return_counts_its_late_days_to_the_day_the_book_came_back(self, db, lender):
+        self._suspending(db, rate=1, cap=30)
+        loan = self._out(db, lender, days_late=10)
+
+        block = circulation.suspend(db, loan, NOW, until=NOW - timedelta(days=7))
+
+        assert block is not None
+        assert block.ends_on == NOW.date() + timedelta(days=2)
+
+    def test_a_declare_lost_suspends_to_the_cap_however_late(self, db, lender):
+        """Owner, Q412: otherwise a loan kept past the automatic declare escapes the suspension."""
+        self._suspending(db, rate=1, cap=10)
+
+        block = circulation.suspend(db, self._out(db, lender, days_late=1), NOW, lost=True)
+
+        assert block is not None
+        assert (block.reason, block.ends_on) == ("Declared lost.", NOW.date() + timedelta(days=9))
+
+    def test_the_declare_itself_suspends(self, db, lender):
+        self._suspending(db, rate=1, cap=10)
+        loan = self._out(db, lender, days_late=1)
+
+        circulation.declare_lost(db, loan, NOW, lender.id)
+
+        assert [block.reason for block in db.query(PatronBlock)] == ["Declared lost."]
+
+    def test_a_category_that_suspends_is_read_beside_a_default_that_does_not(self, db, lender):
+        _library(db)
+        staff = PatronCategory(name="Staff", created_at=NOW)
+        db.add(staff)
+        db.flush()
+        circulation.set_rule(
+            db,
+            replace(circulation.DEFAULT_RULE, suspension_days_per_late_day=1, suspension_max_days=30),
+            staff.id,
+        )
+        db.commit()
+        loans = [self._out(db, lender, days_late=2, card=card) for card in ("S1", "S2")]
+        db.get(Patron, loans[0].loaned_to_patron_id).category_id = staff.id
+        db.commit()
+
+        blocks = [circulation.suspend(db, loan, NOW) for loan in loans]
+
+        assert [block is not None for block in blocks] == [True, False]
+
+    def test_a_return_on_the_due_date_suspends_nobody(self, db, lender):
+        self._suspending(db)
+        loan = self._out(db, lender, days_late=0)
+        loan.due_at = NOW - timedelta(hours=1)
+
+        assert circulation.suspend(db, loan, NOW) is None
+
+    def test_a_claimed_return_counts_its_late_days_to_the_claim(self, db, lender):
+        self._suspending(db, rate=1, cap=30)
+        loan = self._out(db, lender, days_late=10)
+        loan.claimed_returned_at = NOW - timedelta(days=8)
+        loan.claimed_by_user_id = lender.id
+
+        block = circulation.suspend(db, loan, NOW)
+
+        assert block is not None
+        assert block.ends_on == NOW.date() + timedelta(days=1)
+
+    def test_terms_that_charge_suspend_nobody(self, db, lender):
+        _library(db)
+        assert circulation.suspend(db, self._out(db, lender, days_late=5), NOW) is None
+
+    def test_a_loan_stamped_with_a_fee_rule_pays_and_is_not_suspended(self, db, lender):
+        """Never both (Q394): a loan issued while the category charged keeps its rule to the return."""
+        self._suspending(db)
+        loan = self._out(db, lender, days_late=5)
+        rule = FeeRule(category_id=None, collection_id=None, created_at=NOW)
+        db.add(rule)
+        db.flush()
+        loan.fee_rule_id = rule.id
+
+        assert circulation.suspend(db, loan, NOW) is None
+
+    def test_a_reading_room_loan_is_not_suspended(self, db, lender):
+        self._suspending(db)
+        loan = self._out(db, lender, days_late=1)
+        loan.in_building = True
+
+        assert circulation.suspend(db, loan, NOW) is None
+
+    def test_a_household_suspends_nobody(self, db, lender):
+        self._suspending(db)
+        settings_store.set_value(db, SettingKey.LIBRARY_MODE, "false")
+
+        assert circulation.suspend(db, self._out(db, lender, days_late=5), NOW) is None
+
+    def test_a_typed_name_is_not_suspended(self, db, lender):
+        self._suspending(db)
+        loan = self._out(db, lender, days_late=5)
+        loan.loaned_to_patron_id = None
+        loan.loaned_to_name = "A friend"
+
+        assert circulation.suspend(db, loan, NOW) is None
+
+    def test_a_loan_with_no_due_date_is_not_suspended(self, db, lender):
+        self._suspending(db)
+        loan = self._out(db, lender, days_late=5)
+        loan.due_at = None
+
+        assert circulation.suspend(db, loan, NOW) is None
+
+
+class TestALoanRenewsByItself:
+    """`circulation.renew_by_itself` and the terms it runs under (ticket 854, Q393):
+    the hand renewal's chain, and the card, a block or the fee block refusing it too."""
+
+    @pytest.fixture
+    def on(self, db) -> circulation.Rule:
+        """The default terms switched to renew by themselves, in library mode; the terms."""
+        _library(db)
+        terms = replace(circulation.DEFAULT_RULE, auto_renews=True)
+        circulation.set_rule(db, terms)
+        db.commit()
+        return terms
+
+    @staticmethod
+    def _out(db, lender: User, *, renewals: int = 0) -> Loan:
+        """A loan to a new patron falling due half a day after `NOW`."""
+        patron = Patron(card_number="A1", surname="Lee")
+        book = Book(title="Renewed", location="A")
+        db.add_all([patron, book])
+        db.flush()
+        loan = Loan(
+            book_id=book.id,
+            loaned_to_patron_id=patron.id,
+            loaned_by_user_id=lender.id,
+            loaned_at=NOW - timedelta(days=27),
+            due_at=NOW + timedelta(hours=12),
+            renewals=renewals,
+        )
+        db.add(loan)
+        db.commit()
+        return loan
+
+    def test_a_loan_renews_a_period_on_from_its_due_date(self, db, lender, on):
+        loan = self._out(db, lender)
+        due = loan.due_at
+        assert due is not None
+
+        code = circulation.renew_by_itself(db, loan, on, NOW)
+
+        assert (code, loan.due_at, loan.renewals) == (None, due + timedelta(days=28), 1)
+
+    def test_the_loan_is_stamped_as_tried_at_the_due_date_it_had(self, db, lender, on):
+        """So the run tries it again at its new due date rather than renewing once only."""
+        loan = self._out(db, lender)
+        due = loan.due_at
+
+        circulation.renew_by_itself(db, loan, on, NOW)
+
+        assert loan.auto_renewal_tried_for == due
+
+    def test_a_loan_someone_waits_for_is_refused_as_wanted(self, db, lender, on):
+        from enums import HoldSource
+        from models import Hold
+
+        loan = self._out(db, lender)
+        waiting = Patron(card_number="W1", surname="Kim")
+        db.add(waiting)
+        db.flush()
+        db.add(
+            Hold(
+                instance_id=loan.book.instance_id, patron_id=waiting.id, source=HoldSource.DESK, placed_at=NOW
+            )
+        )
+        db.commit()
+        due = loan.due_at
+
+        assert (circulation.renew_by_itself(db, loan, on, NOW), loan.due_at) == ("wanted", due)
+
+    def test_a_loan_out_of_renewals_is_refused_as_exhausted(self, db, lender, on):
+        loan = self._out(db, lender, renewals=2)
+
+        assert circulation.renew_by_itself(db, loan, on, NOW) == "renewals_exhausted"
+
+    def test_a_loan_already_due_at_its_hard_due_date_is_left_as_it_was(self, db, lender, on):
+        """The first run renews it onto the hard due date; the next, an hour on, adds nothing."""
+        loan = self._out(db, lender)
+        assert loan.due_at is not None
+        held = replace(on, hard_due_on=loan.due_at.date())
+        assert circulation.renew_by_itself(db, loan, held, NOW) is None
+        due = loan.due_at
+
+        code = circulation.renew_by_itself(db, loan, held, NOW + timedelta(hours=1))
+
+        assert (code, loan.due_at, loan.renewals) == (circulation.AT_HARD_DUE_DATE, due, 1)
+
+    def test_a_blocked_patron_is_refused_though_a_hand_renewal_would_not_be(self, db, lender, on):
+        loan = self._out(db, lender)
+        db.add(
+            PatronBlock(
+                patron_id=loan.loaned_to_patron_id,
+                kind=PatronBlockKind.MANUAL,
+                reason="Why",
+                placed_at=NOW,
+            )
+        )
+        db.commit()
+        due = loan.due_at
+
+        code = circulation.renew_by_itself(db, loan, on, NOW)
+
+        assert (code, loan.due_at) == (circulation.AUTO_BLOCKED, due)
+
+    def test_a_patron_at_the_fee_limit_is_refused_as_fee_blocked(self, db, lender, on):
+        for key, value in [
+            (SettingKey.FEES_ENABLED, "true"),
+            (SettingKey.FEE_CURRENCY, "EUR"),
+            (SettingKey.LIBRARY_TIME_ZONE, "Europe/Vienna"),
+            (SettingKey.FEE_BLOCK_AT_MINOR, "500"),
+        ]:
+            settings_store.set_value(db, key, value)
+        loan = self._out(db, lender)
+        fees.charge_by_hand(db, db.get(Patron, loan.loaned_to_patron_id), 500, "Lost card", lender, NOW)
+        db.commit()
+        due = loan.due_at
+
+        code = circulation.renew_by_itself(db, loan, on, NOW)
+
+        assert (code, loan.due_at) == (circulation.AUTO_FEE_BLOCKED, due)
+
+    def test_a_refusal_is_left_unstamped_for_the_run_to_stamp_once_it_is_mailed(self, db, lender, on):
+        """Owner, Q414: a digest lost to a mail outage reports the refusal again next hour."""
+        loan = self._out(db, lender, renewals=2)
+
+        circulation.renew_by_itself(db, loan, on, NOW)
+
+        assert loan.auto_renewal_tried_for is None
+
+    def test_a_renewal_onto_the_hard_due_date_is_stamped_at_its_new_due_date(self, db, lender, on):
+        """Lead ruling: one digest says renewed, and no refusal follows an hour later."""
+        loan = self._out(db, lender)
+        assert loan.due_at is not None
+
+        circulation.renew_by_itself(db, loan, replace(on, hard_due_on=loan.due_at.date()), NOW)
+
+        assert (loan.renewals, loan.auto_renewal_tried_for) == (1, loan.due_at)
+
+    def test_a_card_past_its_last_day_is_refused_as_expired(self, db, lender, on):
+        loan = self._out(db, lender)
+        db.get(Patron, loan.loaned_to_patron_id).expires_on = (NOW - timedelta(days=2)).date()
+        db.commit()
+        due = loan.due_at
+
+        code = circulation.renew_by_itself(db, loan, on, NOW)
+
+        assert (code, loan.due_at) == (circulation.AUTO_EXPIRED, due)
+
+    def test_a_patron_the_lifecycle_locked_is_refused_as_locked(self, db, lender, on):
+        loan = self._out(db, lender)
+        db.get(Patron, loan.loaned_to_patron_id).locked_at = NOW - timedelta(days=1)
+        db.commit()
+        due = loan.due_at
+
+        code = circulation.renew_by_itself(db, loan, on, NOW)
+
+        assert (code, loan.due_at) == (circulation.AUTO_LOCKED, due)
+
+    def test_outside_library_mode_terms_switched_on_renew_nothing(self, db, lender):
+        """Lead ruling: a household has no categories, so a default row left on renews nothing."""
+        circulation.set_rule(db, replace(circulation.DEFAULT_RULE, auto_renews=True))
+        db.commit()
+
+        terms = circulation.auto_renewal_terms(db, self._out(db, lender))
+
+        assert (terms, circulation.auto_renews_anywhere(db)) == (None, False)
+
+    def test_terms_left_off_give_no_terms_to_renew_under(self, db, lender):
+        _library(db)
+        circulation.set_rule(db, circulation.DEFAULT_RULE)
+        db.commit()
+
+        assert circulation.auto_renewal_terms(db, self._out(db, lender)) is None
+
+    def test_terms_switched_on_are_the_terms_it_renews_under(self, db, lender, on):
+        assert circulation.auto_renewal_terms(db, self._out(db, lender)) == on
+
+    def test_the_switch_reads_off_until_a_category_turns_it_on(self, db):
+        _library(db)
+        staff = _category(db)
+        circulation.set_rule(db, circulation.DEFAULT_RULE)
+        db.commit()
+        before = circulation.auto_renews_anywhere(db)
+        circulation.set_rule(db, replace(circulation.DEFAULT_RULE, auto_renews=True), staff.id)
+        db.commit()
+
+        assert (before, circulation.auto_renews_anywhere(db)) == (False, True)
 
 
 #: Monday 7 December 2026, 11:00 in Vienna: the morning a book drop is emptied.

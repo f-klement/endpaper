@@ -770,6 +770,7 @@ def _card(db: DbSession, patron: Patron, at: datetime) -> PatronCardOut:
             wants_pickup_mail=patron.wants_pickup_mail,
             wants_due_soon_mail=patron.wants_due_soon_mail,
             wants_expiry_mail=patron.wants_expiry_mail,
+            wants_auto_renewal=patron.wants_auto_renewal,
         ),
         # The borrower half, which no shelf sets (Q194), so the key with no collection.
         loan_limit=terms(None).max_concurrent_loans,
@@ -777,6 +778,7 @@ def _card(db: DbSession, patron: Patron, at: datetime) -> PatronCardOut:
         refused_requests=serialisation.refused_requests_out(circulation.refused_requests(db, patron.id)),
         paid_by_others=serialisation.paid_by_others_out(fees.paid_for_by_others(db, patron.id)),
         restriction=restriction_out(circulation.restriction(db, patron.id, at)),
+        auto_renews=terms(None).auto_renews,
     )
 
 
@@ -808,26 +810,17 @@ def patron_renew(loan_id: RowId, signed_in: SignedInAs, db: DbSession) -> Patron
     # that left the due date as it was rolls it back (`circulation.settle_due`),
     # so the fee is written only with a renewal.
     fees.freeze(db, loan, at)
+    # Suspended here too under suspending terms, for the late days so far (owner, Q411).
+    circulation.suspend(db, loan, at)
     _refuse_at_the_fee_limit(db, signed_in[1].id)
     try:
-        renewed = lending.extend(
-            db,
-            loan,
-            at,
-            rule.loan_period_days,
-            rule.renewals_allowed,
-            circulation.settle_due(db, loan, rule, at),
-            wanted=lending.wanted(db, loan.book, at, library_today=circulation.library_today(db, at)),
-            wait=circulation.renewal_wait(db, rule),
-            door=LoanDoor.SELF_SERVICE,
-        )
+        renewed = circulation.renew_under(db, loan, rule, at, LoanDoor.SELF_SERVICE, by_user_id=None)
     except lending.RenewalRefused as refused:
         _count_the_refusal(db, loan, refused, at)
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT, detail={"message": str(refused), "code": refused.code}
         ) from refused
     if renewed:
-        fees.stamp(db, loan, loan.book)
         db.commit()
     else:
         db.rollback()

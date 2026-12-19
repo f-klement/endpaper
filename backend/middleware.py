@@ -1,5 +1,6 @@
 """Response headers that constrain what a browser will do with our pages."""
 
+import re
 from collections.abc import Awaitable, Callable
 from typing import Final
 
@@ -186,6 +187,9 @@ _ARCHIVE_PATH_SUFFIX: Final = "/backup/restore"
 # A door counter's file, far under the image limit: refused at its own bound
 # before it is spooled, since its route reads the caller only after the form.
 _VISITS_IMPORT_PATH: Final = "/api/statistics/visits/import"
+# A vendor's record set file, up to 256 MiB (owner Q329), at its preview and its load:
+# the route counts its own cap while it spools, so this only keeps a larger body off the disk.
+_RECORD_SET_FILE_PATH: Final = re.compile(r"/api/record-sets/\d+/(?:preview|loads)")
 # Multipart framing costs a boundary and a header block per part.
 _MULTIPART_SLACK: Final = 64 * 1024
 
@@ -193,6 +197,7 @@ _BODY_METHODS: Final = frozenset({"POST", "PUT", "PATCH"})
 
 
 def _limit_for(path: str) -> int:
+    from record_sets import MAX_SET_BYTES
     from routers.backup import MAX_ARCHIVE_BYTES
     from visits import IMPORT_BYTES_MAX
 
@@ -200,6 +205,8 @@ def _limit_for(path: str) -> int:
         return MAX_ARCHIVE_BYTES + _MULTIPART_SLACK
     if path == _VISITS_IMPORT_PATH:
         return IMPORT_BYTES_MAX + _MULTIPART_SLACK
+    if _RECORD_SET_FILE_PATH.fullmatch(path):
+        return MAX_SET_BYTES + _MULTIPART_SLACK
     return MAX_UPLOAD_BYTES + _MULTIPART_SLACK
 
 

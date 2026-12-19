@@ -7206,6 +7206,11 @@ class TestOneDeploymentIssuesALoan:
             "the same forgetting stamping when it happened, as `patrons.erase` "
             "stamps, so `ck_loans_one_borrower` admits a loan naming nobody"
         ),
+        "circulation.py: writes loans.auto_renewal_tried_for": (
+            "the automatic renewal (ticket 854) stamping the due date it tried a loan at, which is "
+            "the run's bookkeeping: it says nothing about who has the book, and the renewal itself "
+            "goes through `lending.extend`, counted above"
+        ),
         "notifications.py: writes loans.notified_at": (
             "when a reminder last went out, which is delivery state rather "
             "than the loan: it says nothing about who has the book or when it "
@@ -9947,7 +9952,8 @@ class TestOnlyTheNamedModulesTurnOutsideXmlIntoATree:
 #: door is where it is fed. Each door builds and feeds in one function today,
 #: so this adds no row; it keeps a door in the census when its parser comes
 #: from a factory elsewhere, which `xml_parse.py` is the natural home for and
-#: which would otherwise name only the factory. A door feeding a parser by
+#: which would otherwise name only the factory. `fed_parts` is the same door
+#: over a stream too large to hold. A door feeding a parser by
 #: calling its `feed` directly is outside it.
 #:
 #: **This is a census of five modules' entry points and not of every parse**:
@@ -9960,7 +9966,7 @@ _PARSE_ENTRY_POINTS: Final[dict[tuple[str, ...], frozenset[str]]] = {
     ("json",): frozenset({"loads", "load"}),
     ("zipfile",): frozenset({"ZipFile"}),
     ("csv",): frozenset({"reader", "DictReader"}),
-    ("xml_parse",): frozenset({"fed"}),
+    ("xml_parse",): frozenset({"fed", "fed_parts"}),
 }
 
 
@@ -10045,6 +10051,8 @@ def _parse_sites(source: str) -> list[tuple[str, tuple[str, ...]]]:
 #: elsewhere inside a registered door is read by eye.
 _BYTE_DOORS: Final[dict[str, str]] = {
     "marc.py::_parsed": "tests/test_marc.py::TestAnUploadIsReadOrRefusedByName",
+    # A set file, streamed a part at a time under the same refusals as an upload.
+    "marc.py::_cut_parts": "tests/test_marc.py::TestASetFileIsCountedOrRefusedByName",
     "metadata.py::_parsed": ("tests/test_metadata.py::TestACatalogueAnswerIsReadOrRefusedByName"),
     "harvester.py::_parsed": "tests/test_harvester.py::TestAResponseIsReadOrRefusedByName",
     # The NAF's and the BNP's one parse; the BNP's path has its own property,
@@ -10079,6 +10087,11 @@ _BYTE_DOORS: Final[dict[str, str]] = {
         "second round: any member's upload, hardened by named cases, with a decode of its own"
     ),
     "csv_import.py::_headers_of": "second round, with `_read_table`",
+    "patron_import.py::_table": (
+        "second round: an admin's upload under `config.MAX_UPLOAD_BYTES`, with a "
+        "decode of its own; a field past the csv bound, a file past `MAX_ROWS` "
+        "and a cp1252 file are named cases"
+    ),
     "routers/kosync.py::_body": (
         "second round: a device's push body, any bytes up to the body limit; "
         "unparseable, too deep and a list are each the reference's 400, and a "
@@ -10647,33 +10660,39 @@ def _names_returned_at(source: str) -> list[int]:
 #: `redate` (ticket 857), and the two verbs over
 #: them that count the event (`give_back`, `extend`), so a caller of either is
 #: read as a caller of what it wraps.
+#: The one circulation verb over `extend` (`circulation.renew_under`, ticket 854), which
+#: every renewing door calls: its caller is read as a caller of `extend`, or the desk's
+#: and the card's renewals would leave the freeze check without a word.
+_WRAPS_A_RENEWAL: Final = frozenset({"circulation.renew_under"})
 _ENDS_OR_RENEWS: Final = frozenset({"close", "close_as_lost", "renew", "redate", "give_back", "extend"})
 #: Every one of them comes after the freeze: a renewal or an edit moves the due date past the late days
 #: owed, and a return takes a patron who asked to be forgotten off the loan, which `fees.freeze`
 #: then charges nobody.
-_AFTER_THE_FREEZE: Final = frozenset(f"lending.{name}" for name in _ENDS_OR_RENEWS)
-#: What reads the borrower and so comes before every one of them: the freeze, and the lost
-#: loan's replacement, which names the patron it charges.
-_READS_THE_BORROWER: Final = frozenset({"fees.freeze", "fees.charge_loss"})
+_AFTER_THE_FREEZE: Final = frozenset(f"lending.{name}" for name in _ENDS_OR_RENEWS) | _WRAPS_A_RENEWAL
+#: What reads the borrower and so comes before every one of them: the freeze, the lost
+#: loan's replacement, which names the patron it charges, and a late return's or renewal's suspension.
+_READS_THE_BORROWER: Final = frozenset({"fees.freeze", "fees.charge_loss", "circulation.suspend"})
 #: What brings a copy back to the shelf, or puts it aside for the queue, read beside them by
 #: `TestEveryDoorThatBringsACopyBackCaptures`.
 _BRINGS_BACK: Final = frozenset({"find", "capture"})
 
 
-def _lending_calls(source: str, own: bool = False) -> dict[str, list[tuple[str, int]]]:
+def _lending_calls(source: str, module: str = "") -> dict[str, list[tuple[str, int]]]:
     """Each function's calls of `_ENDS_OR_RENEWS` and `_BRINGS_BACK` out of
-    `lending` and of `_READS_THE_BORROWER`, as `(name, line)`, keyed by the innermost function holding
-    them. An import of one of `_ENDS_OR_RENEWS` out of `lending` is keyed `<import>`, so a
-    bare `close(loan, now)` is reported rather than missed.
-    `own` is for `lending.py` itself, where that bare call is the module's
-    own spelling and is counted as the qualified one."""
+    `lending`, of `_WRAPS_A_RENEWAL` and of `_READS_THE_BORROWER`, as `(name, line)`, keyed
+    by the innermost function holding them. An import of one of them by name (`from lending
+    import close`, `from circulation import renew_under`) is keyed `<import>`, so the bare
+    call it allows elsewhere is reported rather than missed.
+    `module` is the file `source` is, as `application_sources` names it: inside it a bare
+    call is the module's own spelling and is counted as the qualified one, so a bare
+    `renew_under` in `circulation.py` is `circulation.renew_under`."""
     found: dict[str, list[tuple[str, int]]] = {}
     tree = ast.parse(source)
     for node in ast.walk(tree):
-        if isinstance(node, ast.ImportFrom) and node.module == "lending":
-            for alias in node.names:
-                if alias.name in _ENDS_OR_RENEWS:
-                    found.setdefault("<import>", []).append((f"lending.{alias.name}", node.lineno))
+        if isinstance(node, ast.ImportFrom):
+            for name in _imported_verbs(node):
+                found.setdefault("<import>", []).append((name, node.lineno))
+    own = module.removesuffix(".py")
     for function in ast.walk(tree):
         if not isinstance(function, ast.FunctionDef | ast.AsyncFunctionDef):
             continue
@@ -10686,15 +10705,30 @@ def _lending_calls(source: str, own: bool = False) -> dict[str, list[tuple[str, 
         for call in ast.walk(function):
             if id(call) in inner or not isinstance(call, ast.Call):
                 continue
-            callee = call.func
-            name = ""
-            if isinstance(callee, ast.Attribute) and isinstance(callee.value, ast.Name):
-                name = f"{callee.value.id}.{callee.attr}"
-            elif own and isinstance(callee, ast.Name):
-                name = f"lending.{callee.id}"
-            if name in _READS_THE_BORROWER or name.removeprefix("lending.") in _ENDS_OR_RENEWS | _BRINGS_BACK:
+            name = _lending_callee(call.func, own)
+            if (
+                name in _READS_THE_BORROWER | _WRAPS_A_RENEWAL
+                or name.removeprefix("lending.") in _ENDS_OR_RENEWS | _BRINGS_BACK
+            ):
                 found.setdefault(function.name, []).append((name, call.lineno))
     return found
+
+
+def _imported_verbs(node: ast.ImportFrom) -> list[str]:
+    """The verbs `node` imports by name that `_lending_calls` reads, qualified."""
+    verbs = _WRAPS_A_RENEWAL | {f"lending.{name}" for name in _ENDS_OR_RENEWS}
+    qualified = (f"{node.module}.{alias.name}" for alias in node.names)
+    return [name for name in qualified if name in verbs]
+
+
+def _lending_callee(callee: ast.expr, own: str) -> str:
+    """`module.attr` for a call through a module name; a bare call qualified by `own`, the
+    module it is written in; else empty."""
+    if isinstance(callee, ast.Attribute) and isinstance(callee.value, ast.Name):
+        return f"{callee.value.id}.{callee.attr}"
+    if own and isinstance(callee, ast.Name):
+        return f"{own}.{callee.id}"
+    return ""
 
 
 class TestEveryReturnAndRenewalFreezes:
@@ -10731,6 +10765,14 @@ class TestEveryReturnAndRenewalFreezes:
             "freezes: the late days up to the declare are owed and kept (owner, Q185 of ticket 844), "
             "and the replacement is charged before the close, while the loan names its patron"
         ),
+        "circulation.py: renew_under": (
+            "leaves the freeze to its callers: the one verb every renewing door calls, and each "
+            "caller of it is a row here"
+        ),
+        "circulation.py: _refused_by_itself": (
+            "renews without a freeze: the automatic renewal (ticket 854) tries only a loan whose "
+            "due date is still ahead (`notifications.due_for_auto_renewal`), so no late day is owed"
+        ),
         "lending.py: close_as_lost": (
             "charges nothing itself: the lost close, whose one caller above freezes first"
         ),
@@ -10740,8 +10782,8 @@ class TestEveryReturnAndRenewalFreezes:
             "asked to be forgotten, so the fee is written with the return"
         ),
         "lending.py: extend": (
-            "leaves the freeze to its callers: it renews and counts a renewal, and its callers, "
-            "`desk_renew` and `patron_renew`, freeze before calling it"
+            "leaves the freeze to its callers: it renews and counts a renewal, and its one "
+            "caller, `circulation.renew_under`, is a row above"
         ),
     }
 
@@ -10750,8 +10792,11 @@ class TestEveryReturnAndRenewalFreezes:
         return {
             f"{module}: {function}": calls
             for module, source in application_sources().items()
-            for function, calls in _lending_calls(source, own=module == "lending.py").items()
-            if any(name.removeprefix("lending.") in _ENDS_OR_RENEWS for name, _ in calls)
+            for function, calls in _lending_calls(source, module).items()
+            if any(
+                name in _WRAPS_A_RENEWAL or name.removeprefix("lending.") in _ENDS_OR_RENEWS
+                for name, _ in calls
+            )
         }
 
     def test_the_functions_that_end_or_renew_a_loan_are_the_argued_ones(self):
@@ -10785,6 +10830,49 @@ class TestEveryReturnAndRenewalFreezes:
             ended = min(line for name, line in callers[key] if name in _AFTER_THE_FREEZE)
             assert charged < ended, f"{key} charges a loss after it closes the loan, so it charges nobody"
 
+    def test_each_return_suspends_before_it_gives_back(self):
+        """A late return under suspending terms suspends the patron (ticket 858, Q394), at every
+        door a copy comes back through; after `give_back` a patron who asked to be forgotten is
+        off the loan, and the suspension finds nobody."""
+        callers = self._callers()
+        returning = sorted(key for key, calls in callers.items() if "lending.give_back" in dict(calls))
+        assert returning == [
+            "routers/loans.py: _give_back_at_the_desk",
+            "routers/loans.py: return_loan",
+            "routers/stocktakes.py: _return_a_claim",
+        ]
+        for key in returning:
+            suspended = [line for name, line in callers[key] if name == "circulation.suspend"]
+            given = min(line for name, line in callers[key] if name == "lending.give_back")
+            assert suspended, f"{key} returns a loan and suspends nobody for a late return"
+            assert min(suspended) < given, f"{key} suspends after the return, so it suspends nobody"
+
+    def test_each_renewal_suspends_before_it_renews(self):
+        """A late renewal under suspending terms suspends for the late days so far (owner, Q411),
+        as the freeze charges them under fees; after `extend` the due date has moved past them.
+        A staff edit of the due date (`redate`) suspends as a renewal does, for the same reason.
+        A renewing door reaches `extend` through `circulation.renew_under`, which leaves the
+        suspension to its callers as it leaves the freeze, so its callers are read here."""
+        moves = {"circulation.renew_under", "lending.redate"}
+        callers = self._callers()
+        renewing = sorted(key for key, calls in callers.items() if moves & dict(calls).keys())
+        assert renewing == [
+            "circulation.py: _refused_by_itself",
+            "routers/loans.py: desk_renew",
+            "routers/loans.py: edit_due_date",
+            "routers/patron.py: patron_renew",
+        ]
+        # The automatic renewal tries only a loan whose due date is still ahead
+        # (`notifications.due_for_auto_renewal`), so no late day is there to suspend for,
+        # as its row in CALLERS argues for the freeze.
+        for key in (key for key in renewing if key != "circulation.py: _refused_by_itself"):
+            suspended = [line for name, line in callers[key] if name == "circulation.suspend"]
+            renewed = min(line for name, line in callers[key] if name in moves)
+            assert suspended, f"{key} moves a late loan's due date and suspends nobody"
+            assert min(suspended) < renewed, (
+                f"{key} suspends after the due date moved, so it counts no late day"
+            )
+
     def test_a_loss_charged_after_the_close_is_read_in_order(self):
         """What the test above reads: the charge's line follows the close's."""
         source = (
@@ -10814,7 +10902,17 @@ class TestEveryReturnAndRenewalFreezes:
     def test_a_bare_close_inside_the_lending_module_is_reported(self):
         """The module's own spelling, which needs no import to reach `close`."""
         source = "def lose(loan, now):\n    close(loan, now)\n"
-        assert _lending_calls(source, own=True) == {"lose": [("lending.close", 2)]}
+        assert _lending_calls(source, "lending.py") == {"lose": [("lending.close", 2)]}
+
+    def test_a_bare_renewal_inside_the_circulation_module_is_reported(self):
+        """Where `renew_under` lives, a new caller spells it bare."""
+        source = "def again(db, loan, rule, now, door):\n    renew_under(db, loan, rule, now, door)\n"
+        assert _lending_calls(source, "circulation.py") == {"again": [("circulation.renew_under", 2)]}
+
+    def test_a_renewal_imported_by_name_is_reported(self):
+        """Elsewhere, a bare `renew_under` needs its import, which is reported."""
+        source = "from circulation import renew_under\n"
+        assert _lending_calls(source) == {"<import>": [("circulation.renew_under", 1)]}
 
 
 class TestEveryDoorThatBringsACopyBackCaptures:
@@ -10841,7 +10939,7 @@ class TestEveryDoorThatBringsACopyBackCaptures:
         return {
             f"{module}: {function}": [name for name, _ in calls]
             for module, source in application_sources().items()
-            for function, calls in _lending_calls(source, own=module == "lending.py").items()
+            for function, calls in _lending_calls(source, module).items()
             if any(name in {"lending.close", "lending.give_back", "lending.find"} for name, _ in calls)
         }
 

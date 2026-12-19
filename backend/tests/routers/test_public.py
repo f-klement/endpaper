@@ -29,7 +29,7 @@ from models import LANGUAGE_MAX, Book, Loan, SearchTerm, TallyMonth
 from routers.public import PUBLIC_PAGE_PREFIX, PUBLIC_PREFIX, public_reader
 from schemas import PublicBookOut
 from tallies import NONE_CODE
-from tests.helpers import a_minute_ago, a_pickup, items, total
+from tests.helpers import a_minute_ago, a_pickup, a_write_lock_held_elsewhere, items, total
 
 
 def _publish(db, *, mode: bool = True, published: bool = True, indexed: bool = False):
@@ -1130,6 +1130,16 @@ class TestTheCatalogueIsCounted:
         assert (answer.status_code, total(answer)) == (200, 1)
         assert (nothing.status_code, total(nothing)) == (200, 0)
         assert "zanzibarquest" not in caplog.text
+
+    @pytest.mark.sqlite_only(reason="holds SQLite's write lock from a second connection")
+    def test_a_search_while_another_writer_holds_the_lock_still_answers_its_page(self, client, db, shelf):
+        """A real lock: the count fails at its savepoint's BEGIN, after the page is built."""
+        _publish(db)
+        db.close()
+        with a_write_lock_held_elsewhere():
+            answer = client.get(f"{PUBLIC_PREFIX}/books?q=Public")
+
+        assert (answer.status_code, total(answer)) == (200, 1)
 
 
 def _prefixed_shelf(db, book_id: int, prefix: str, access: str = "open") -> None:

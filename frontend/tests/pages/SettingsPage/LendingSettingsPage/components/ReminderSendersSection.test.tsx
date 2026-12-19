@@ -466,11 +466,13 @@ describe("the in app channel", () => {
 
 describe("each patron notice draws its own health line", () => {
   // Owner, Q253: the ready, the lapsing and the due soon mail each have a
-  // standing record, like the overdue notice above them.
+  // standing record, like the overdue notice above them, and so does the
+  // automatic renewal digest (ticket 854).
   it.each([
     OverdueSender.pickup_ready,
     OverdueSender.pickup_lapsing,
     OverdueSender.due_soon,
+    OverdueSender.auto_renewal,
   ])("draws the %s record", (sender) => {
     renderSection(
       { pickup_patron_mail_enabled: true, due_soon_patron_mail_enabled: true },

@@ -1,7 +1,8 @@
 """Tests for backend/routers/stocktakes.py."""
 
 import json
-from datetime import datetime, timedelta
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from fastapi import HTTPException
@@ -480,7 +481,7 @@ class TestClosing:
         assert closed.status_code == 200, closed.text
         writes = {
             "push": lambda: stocktakes._append(db, row, StocktakeSightingsIn.model_validate(_batch(ISBN))),
-            "close": lambda: stocktakes._freeze(db, row),
+            "close": lambda: stocktakes._freeze(db, row, member["user"]["id"]),
         }
         with pytest.raises(HTTPException) as refused:
             writes[write]()
@@ -687,14 +688,24 @@ class TestAClaimedCopySeenComesBack:
     close (ticket 844, owner Q189); an unclaimed one stays out."""
 
     @staticmethod
-    def _lent_and_seen(client, admin, make_book, db, *, claimed: bool) -> tuple[int, dict]:
+    def _lent_and_seen(
+        client, admin, make_book, db, *, claimed: bool, borrower: dict | None = None, days_late: int = 0
+    ) -> tuple[int, dict]:
+        """A copy lent to `borrower`, a typed name unless given, due `days_late` days ago where
+        that is more than none, claimed if `claimed`, then seen at a stocktake that closes."""
         settings_store.set_value(db, SettingKey.LIBRARY_MODE, "true")
         db.commit()
         book_id, code = _shelved(make_book, admin, db)
         lent = client.post(
-            "/api/loans", json={"book_id": book_id, "loaned_to_name": "Kim"}, headers=admin["headers"]
+            "/api/loans",
+            json={"book_id": book_id} | (borrower or {"loaned_to_name": "Kim"}),
+            headers=admin["headers"],
         )
         assert lent.status_code == 201, lent.text
+        if days_late:
+            due = datetime.now(UTC).replace(tzinfo=None) - timedelta(days=days_late)
+            db.get(models.Loan, lent.json()["id"]).due_at = due
+            db.commit()
         if claimed:
             claim = client.post(f"/api/loans/{lent.json()['id']}/claim", headers=admin["headers"])
             assert claim.status_code == 200, claim.text
@@ -716,6 +727,29 @@ class TestAClaimedCopySeenComesBack:
         self._lent_and_seen(client, admin, make_book, db, claimed=True)
         returned = db.query(models.TallyMonth).filter(models.TallyMonth.measure == "returned").one()
         assert returned.door == "stocktake"
+
+    def test_a_late_claimed_loan_of_a_patron_under_suspending_terms_suspends_them(
+        self, client, admin, make_book, db
+    ):
+        """Ticket 858: the stocktake's return is a return, its late days counted to the claim."""
+        import circulation
+
+        circulation.set_rule(
+            db,
+            replace(circulation.DEFAULT_RULE, suspension_days_per_late_day=1, suspension_max_days=30),
+        )
+        patron = models.Patron(card_number="S1", surname="Lee")
+        db.add(patron)
+        db.commit()
+        borrower = {"loaned_to_patron_id": patron.id}
+        self._lent_and_seen(client, admin, make_book, db, claimed=True, borrower=borrower, days_late=5)
+
+        [block] = db.query(models.PatronBlock).all()
+        assert (block.patron_id, block.kind, block.reason.startswith("Days late: 5.")) == (
+            patron.id,
+            "suspension",
+            True,
+        )
 
     def test_an_unclaimed_loan_seen_while_out_stays_out(self, client, admin, make_book, db):
         loan_id, _ = self._lent_and_seen(client, admin, make_book, db, claimed=False)

@@ -1125,6 +1125,7 @@ export const en = {
   "libraryStats.part.doorPatron": "Asked by the patron",
   "libraryStats.part.doorLectern": "At the Lectern",
   "libraryStats.part.doorApproval": "Approved request",
+  "libraryStats.part.doorAutomatic": "Renewed by itself",
   "libraryStats.part.doorHold": "Filling a hold",
   "libraryStats.metric.loansByDoor": "Loans by door",
   "libraryStats.metric.loadByDoor": "Desk load by door",
@@ -2203,6 +2204,7 @@ export const en = {
   "settings.overdueSenderPickupLapsing": "Goes back soon email",
   "settings.overdueSenderDueSoon": "Due soon email",
   "settings.overdueSenderExpiry": "Registration ends email",
+  "settings.overdueSenderAutoRenewal": "Automatic renewal email",
   "settings.overdueNotSentNoAddress":
     "Nothing was sent: a patron with an overdue loan has no usable email address. Add one to their record, or switch the patron email off.",
   "settings.overdueRowNoAddress": "a patron has no usable email address.",
@@ -2561,6 +2563,8 @@ export const en = {
   "patrons.mails.pickup": "A copy put aside is ready, and lapses soon",
   "patrons.mails.dueSoon": "A loan is due soon",
   "patrons.mails.expiry": "The registration ends soon",
+  "patrons.mails.autoRenewal":
+    "Renew loans by themselves where their category's terms do",
   "patrons.expiresOn": "Registered until",
   // The patron's fee terms, drawn only in library mode. The category is an
   // admin's word and never reaches the patron.
@@ -2590,6 +2594,45 @@ export const en = {
   "patrons.batch.couldNotApply": "Could not change the patrons.",
   "patrons.batch.done":
     "Changed: {updated}. Already so: {unchanged}. No longer registered: {skipped}.",
+  // Importing another system's patrons (ticket 862): a row refused is listed
+  // by its spreadsheet row, the header being row 1, and the rest imports.
+  "patrons.import.open": "Import patrons",
+  "patrons.import.title": "Import patrons from another system",
+  "patrons.import.explain":
+    "A CSV file with a header row and a surname column, such as a Koha patron export. A row whose card number is already in use, or which the registration form would refuse, is listed here and the rest are imported. A row with no card number is issued one, so the same file sent again imports that row again. The import sends no mail and opens no account.",
+  // The category codes of the file chosen (Q417), mapped before the import.
+  "patrons.import.codes.title": "Category codes in this file",
+  "patrons.import.codes.explain":
+    "Pick the category each code's rows are given. A code that is the name of a category here is picked already; Koha's codes, such as PT or J, usually are not. A code left as not imported refuses its rows, which are listed after the import. A row with no code imports with no category.",
+  "patrons.import.codes.code": "Code",
+  "patrons.import.codes.rows": "Rows",
+  "patrons.import.codes.categoryFor": "Category for {code}",
+  "patrons.import.codes.notImported": "Not imported",
+  "patrons.import.file": "CSV file",
+  "patrons.import.start": "Import",
+  "patrons.import.importing": "Importing...",
+  "patrons.import.couldNot": "Could not import the file.",
+  "patrons.import.done":
+    "Imported: {imported}. Card numbers issued: {issued}. Refused: {refused}.",
+  "patrons.import.row": "Row",
+  "patrons.import.reason": "Why",
+  "patrons.import.reason.invalid": "The form would refuse it: {fields}",
+  "patrons.import.reason.taken": "Another patron carries this card number",
+  "patrons.import.reason.withdrawn":
+    "This card number belonged to a replaced card",
+  "patrons.import.reason.copyShaped": "Reads as a copy's number or an ISBN",
+  "patrons.import.reason.repeated": "An earlier row carries this card number",
+  "patrons.import.reason.unmappedCategory":
+    "No category was picked for its code {code}: pick one and send the file again",
+  "patrons.import.duplicates":
+    "Imported, but may repeat a patron already registered, or an earlier row, by the same name or email address: rows {rows}.",
+  "patrons.import.ignored": "Columns not read: {columns}.",
+  "patrons.import.refused.empty": "That file is empty.",
+  "patrons.import.refused.noTable": "That file could not be read as a table.",
+  "patrons.import.refused.noSurname":
+    "That file has no surname column, so no patron in it can be registered.",
+  "patrons.import.refused.tooManyRows":
+    "That file holds more patrons than one import takes. Split it and import each part.",
   // A member at the desk (Q138): the name, the whole card or its last four,
   // never an email or a card prefix, and a row shows the card's tail alone.
   "patrons.desk.explain":
@@ -3034,6 +3077,8 @@ export const en = {
     "When a copy I asked for is ready, and before it goes back",
   "patron.mails.dueSoon": "A few days before a loan is due",
   "patron.mails.expiry": "Before my registration ends",
+  "patron.mails.autoRenewal":
+    "Renew my loans by themselves the day before they are due, and tell me what renewed",
   "patron.mails.explain":
     "Overdue reminders and mails about your account cannot be turned off here. The library decides whether each of these goes out at all.",
   "patron.mails.couldNotSave": "Could not change which mails you get.",
@@ -3244,6 +3289,8 @@ export const en = {
     "Blocked from borrowing while loans are overdue.",
   "patronBlocks.kind.manual": "Block",
   "patronBlocks.kind.suspension": "Suspension",
+  "patronBlocks.lateBy": "Days late: {days}, due {date}",
+  "patronBlocks.declaredLost": "Declared lost",
   "patronBlocks.through": "through {date}",
   "patronBlocks.untilLifted": "until lifted",
   "patronBlocks.ended": "Ended",
@@ -5408,6 +5455,8 @@ export const en = {
     "Renewal opens this many days before the due date (blank for any time)",
   "settings.circulation.hardDue":
     "Hard due date: the desk and renewals shorten a due date to the last open day on or before this date (blank for none)",
+  "settings.circulation.autoRenews":
+    "Renew loans by themselves the day before they are due, where nothing refuses it",
   "settings.circulation.hardDuePassed":
     "This date has passed: it shortens no new loan, and a loan due by it renews no further.",
   "settings.circulation.limit":
@@ -5416,6 +5465,12 @@ export const en = {
     "Requests one patron may have open (blank for no limit)",
   "settings.circulation.overdueBlock":
     "Overdue loans that block a patron from borrowing (blank for no block)",
+  "settings.circulation.suspendRate":
+    "Days of suspension from borrowing for each day a loan comes back late (blank for overdue fees instead)",
+  "settings.circulation.suspendCap":
+    "Most days one late return suspends (needed with the days above)",
+  "settings.circulation.suspendsInstead":
+    "A late return under these terms suspends borrowing and is charged no overdue fee.",
   "settings.circulation.saveRule": "Save the loan rule",
   "settings.circulation.keptForever": "Returned loans are kept for ever.",
   "settings.circulation.keptFor": "Returned loans are kept for {days} days.",
@@ -5489,6 +5544,36 @@ export const en = {
   "settings.circulationStatistics.untitledItem": "An unnamed copy (#{id})",
   "settings.circulationStatistics.failed":
     "The loan statistics could not be loaded.",
+  "staffLog.title": "Staff action log",
+  "staffLog.intro":
+    "Who registered or changed a patron's record or closed their account, who took back, renewed or redated a loan, and who changed a setting, and when, kept for twelve months. Patrons and loans are named by number. A name, a contact detail, a card number and the library's own fields show that they changed, never their values; a setting shows its values only for the default loan rule and the retention period. Fees are in the fee log.",
+  "staffLog.empty": "Nothing logged in the last twelve months.",
+  "staffLog.failed": "The staff action log could not be loaded.",
+  "staffLog.newer": "Newer",
+  "staffLog.older": "Older",
+  "staffLog.dueDateEdited":
+    "{by} moved the due date of loan {loan} from {before} to {after}.",
+  "staffLog.patronEdited":
+    "{by} changed {field} of patron {patron} from {before} to {after}.",
+  "staffLog.patronEditedWithheld":
+    "{by} changed {field} of patron {patron}. The value is not kept.",
+  "staffLog.patronErased": "{by} erased patron {patron}.",
+  "staffLog.patronCreated": "{by} registered patron {patron}.",
+  "staffLog.accountClosed": "{by} closed the account of patron {patron}.",
+  "staffLog.loanReturned": "{by} took back loan {loan}.",
+  "staffLog.loanRenewed":
+    "{by} renewed loan {loan}, moving its due date from {before} to {after}.",
+  "staffLog.settingChanged":
+    "{by} changed the setting {field} from {before} to {after}.",
+  "staffLog.settingNamed":
+    "{by} changed the setting {field}. The value is not kept.",
+  "staffLog.settingsRequest": "{by} changed settings by {field}.",
+  "staffLog.unknown": "{by} did something this version cannot show.",
+  "staffLog.removedAccount": "A removed account",
+  "staffLog.nothing": "nothing",
+  "staffLog.on": "on",
+  "staffLog.off": "off",
+  "staffLog.forEver": "for ever",
   // ── First run: household or library ─────────────────────────────────────
   "firstRun.title": "Set up this installation",
   "firstRun.intro":
@@ -5795,6 +5880,7 @@ export const en = {
   "mailTexts.message.ready": "Ready to collect",
   "mailTexts.message.lapsing": "Collect soon",
   "mailTexts.message.dueSoon": "Due back soon",
+  "mailTexts.message.autoRenewal": "Loans renewed by themselves",
   "mailTexts.message.expiry": "Registration ends soon",
   "mailTexts.message.fileLoan": "File loan link",
   "mailTexts.message.paidForYou": "Paid by another person",

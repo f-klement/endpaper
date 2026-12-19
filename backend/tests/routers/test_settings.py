@@ -7,6 +7,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
+from sqlalchemy import select
 
 import credentials
 import metadata
@@ -14,8 +15,8 @@ import notifications
 import settings_store
 import sources
 import targets
-from enums import CatalogueSource, Disposition, OverdueNotifyReason, OverdueSender, SettingKey
-from models import Patron
+from enums import CatalogueSource, Disposition, OverdueNotifyReason, OverdueSender, SettingKey, StaffAction
+from models import Patron, StaffActionEntry
 from routers import settings as settings_router
 from schemas import RecoveryPhraseOut
 from schemas.settings import MAX_RESHELVING_HOURS
@@ -2810,6 +2811,100 @@ class TestTheLinkResolver:
         )
 
         assert settings_store.link_resolver_url(db) == ""
+
+
+class TestASettingsChangeIsLogged:
+    """Owner Q406: each field `PUT /api/settings` moves is in the staff action
+    log by its name, never its value, which may be a secret."""
+
+    @staticmethod
+    def _logged(db) -> list[tuple]:
+        db.expire_all()
+        rows = db.scalars(select(StaffActionEntry).order_by(StaffActionEntry.id))
+        return [(row.action, row.field, row.before, row.after, row.by_user_id) for row in rows]
+
+    def test_a_field_moved_is_logged_by_name_and_one_sent_unmoved_is_not(self, client, admin, db):
+        client.put("/api/settings", json={"google_books_enabled": True}, headers=admin["headers"])
+        earlier = len(self._logged(db))
+
+        for _ in range(2):
+            res = client.put("/api/settings", json={"google_books_enabled": False}, headers=admin["headers"])
+            assert res.status_code == 200, res.text
+
+        moved = (StaffAction.SETTING_CHANGED, "google_books_enabled", None, None, admin["user"]["id"])
+        assert self._logged(db)[earlier:] == [moved]
+
+    def test_a_secret_sent_is_logged_by_name_with_no_value(self, client, admin, db):
+        client.post("/api/settings/credential-key", headers=admin["headers"])
+        earlier = len(self._logged(db))
+        sent = {"google_books_api_key": "AIzaSy-hidden"}
+
+        res = client.put("/api/settings", json=sent, headers=admin["headers"])
+
+        assert res.status_code == 200, res.text
+        logged = (StaffAction.SETTING_CHANGED, "google_books_api_key", None, None, admin["user"]["id"])
+        assert self._logged(db)[earlier:] == [logged]
+
+    def test_a_refusal_met_part_way_logs_what_it_left_written(self, client, admin, db):
+        """With no key, the Google key is refused after its switch was written."""
+        earlier = len(self._logged(db))
+        payload = {"google_books_enabled": True, "google_books_api_key": "AIzaSy-hidden"}
+
+        res = client.put("/api/settings", json=payload, headers=admin["headers"])
+
+        assert res.status_code == 409, res.text
+        moved = (StaffAction.SETTING_CHANGED, "google_books_enabled", None, None, admin["user"]["id"])
+        assert self._logged(db)[earlier:] == [moved]
+
+    def test_a_pinned_field_refuses_the_request_before_any_write(self, client, admin, db, monkeypatch):
+        monkeypatch.setenv("MAIL_SERVER", "smtp.deployment.test")
+        earlier = len(self._logged(db))
+        payload = {"google_books_enabled": True, "mail_server": "smtp.typed.test"}
+
+        res = client.put("/api/settings", json=payload, headers=admin["headers"])
+
+        assert res.status_code == 409, res.text
+        assert settings_store.get_bool(db, SettingKey.GOOGLE_BOOKS_ENABLED) is False
+        assert self._logged(db)[earlier:] == []
+
+    def test_the_credential_key_is_logged_by_its_request(self, client, admin, db):
+        earlier = len(self._logged(db))
+        client.post("/api/settings/credential-key", headers=admin["headers"])
+        client.delete("/api/settings/credential-key", headers=admin["headers"])
+
+        user = admin["user"]["id"]
+        assert self._logged(db)[earlier:] == [
+            (StaffAction.SETTING_CHANGED, "POST /api/settings/credential-key", None, None, user),
+            (StaffAction.SETTING_CHANGED, "DELETE /api/settings/credential-key", None, None, user),
+        ]
+
+    def test_a_restored_key_is_logged_by_its_request(self, client, admin, db):
+        """No plaintext secret waits to be sealed here, so the restore moves no
+        row and only its request can say it happened."""
+        phrase = client.post("/api/settings/credential-key", headers=admin["headers"]).json()["phrase"]
+        credentials.key_file().unlink()
+        earlier = len(self._logged(db))
+
+        res = client.put("/api/settings/credential-key", json={"phrase": phrase}, headers=admin["headers"])
+
+        assert res.status_code == 200, res.text
+        user = admin["user"]["id"]
+        restored = (StaffAction.SETTING_CHANGED, "PUT /api/settings/credential-key", None, None, user)
+        assert self._logged(db)[earlier:] == [restored]
+
+    def test_a_catalogue_login_is_logged_by_its_request_never_the_login(self, client, admin, db):
+        client.post("/api/settings/credential-key", headers=admin["headers"])
+        earlier = len(self._logged(db))
+        path = "/api/settings/catalogue-sources/bnu/credential"
+
+        client.put(path, json={"username": "alice", "password": "hunter2"}, headers=admin["headers"])
+        client.delete(path, headers=admin["headers"])
+
+        user = admin["user"]["id"]
+        assert self._logged(db)[earlier:] == [
+            (StaffAction.SETTING_CHANGED, f"PUT {path}", None, None, user),
+            (StaffAction.SETTING_CHANGED, f"DELETE {path}", None, None, user),
+        ]
 
 
 def _lapsed_patrons(db, count: int) -> None:

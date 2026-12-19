@@ -118,6 +118,7 @@ shown. `.env.example` in the repository root is a commented sample file to start
 | `ALLOW_TYPED_CATALOGUES` | `false` | `true` lets an admin add a catalogue this build does not ship, in library mode, by typing its SRU address (a typed Z39.50 catalogue waits on a measured probe). Such a catalogue is asked only by ISBN, after every other catalogue missed, through a door that refuses a non public address, a redirect and most privileged ports: [security](security.md#typed-catalogues) |
 | `WEB_CONCURRENCY` | empty | Read by uvicorn: how many server processes to start, one when empty. Leave it unset or at 1. The tickers and an admin's open access run each live in one process's memory, so a second process runs its own and a poll may reach the wrong one. Above 1, the server logs a warning at startup: [Free online copies](#free-online-copies) |
 | `LENDING_STORE_DIR` | empty | The folder library mode lends ebook files from, mounted read only. Endpaper reads a file there and keeps no copy; an admin records which file a copy is and the rights it is lent on. Empty means no file is lent. An environment variable and never a setting, so no admin session can point the server at a path of its choosing |
+| `RECORD_SET_DIR` | empty | The folder library mode loads vendor record set files from, mounted read only, for a file too large to send through a browser: up to 256 MB and 250,000 records, ISO 2709 or MARCXML. An admin names a file in it when loading a record set; it is read in place, and a load checks the file is unchanged before each step. Empty means only uploads load. An environment variable and never a setting, for the reason `LENDING_STORE_DIR` is one |
 
 ### Database
 
@@ -579,6 +580,14 @@ at the container's port 8000.
   `X-Forwarded-Proto: https` says, so a LAN install with no certificate is never locked out.
 - **The request body limit** has to fit a backup archive, which holds every cover image.
   nginx's default limit refuses all but the smallest restore; raise `client_max_body_size`.
+- **The read timeout** has to outlast the longest request a library makes. Two hold their
+  request open until done: a patron import, which at its 20,000 row bound can take about a
+  minute and is still completed when a proxy cuts off its report; and the first request of a
+  vendor record set load, whether the file is uploaded or read from `RECORD_SET_DIR`, since its
+  preview and its start each read the whole file before answering. At the cap, 250,000 MARCXML
+  records, a start took about 30 s and a preview about a minute on a measured container, and a
+  slower host takes longer. nginx's default `proxy_read_timeout` is 60 s; raise it to 300 s
+  beside `client_max_body_size`.
 - **Rate limits are keyed per address only where no username is available**, and the app
   does not trust `X-Forwarded-For`, since a client can set it. Behind a proxy those limits
   therefore apply to everybody together. The ones on sign in key on the username as well.

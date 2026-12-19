@@ -99,6 +99,7 @@ from routers import (
     reader_apps,
     readwise,
     record_reports,
+    record_sets,
     settings,
     sru,
     stations,
@@ -619,6 +620,7 @@ app.include_router(public.router)
 app.include_router(purchase_suggestions.router)
 app.include_router(readwise.router)
 app.include_router(record_reports.router)
+app.include_router(record_sets.router)
 # The second router whose routes answer without a session, and it borrows the
 # first one's gate rather than carrying its own: see `routers/sru.py`. Before
 # the SPA mount for the reason `/robots.txt` is, since `/sru` is likewise a path

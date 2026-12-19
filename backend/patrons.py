@@ -22,8 +22,9 @@ import logging
 import secrets
 from collections import Counter
 from collections.abc import Callable, Collection, Iterable
+from dataclasses import dataclass
 from datetime import UTC, date, datetime
-from typing import Any, Final, Literal, cast
+from typing import Any, Final, Literal, Self, cast
 
 from sqlalchemy import (
     CursorResult,
@@ -47,6 +48,7 @@ import accession
 import fees
 import logs
 import patron_data
+import staff_log
 import tallies
 from database import SessionLocal
 from enums import PatronMessageKind
@@ -227,9 +229,9 @@ def possible_duplicates(
     in any case. **The member's door passes no address**, for
     `find_for_member`'s reason: a match would tell them who uses one.
     """
-    given = "" if given_names is None else fold_patron_name(given_names)
+    folded_surname, given = _name_key(surname, given_names)
     given_column = _GIVEN
-    same_name = and_(Patron.surname_folded == fold_patron_name(surname), given_column == given)
+    same_name = and_(Patron.surname_folded == folded_surname, given_column == given)
     matches: list[ColumnElement[bool]] = [same_name]
     if email is not None:
         matches.append(Patron.id.in_(_same_address(db, email)))
@@ -237,16 +239,61 @@ def possible_duplicates(
     return list(db.scalars(query))
 
 
-def _same_address(db: Session, email: str) -> list[int]:
-    """The ids of the patrons whose address is `email` in any case.
+def _name_key(surname: str, given_names: str | None) -> tuple[str, str]:
+    """A name as the duplicate rule compares it: surname and given names folded,
+    no given names as an empty string, so `_GIVEN` matches it."""
+    return fold_patron_name(surname), "" if given_names is None else fold_patron_name(given_names)
+
+
+def _address_key(email: str) -> str:
+    """An address as the duplicate rule compares it.
 
     Folded here and not in SQL, as `patron_access.request_reset` does: SQLite's
-    `lower()` folds ASCII only, so `Ärzte@` would never warn of `ärzte@`. Only
-    the id and the address of each patron with one are read.
+    `lower()` folds ASCII only, so `Ärzte@` would never warn of `ärzte@`.
     """
-    wanted = email.strip().lower()
+    return email.strip().lower()
+
+
+def _same_address(db: Session, email: str) -> list[int]:
+    """The ids of the patrons whose address is `email` by `_address_key`.
+    Only the id and the address of each patron with one are read."""
+    wanted = _address_key(email)
     rows = db.execute(select(Patron.id, Patron.email).where(Patron.email.is_not(None)))
-    return [patron_id for patron_id, address in rows if (address or "").strip().lower() == wanted]
+    return [patron_id for patron_id, address in rows if _address_key(address or "") == wanted]
+
+
+@dataclass
+class DuplicateWatch:
+    """`possible_duplicates`' rule over many registrations in one transaction,
+    an import's: the register's names and addresses are read once, and each
+    registration checked is remembered, so a later one repeating it is warned
+    of too. Per registration, `_same_address` would read every address again.
+
+    Its keys are `_name_key` and `_address_key`, the single rule's own, so a
+    change to what counts as a duplicate binds both doors."""
+
+    names: set[tuple[str, str]]
+    addresses: set[str]
+
+    @classmethod
+    def read(cls, db: Session) -> Self:
+        """The watch over the register as it stands."""
+        rows = db.execute(select(Patron.surname_folded, Patron.given_names_folded, Patron.email)).all()
+        return cls(
+            names={(surname, given or "") for surname, given, _ in rows},
+            addresses={_address_key(address) for _, _, address in rows if address},
+        )
+
+    def repeats(self, surname: str, given_names: str | None, email: str | None) -> bool:
+        """Whether `possible_duplicates` would warn of this registration,
+        earlier ones checked here included; then remember it."""
+        name = _name_key(surname, given_names)
+        address = _address_key(email) if email else None
+        found = name in self.names or address in self.addresses
+        self.names.add(name)
+        if address:
+            self.addresses.add(address)
+        return found
 
 
 class UnknownField(Exception):
@@ -654,6 +701,25 @@ def _count_erased(db: Session, ids: list[int], now: datetime) -> None:
         select(Patron.category_id, func.count()).where(Patron.id.in_(ids)).group_by(Patron.category_id)
     ):
         tallies.count(db, tallies.Measure.ERASED, now, tallies.of_category(category_id), by=erased)
+
+
+def register(db: Session, fields: dict[str, Any], by_user_id: int, now: datetime) -> Patron:
+    """Store a patron from these fields, as registered by `by_user_id`: a card
+    number issued where `fields` carry none, enrolled, and logged
+    (`staff_log.patron_created`). Flushes, does not commit.
+
+    **Every door that registers a patron comes through here**, the desk's
+    form and the import alike, so a step added to registration binds both.
+    What each door refuses first stays at the door, and so does queueing an
+    issued card (`printing.queue_card`): the form queues one, an import one
+    job for the file.
+    """
+    if fields.get("card_number") is None:
+        fields = {**fields, "card_number": issue_card_number(db)}
+    patron = Patron(**fields)
+    enrol(db, patron, now)
+    staff_log.patron_created(db, patron.id, by_user_id, now)
+    return patron
 
 
 def enrol(db: Session, patron: Patron, now: datetime) -> None:

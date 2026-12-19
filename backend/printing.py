@@ -749,15 +749,15 @@ def _opened_in_this_transaction(db: Session) -> dict[PrintRole, PrintJob]:
     return jobs
 
 
-def queue_card(db: Session, patron_id: int, at: datetime) -> None:
-    """Queue a library card for a patron just issued a card number. Flushes.
+def queue_card(db: Session, patron_ids: Collection[int], at: datetime) -> None:
+    """Queue one job of library cards for patrons just issued a card number. Flushes.
 
     Only while the admin's switch is on (owner, Q128). Issued means drawn by
-    `patrons.issue_card_number`, at registration or as a replacement: a number
-    an admin typed is a card the patron already holds.
+    `patrons.issue_card_number`, at registration, as a replacement or by an
+    import (`patron_import`): a number typed is a card the patron already holds.
     """
     if settings_store.get_bool(db, SettingKey.PRINT_CARD_AT_ISSUE):
-        enqueue(db, PrintRole.LIBRARY_CARD, at, patron_ids=[patron_id])
+        enqueue(db, PrintRole.LIBRARY_CARD, at, patron_ids=patron_ids)
 
 
 def queue_notices(db: Session, patron_ids: Collection[int], at: datetime) -> set[int] | None:

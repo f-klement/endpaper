@@ -242,6 +242,7 @@ const LOAN_DOORS: ReadonlyMap<string, MessageKey> = new Map<string, MessageKey>(
     ["self_service", "libraryStats.part.doorSelfService"],
     ["stocktake", "libraryStats.part.doorStocktake"],
     ["approval", "libraryStats.part.doorApproval"],
+    ["automatic", "libraryStats.part.doorAutomatic"],
   ],
 );
 

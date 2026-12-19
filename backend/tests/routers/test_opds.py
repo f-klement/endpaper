@@ -9,13 +9,15 @@ and that deleting or moving a server takes its login with it.
 
 import pytest
 import respx
+from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
 import accession
 import credentials
 import fetch
 import importing
-from models import CatalogueCredential, OpdsServer
+from enums import StaffAction
+from models import CatalogueCredential, OpdsServer, StaffActionEntry
 from tests.test_errors import postgres_deadlock
 
 BASE = "http://10.0.9.9:8083/opds/books"
@@ -397,6 +399,50 @@ class TestTheCredentialLifecycle:
         assert all(key.startswith("opds-") for key in keys)
         assert all(credentials.is_safe_source(key) for key in keys)
         assert first["id"] not in {int(k.split("-")[1], 16) for k in keys}
+
+
+class TestAServersLoginIsLoggedAndItsConfigurationIsNot:
+    """Lead ruling on Q406: an OPDS server's login is a credential, logged by
+    its request and never the login; the server itself is catalogue
+    configuration and is not logged."""
+
+    @staticmethod
+    def _logged(db) -> list[tuple]:
+        db.expire_all()
+        rows = db.scalars(select(StaffActionEntry).order_by(StaffActionEntry.id))
+        return [(row.action, row.field, row.before, row.after, row.by_user_id) for row in rows]
+
+    def test_a_login_stored_and_forgotten_is_logged_by_its_request_never_the_login(
+        self, client, admin, db, encryption_key
+    ):
+        server = make_server(client, admin)
+        path = f"/api/opds/servers/{server['id']}/credential"
+        earlier = len(self._logged(db))
+
+        login = {"username": "samwise", "password": "hunter2"}
+        stored = client.put(path, json=login, headers=admin["headers"])
+        forgot = client.delete(path, headers=admin["headers"])
+
+        assert (stored.status_code, forgot.status_code) == (200, 200)
+        user = admin["user"]["id"]
+        assert self._logged(db)[earlier:] == [
+            (StaffAction.SETTING_CHANGED, f"PUT {path}", None, None, user),
+            (StaffAction.SETTING_CHANGED, f"DELETE {path}", None, None, user),
+        ]
+
+    def test_a_server_added_edited_and_removed_is_not_logged(self, client, admin, db):
+        earlier = len(self._logged(db))
+
+        server = make_server(client, admin)
+        edited = client.put(
+            f"/api/opds/servers/{server['id']}",
+            json={"name": "Renamed", "base_url": MOVED},
+            headers=admin["headers"],
+        )
+        removed = client.delete(f"/api/opds/servers/{server['id']}", headers=admin["headers"])
+
+        assert (edited.status_code, removed.status_code) == (200, 204)
+        assert self._logged(db)[earlier:] == []
 
 
 class TestASync:

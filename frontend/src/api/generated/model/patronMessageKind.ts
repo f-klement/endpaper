@@ -31,4 +31,5 @@ export const PatronMessageKind = {
   password_changed: "password_changed",
   typed_request: "typed_request",
   overdue_letter: "overdue_letter",
+  auto_renewal: "auto_renewal",
 } as const;

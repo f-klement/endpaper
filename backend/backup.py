@@ -121,7 +121,6 @@ from models import (
     KosyncDocument,
     LcpSurplusLicence,
     Loan,
-    LoanDueEdit,
     LoanRequest,
     LoanRule,
     MailTextOverride,
@@ -165,6 +164,7 @@ from models import (
     SearchTerm,
     Setting,
     SnapshotMonth,
+    StaffActionEntry,
     Station,
     StockMonth,
     Stocktake,
@@ -346,10 +346,11 @@ _TABLES: tuple[tuple[str, Any, Table], ...] = tuple(
         # `FORMAT_VERSION` 1.
         ("patron_blocks", PatronBlock),
         ("loans", Loan),
-        # Every due date staff typed on a loan (ticket 857), after `loans` and
-        # `users`, which it names. Absent from `_REQUIRED_TABLES`: an archive
-        # taken before it restores every loan with no edit kept.
-        ("loan_due_edits", LoanDueEdit),
+        # The staff action log (ticket 890), after `users`, the one table it
+        # names by key; its patron and loan ids are plain numbers (Q404).
+        # Absent from `_REQUIRED_TABLES`: an archive taken before it restores
+        # with no action logged.
+        ("staff_actions", StaffActionEntry),
         # One charge to one patron, after `loans`, `patrons`, both rule tables
         # and `users`, all of which it names. Absent from `_REQUIRED_TABLES`: an
         # archive taken before fees restores with none owed.
@@ -1911,8 +1912,8 @@ def _refuse_a_colliding_pair(tables: dict[str, Any]) -> None:
 
 
 def _refuse_terms_on_a_shelf_it_cannot_hold(tables: dict[str, Any]) -> None:
-    """Refuse an archive whose `loan_rules` name a collection it lacks, or set
-    a limit or a hard due date on one.
+    """Refuse an archive whose `loan_rules` name a collection it lacks, hold half
+    a suspension, or set a limit or a hard due date on one.
 
     Only a hand edited archive holds any: the export writes what the foreign
     key and the two `ck_loan_rules_shelf_sets_` CHECKs let stand. Without this the
@@ -1924,11 +1925,31 @@ def _refuse_terms_on_a_shelf_it_cannot_hold(tables: dict[str, Any]) -> None:
         shelf = row.get("collection_id")
         if shelf is not None:
             _refuse_a_shelf_row(row, str(shelf)[:40], shelf in shelves)
+        _refuse_half_a_suspension(row)
+
+
+def _refuse_half_a_suspension(row: dict[str, Any]) -> None:
+    """Refuse terms naming a suspension's rate without its cap or the cap
+    without the rate, which `ck_loan_rules_suspension` would answer with an
+    `IntegrityError`, a 500 naming nothing."""
+    halves = (row.get("suspension_days_per_late_day"), row.get("suspension_max_days"))
+    if (halves[0] is None) != (halves[1] is None):
+        raise RestoreError(
+            "This backup holds loan terms with half a suspension: the days per late day "
+            "and the most days are set together or not at all."
+        )
 
 
 #: The limits on a borrower a collection's row never sets (`ck_loan_rules_shelf_sets_no_limits`,
-#: `ck_loan_rules_shelf_sets_no_overdue_block`): the overdue block is a limit too.
-_BORROWER_LIMITS: Final = ("max_concurrent_loans", "max_open_requests", "overdue_block_at")
+#: `ck_loan_rules_shelf_sets_no_overdue_block`, `ck_loan_rules_shelf_sets_no_suspension`): the
+#: overdue block and the suspension are limits too.
+_BORROWER_LIMITS: Final = (
+    "max_concurrent_loans",
+    "max_open_requests",
+    "overdue_block_at",
+    "suspension_days_per_late_day",
+    "suspension_max_days",
+)
 
 
 def _refuse_a_shelf_row(row: dict[str, Any], shelf: str, held: bool) -> None:

@@ -756,6 +756,9 @@ once and forgets a book that is still out, or repeats the same list every hour.
 last reached the patron holding it. Each audience reads and stamps its own column, so a
 failure on one never silences the other. `due_soon_notified_at` is when the due soon notice
 reached the patron; a renewal after it (`renewed_at`) makes the loan due soon again, once.
+`auto_renewal_tried_for` is the due date the automatic renewal last tried the loan at
+(ticket 854): a loan is tried once per due date, so a refusal is mailed once, and a renewal,
+by itself or by hand, gives it a date not yet tried.
 
 **A borrower need not be a member.** `loaned_to_user_id` is nullable, and
 `loaned_to_name` holds a free-text name (120 characters) for somebody with no account: a
@@ -807,13 +810,34 @@ patron's overdue mail and never moved off a closed day; staff see it overdue aft
 Lending **from** an external, a book the library has borrowed rather than lent, is
 deliberately not a loan. See [decisions.md](decisions.md).
 
-**`loan_due_edits`.** One row per due date staff typed on an open loan (ticket 857): `at`,
-the date it had (`due_from`, null for a loan due never), the date typed (`due_to`) and who
-typed it (`by_user_id`). Append only, so a second edit keeps the first. `lending.redate`
-alone writes it; a renewal or a closed day move writes none, so `due_to` is what staff typed
-rather than what the loan is due now. `loan_id` cascades on delete, so the retention prune
-and a purge take the rows with their loan through the database. It names no patron: a
-patron's erasure keeps the loan as the ledger and its edits with it.
+**`staff_actions`.** The staff action log (ticket 890, owners Q404 and Q406): one row per
+staff action, or per field it changed, with `at`, who (`by_user_id`), the kind (`action`),
+the patron and the loan by plain id with no foreign key, and the `field` with its value
+`before` and `after` as text. Logged: a due date typed on an open loan, a return and a
+renewal by staff, each naming the loan and never its borrower, so forgetting returned loans
+still forgets; a patron registered, edited one by one or in a batch, a card replaced, a
+guarantor named or taken away, a registration renewed, an account closed, and an erasure,
+with no field; and a setting changed, by its name, with its values only for the default
+loan rule and the retention period, or, where its route names no setting, by the request
+that changed it (`auth.SettingsAdmin`, which every route writing a setting takes). A
+setting is the settings store, the credential key and the catalogue and OPDS server logins it seals, and
+the loan and fee terms; the key and a login are logged by the request, never the phrase or
+the login. Of the catalogue configuration, the provider list is a setting: resetting it
+and picking or dropping a registry catalogue are logged by the request, their detail in
+`catalogue_roster_events`. A name, a
+contact detail, the card number and a field an admin
+defined are logged as changed with no value (`staff_log.WITHHELD`), so an erasure leaves
+the patron's rows with no person in them, and it takes the erased id out of every
+guarantor row. Not logged: a lend, which the loan row keeps with `loaned_by_user_id`; a
+fee, which the fee log keeps; the rest of the catalogue and membership configuration
+(patron categories, collections, custom field definitions, vocabularies, a source's fork
+and an OPDS server, whose login goes with it when it is moved or removed), the things a rule names rather than a rule; a patron
+note, whose row keeps who wrote it and when and
+whose free text about the person no log row may hold; and an invite or reset code, whose
+row keeps who issued it and whose code is a secret. `staff_log` alone writes it, and
+`staff_log.prune` deletes a row after twelve months on the loan retention job's beat,
+whatever loan period applies. Not part of a patron's export, since no foreign key ties it
+to them.
 
 **`loan_rules`.** What the circulation desk applies to a loan it issues or renews: the
 loan period in days (null issues no due date), how many renewals one loan may have, how
@@ -827,6 +851,13 @@ no limits (`ck_loan_rules_shelf_sets_no_limits`): a limit is about the borrower.
 `overdue_block_at`, how many overdue loans block a patron from borrowing (ticket 851, null
 is off), is a limit too: null on a row naming a collection
 (`ck_loan_rules_shelf_sets_no_overdue_block`) and at least 1 (`ck_loan_rules_overdue_block`).
+`suspension_days_per_late_day` and `suspension_max_days` (ticket 858, Q394) suspend a late
+return instead of charging it: so many days per day late, at most the cap, written as a
+`suspension` row of `patron_blocks`. Both or neither (`ck_loan_rules_suspension`), and null
+on a row naming a collection (`ck_loan_rules_shelf_sets_no_suspension`).
+`auto_renews`, whether the category's loans renew by themselves the day before they fall due
+(ticket 854, false by server default), is read from the borrower half alone, like the limits; a
+row naming a collection may carry one, and nothing reads it.
 `circulation.terms_for` reads the period and renewals from the first row of `(category,
 collection)`, `(default, collection)`, `(category, default)`, `(default, default)`, so the
 copy's shelf outranks the borrower's category, and the limits from `(category, default)`,
@@ -1046,6 +1077,9 @@ the expiry notice. Each notice's selection reads its column, so a declined row i
 stamped or counted as unaddressed, and turned back on, what is still due is told on the next
 run. The patron sets them from their own card (`PUT /api/patron/notices`) and an admin on the
 record. The overdue notice and the account mails have none.
+`wants_auto_renewal`, true by server default, is the patron's opt out of the automatic renewal
+(ticket 854, Q393), set in the same two places and read only where their category's terms renew
+by themselves.
 
 `forgets_returned_loans`, false by server default, is the patron's "forget my returned loans".
 While it is on, `lending.close` takes the patron off each loan at its return and stamps
@@ -1320,8 +1354,10 @@ record and that export read the table.
 It rides the backup archive.
 
 **`patron_blocks`.** A stored block on a patron's borrowing (ticket 851, Q390): `patron_id`,
-`kind` (`manual` placed by staff, or `suspension`, `ck_patron_blocks_kind`), `reason` for
-staff and `message` for the patron (at most 500 characters each), `ends_on`, the last day it
+`kind` (`manual` placed by staff, or `suspension` written at a late return, a late renewal
+or a declare lost, `ck_patron_blocks_kind`), `reason` for staff (a suspension's names the
+days late and the due date, never the book) and `message` for the patron (at most 500
+characters each), `ends_on`, the last day it
 holds (null until lifted), `placed_by_user_id` (null for a suspension and once the member is
 gone), `placed_at`, and `lifted_at` with `lifted_by_user_id` once staff lift it (Q407). Any
 member in library mode places and lifts one on the staff record: a lift ends it at once and

@@ -61,10 +61,14 @@ const NO_FEES = {
   refunds: [],
 };
 
+const AUTO_RENEWAL =
+  "Renew my loans by themselves the day before they are due, and tell me what renewed";
+
 const ALL_MAILS = {
   wants_pickup_mail: true,
   wants_due_soon_mail: true,
   wants_expiry_mail: true,
+  wants_auto_renewal: true,
 };
 
 const NOTHING_OUT = {
@@ -898,6 +902,29 @@ describe("PatronPage, the patron's own loans", () => {
     expect(
       screen.getByRole("checkbox", { name: "Before my registration ends" }),
     ).toBeChecked();
+  });
+
+  it("offers no automatic renewal box where the patron's terms renew nothing", async () => {
+    await openCard();
+
+    expect(
+      screen.queryByRole("checkbox", { name: AUTO_RENEWAL }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("lets a patron whose terms renew by themselves opt out", async () => {
+    const card = { ...ANNAS_CARD, auto_renews: true };
+    const answered = { ...ALL_MAILS, wants_auto_renewal: false };
+    api.on(LOANS, { body: card }, "GET");
+    api.on(NOTICES, { body: { ...card, notices: answered } }, "PUT");
+    const user = userEvent.setup();
+    await openCard();
+
+    await user.click(screen.getByRole("checkbox", { name: AUTO_RENEWAL }));
+
+    await waitFor(() =>
+      expect(api.lastCall(NOTICES, "PUT")?.body).toEqual(answered),
+    );
   });
 
   it("says how many returned loans it shows when the library keeps more", async () => {

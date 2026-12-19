@@ -6,7 +6,7 @@ import json
 import re
 import threading
 from concurrent.futures import ThreadPoolExecutor
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from uuid import uuid4
@@ -38,6 +38,7 @@ from enums import (
     PrintRole,
     RecordOrigin,
     SettingKey,
+    StaffAction,
 )
 from models import (
     Book,
@@ -48,7 +49,6 @@ from models import (
     Fee,
     Hold,
     Loan,
-    LoanDueEdit,
     LoanRequest,
     LoanRule,
     Patron,
@@ -61,6 +61,7 @@ from models import (
     PrintRoleLayout,
     RoleHolder,
     SearchTerm,
+    StaffActionEntry,
     Station,
     TallyMonth,
     User,
@@ -99,6 +100,9 @@ def _terms(**overrides) -> dict:
         "renew_not_before_days": None,
         "hard_due_on": None,
         "overdue_block_at": None,
+        "suspension_days_per_late_day": None,
+        "suspension_max_days": None,
+        "auto_renews": False,
     }
     return whole | overrides
 
@@ -4131,6 +4135,12 @@ class TestTheCategoryTermsRoutes:
         res = client.get(f"{TERMS}/{staff}", headers=admin["headers"])
         assert (res.json()["own"], res.json()["rule"]) == (True, _terms(max_open_requests=5))
 
+    def test_a_category_switched_to_renew_by_itself_reads_back_switched_on(self, client, admin, staff):
+        """Ticket 854, Q393: off by default, switched on per category."""
+        client.put(f"{TERMS}/{staff}", json=_terms(auto_renews=True), headers=admin["headers"])
+        res = client.get(f"{TERMS}/{staff}", headers=admin["headers"])
+        assert res.json()["rule"]["auto_renews"] is True
+
     def test_deleting_its_terms_returns_a_category_to_the_default(self, client, admin, staff):
         client.put(f"{TERMS}/{staff}", json=_terms(loan_period_days=90), headers=admin["headers"])
         assert client.delete(f"{TERMS}/{staff}", headers=admin["headers"]).status_code == 204
@@ -7333,10 +7343,12 @@ class TestTheDeskChoosesAndEditsADueDate:
         return client.put(f"/api/loans/{loan_id}/due", json={"due_at": due_at}, headers=headers)
 
     @staticmethod
-    def _edits(db) -> list[tuple[datetime | None, datetime, int]]:
+    def _edits(db) -> list[tuple[str | None, str | None, int]]:
+        """The due date edits in the staff action log: before, after and who."""
         db.expire_all()
-        rows = db.query(LoanDueEdit).order_by(LoanDueEdit.id)
-        return [(row.due_from, row.due_to, row.by_user_id) for row in rows]
+        edits = db.query(StaffActionEntry).filter_by(action=StaffAction.DUE_DATE_EDITED)
+        rows = edits.order_by(StaffActionEntry.id)
+        return [(row.before, row.after, row.by_user_id) for row in rows]
 
     def test_an_open_loans_date_is_edited_and_every_edit_is_kept_with_who_made_it(
         self, client, admin, make_book, db, patron, clock
@@ -7344,6 +7356,7 @@ class TestTheDeskChoosesAndEditsADueDate:
         self._checkout(client, admin["headers"], make_book, admin, patron)
         loan = self._loan(db)
         before = loan.due_at
+        assert before is not None
         clock[0] = self.START + timedelta(days=2)
 
         first = self._edit(client, admin["headers"], loan.id, "2026-12-08T12:00:00Z")
@@ -7351,15 +7364,15 @@ class TestTheDeskChoosesAndEditsADueDate:
 
         assert (first.status_code, second.json()["due_at"][:16]) == (200, "2026-12-09T12:00")
         assert self._edits(db) == [
-            (before, datetime(2026, 12, 8, 12), admin["user"]["id"]),
-            (datetime(2026, 12, 8, 12), datetime(2026, 12, 9, 12), admin["user"]["id"]),
+            (f"{before.isoformat()}Z", "2026-12-08T12:00:00Z", admin["user"]["id"]),
+            ("2026-12-08T12:00:00Z", "2026-12-09T12:00:00Z", admin["user"]["id"]),
         ]
         assert (self._loan(db).due_at, self._loan(db).renewals) == (datetime(2026, 12, 9, 12), 0)
 
-    def test_the_retention_prune_takes_a_loans_edits_with_it(
+    def test_the_loan_retention_prune_leaves_a_loans_edits_in_the_log(
         self, client, admin, make_book, db, patron, clock
     ):
-        """Owner, Q389: the edits cascade with their loan, so the prune needs no step of its own."""
+        """Owner, Q404: the log names the loan by id and keeps its own twelve months."""
         self._checkout(client, admin["headers"], make_book, admin, patron)
         loan_id = self._loan(db).id
         self._edit(client, admin["headers"], loan_id, "2026-12-08T12:00:00Z")
@@ -7368,7 +7381,30 @@ class TestTheDeskChoosesAndEditsADueDate:
         pruned = lending.prune_closed_before(db, clock[0] + timedelta(days=1))
         db.commit()
 
-        assert (pruned, self._edits(db)) == (1, [])
+        on_loans = db.query(StaffActionEntry).filter(StaffActionEntry.loan_id.is_not(None))
+        kept = [(row.action, row.loan_id) for row in on_loans.order_by(StaffActionEntry.id)]
+        assert (pruned, kept) == (1, [("due_date_edited", loan_id), ("loan_returned", loan_id)])
+
+    def test_a_patron_who_forgets_returned_loans_is_named_by_no_entry_of_that_loan(
+        self, client, admin, make_book, db, patron, clock
+    ):
+        """Q389 and Q406: the log names the loan alone, so forgetting the loan's
+        borrower on its return cuts the last link between them."""
+        self._checkout(client, admin["headers"], make_book, admin, patron)
+        loan_id = self._loan(db).id
+        self._edit(client, admin["headers"], loan_id, "2026-12-08T12:00:00Z")
+        forget = {"forgets_returned_loans": True}
+        res = client.patch(f"/api/patrons/{patron['id']}", json=forget, headers=admin["headers"])
+        assert res.status_code == 200, res.text
+
+        assert client.put(f"/api/loans/{loan_id}/return", headers=admin["headers"]).status_code == 200
+
+        db.expire_all()
+        named = [(row.patron_id, row.loan_id) for row in db.query(StaffActionEntry) if row.loan_id == loan_id]
+        assert (db.get(Loan, loan_id).loaned_to_patron_id, named) == (
+            None,
+            [(None, loan_id), (None, loan_id)],
+        )
 
     def test_an_edit_on_the_hard_due_date_is_shortened_to_its_end(
         self, client, admin, make_book, db, patron, clock
@@ -7911,3 +7947,252 @@ class TestTheOverdueCountBlock:
         res = client.put(f"{TERMS}/{staff}", json=_terms(overdue_block_at=0), headers=admin["headers"])
 
         assert res.status_code == 422
+
+
+class TestALateReturnSuspendsInsteadOfCharging:
+    """Terms that suspend a late return write a suspension at the return and charge no
+    overdue fee, a fee rule in force notwithstanding (ticket 858, Q394)."""
+
+    @pytest.fixture
+    def clock(self, monkeypatch) -> SimpleNamespace:
+        held = SimpleNamespace(now=FEE_NOW)
+        monkeypatch.setattr(loans_module, "_now", lambda: held.now)
+        return held
+
+    @pytest.fixture
+    def suspending(self, db, admin, client) -> None:
+        """Fees in force at 50 a day, and default terms suspending 2 days a day late, at most 7."""
+        for key, value in [
+            (SettingKey.LIBRARY_MODE, "true"),
+            (SettingKey.FEES_ENABLED, "true"),
+            (SettingKey.FEE_CURRENCY, "EUR"),
+            (SettingKey.LIBRARY_TIME_ZONE, "Europe/Vienna"),
+        ]:
+            settings_store.set_value(db, key, value)
+        TestALateReturnLeavesAFee._rule(db, admin, amount_minor=50)
+        terms = _terms(suspension_days_per_late_day=2, suspension_max_days=7)
+        res = client.put("/api/loans/circulation/rule", json=terms, headers=admin["headers"])
+        assert res.status_code == 200, res.text
+
+    @staticmethod
+    def _late(client, admin, book) -> tuple[dict, dict]:
+        """A patron and a loan to them due five days before `FEE_NOW`."""
+        patron = _register_patron(client, admin)
+        loan = TestALateReturnLeavesAFee._lent(client, admin, book, patron)
+        return patron, loan
+
+    @staticmethod
+    def _suspensions(db) -> list[tuple[str, date | None]]:
+        db.expire_all()
+        return [(str(block.kind), block.ends_on) for block in db.query(PatronBlock)]
+
+    def test_a_late_desk_return_suspends_and_charges_nothing(
+        self, client, admin, book, db, clock, suspending
+    ):
+        self._late(client, admin, book)
+
+        res = client.post(f"{DESK}/return", json={"book_id": book["id"]}, headers=admin["headers"])
+
+        assert res.status_code == 200, res.text
+        assert self._suspensions(db) == [("suspension", FEE_NOW.date() + timedelta(days=6))]
+        assert db.query(Fee).count() == 0
+
+    def test_a_suspended_patron_is_refused_the_next_checkout(
+        self, client, admin, book, make_book, db, clock, suspending
+    ):
+        patron, _ = self._late(client, admin, book)
+        client.post(f"{DESK}/return", json={"book_id": book["id"]}, headers=admin["headers"])
+
+        body = {"book_id": make_book(admin["headers"])["id"], "card_number": patron["card_number"]}
+        res = client.post(f"{DESK}/checkout", json=body, headers=admin["headers"])
+
+        assert (res.status_code, res.json()["detail"]["code"]) == (409, loans_module.PATRON_BLOCKED)
+
+    def test_a_late_return_on_the_loans_own_page_suspends_the_same(
+        self, client, admin, book, db, clock, suspending
+    ):
+        _, loan = self._late(client, admin, book)
+
+        res = client.put(f"/api/loans/{loan['id']}/return", headers=admin["headers"])
+
+        assert res.status_code == 200, res.text
+        assert self._suspensions(db) == [("suspension", FEE_NOW.date() + timedelta(days=6))]
+
+    def test_a_return_on_time_suspends_nobody(self, client, admin, book, db, clock, suspending):
+        TestALateReturnLeavesAFee._lent(
+            client, admin, book, _register_patron(client, admin), due=FEE_NOW + timedelta(days=1)
+        )
+        client.post(f"{DESK}/return", json={"book_id": book["id"]}, headers=admin["headers"])
+
+        assert self._suspensions(db) == []
+
+    def test_a_late_renewal_suspends_for_the_late_days_and_charges_nothing(
+        self, client, admin, book, db, clock, suspending
+    ):
+        """Owner, Q411: the renewal moves the due date past the late days, so it suspends for them
+        then, as the freeze charges them under fees; it stamps no fee rule either."""
+        self._late(client, admin, book)
+
+        res = client.post(f"{DESK}/renew", json={"book_id": book["id"]}, headers=admin["headers"])
+
+        assert res.status_code == 200, res.text
+        assert self._suspensions(db) == [("suspension", FEE_NOW.date() + timedelta(days=6))]
+        assert (db.query(Fee).count(), db.query(Loan).one().fee_rule_id) == (0, None)
+
+    def test_a_refused_late_renewal_suspends_nobody(self, client, admin, book, db, clock, suspending):
+        """The refusal rolls the suspension back with the freeze: the loan is still late, and its
+        return will suspend for every day."""
+        terms = _terms(renewals_allowed=0, suspension_days_per_late_day=2, suspension_max_days=7)
+        client.put("/api/loans/circulation/rule", json=terms, headers=admin["headers"])
+        self._late(client, admin, book)
+
+        res = client.post(f"{DESK}/renew", json={"book_id": book["id"]}, headers=admin["headers"])
+
+        assert res.status_code == 409
+        assert self._suspensions(db) == []
+
+    def test_a_later_due_date_typed_on_a_late_loan_suspends_for_the_days_so_far(
+        self, client, admin, book, db, clock, suspending
+    ):
+        """As a late renewal does (owner, Q411): the edit moves the due date past the late days."""
+        _, loan = self._late(client, admin, book)
+        later = (FEE_NOW + timedelta(days=10)).isoformat()
+
+        res = client.put(f"/api/loans/{loan['id']}/due", json={"due_at": later}, headers=admin["headers"])
+
+        assert res.status_code == 200, res.text
+        assert self._suspensions(db) == [("suspension", FEE_NOW.date() + timedelta(days=6))]
+
+    def test_a_dated_return_suspends_for_the_days_to_the_day_the_book_came_back(
+        self, client, admin, book, db, clock, suspending
+    ):
+        """Ticket 852: a book drop return dated a day after the due date is one day late, not five."""
+        _, loan = self._late(client, admin, book)
+        db.get(Loan, loan["id"]).loaned_at = FEE_DUE - timedelta(days=1)
+        db.commit()
+        back = (FEE_DUE.date() + timedelta(days=1)).isoformat()
+
+        body = {"book_id": book["id"], "returned_on": back}
+        res = client.post(f"{DESK}/return", json=body, headers=admin["headers"])
+
+        assert res.status_code == 200, res.text
+        assert self._suspensions(db) == [("suspension", FEE_NOW.date() + timedelta(days=1))]
+
+    def test_a_declare_lost_suspends_to_the_cap_however_late(
+        self, client, admin, book, db, clock, suspending
+    ):
+        """Owner, Q412: a day late, and the declare suspends for the cap of seven days."""
+        loan = TestALateReturnLeavesAFee._lent(
+            client, admin, book, _register_patron(client, admin), due=FEE_NOW - timedelta(days=1)
+        )
+
+        res = client.post(f"/api/loans/{loan['id']}/lost", headers=admin["headers"])
+
+        assert res.status_code == 200, res.text
+        assert self._suspensions(db) == [("suspension", FEE_NOW.date() + timedelta(days=6))]
+
+    def test_the_suspension_names_the_days_late_and_never_the_book(
+        self, client, admin, book, db, clock, suspending
+    ):
+        """The record shows it to staff whose Shelf may hide the copy, and it outlives retention."""
+        self._late(client, admin, book)
+        client.post(f"{DESK}/return", json={"book_id": book["id"]}, headers=admin["headers"])
+
+        db.expire_all()
+        assert db.query(PatronBlock).one().reason == f"Days late: 5. Due: {FEE_DUE.date().isoformat()}."
+
+    def test_a_category_that_suspends_beside_a_default_that_charges_suspends_only_its_patrons(
+        self, client, admin, book, make_book, db, clock, suspending
+    ):
+        staff = PatronCategory(name="Staff", created_at=FEE_NOW)
+        db.add(staff)
+        db.commit()
+        for path, terms in [
+            ("/api/loans/circulation/rule", _terms()),
+            (f"{TERMS}/{staff.id}", _terms(suspension_days_per_late_day=2, suspension_max_days=7)),
+        ]:
+            assert client.put(path, json=terms, headers=admin["headers"]).status_code == 200
+        suspended = _register_patron(client, admin, category_id=staff.id)
+        charged = _register_patron(client, admin, card_number="C2")
+        other = make_book(admin["headers"])
+        for copy, patron in [(book, suspended), (other, charged)]:
+            TestALateReturnLeavesAFee._lent(client, admin, copy, patron)
+            client.post(f"{DESK}/return", json={"book_id": copy["id"]}, headers=admin["headers"])
+
+        db.expire_all()
+        assert [block.patron_id for block in db.query(PatronBlock)] == [suspended["id"]]
+        assert [fee.patron_id for fee in db.query(Fee)] == [charged["id"]]
+
+    def test_a_loan_lent_under_suspending_terms_and_returned_after_a_switch_to_fees_owes_neither(
+        self, client, admin, book, db, clock, suspending
+    ):
+        """Charging is stamped at the lend and suspending is read at the return, so this one
+        direction of a switch while a loan is out leaves the late days unanswered."""
+        self._late(client, admin, book)
+        switched = client.put("/api/loans/circulation/rule", json=_terms(), headers=admin["headers"])
+        assert switched.status_code == 200
+
+        client.post(f"{DESK}/return", json={"book_id": book["id"]}, headers=admin["headers"])
+
+        assert (db.query(Fee).count(), self._suspensions(db)) == (0, [])
+
+    def test_the_terms_read_back_carry_the_suspension(self, client, admin, db):
+        library_mode(db)
+        terms = _terms(suspension_days_per_late_day=3, suspension_max_days=30)
+        client.put("/api/loans/circulation/rule", json=terms, headers=admin["headers"])
+
+        rule = client.get("/api/loans/circulation", headers=admin["headers"]).json()["rule"]
+
+        assert (rule["suspension_days_per_late_day"], rule["suspension_max_days"]) == (3, 30)
+
+    @pytest.mark.parametrize(
+        "half", [{"suspension_days_per_late_day": 2}, {"suspension_max_days": 7}], ids=["no cap", "no rate"]
+    )
+    def test_half_a_suspension_is_refused(self, client, admin, db, half):
+        library_mode(db)
+
+        res = client.put("/api/loans/circulation/rule", json=_terms(**half), headers=admin["headers"])
+
+        assert res.status_code == 422
+
+    def test_a_collections_terms_take_no_suspension(self, client, admin, db):
+        library_mode(db)
+        shelf = Collection(name="Atlas", name_folded="atlas")
+        db.add(shelf)
+        db.commit()
+        terms = SHELF_TERMS | {"suspension_days_per_late_day": 2, "suspension_max_days": 7}
+
+        res = client.put(f"{SHELVES}/{shelf.id}", json=terms, headers=admin["headers"])
+
+        assert res.status_code == 422
+
+
+class TestALoanSettingsChangeIsLogged:
+    """Owner Q406: a default term or the retention period moved is in the staff
+    action log with its values, all numbers; a category's terms by the request."""
+
+    @staticmethod
+    def _logged(db) -> list[tuple]:
+        db.expire_all()
+        changed = db.query(StaffActionEntry).filter_by(action=StaffAction.SETTING_CHANGED)
+        return [(row.field, row.before, row.after) for row in changed.order_by(StaffActionEntry.id)]
+
+    def test_a_default_term_moved_is_logged_with_its_values_and_one_saved_again_is_not(
+        self, client, admin, db
+    ):
+        for _ in range(2):
+            res = client.put("/api/loans/circulation/rule", json=_terms(), headers=admin["headers"])
+            assert res.status_code == 200, res.text
+
+        moved = [
+            ("loan_period_days", "28", "14"),
+            ("renewals_allowed", "2", "1"),
+            ("max_open_requests", "5", None),
+        ]
+        assert self._logged(db) == moved
+
+    def test_the_retention_period_moved_is_logged_from_for_ever_to_its_days(self, client, admin, db):
+        res = client.put("/api/loans/circulation/retention", json={"days": 30}, headers=admin["headers"])
+
+        assert res.status_code == 200, res.text
+        assert self._logged(db) == [(loans_module.RETENTION_DAYS, None, "30")]

@@ -33,7 +33,7 @@ import circulation
 import fees
 import patron_access
 import settings_store
-from auth import enrolled_station, get_current_user, require_admin, station_route
+from auth import SettingsAdmin, enrolled_station, get_current_user, require_admin, station_route
 from dependencies import DbSession, Paging, RowId, library_mode_only
 from enums import SettingKey
 from lending import Loans
@@ -48,7 +48,6 @@ from models import (
     Receipt,
     Refund,
     User,
-    fold_category_name,
 )
 from money import EXPONENTS
 from refusals import refuses
@@ -170,7 +169,7 @@ def get_fee_settings(db: DbSession) -> FeeSettingsOut:
 
 
 @router.put("/settings", response_model=FeeSettingsOut)
-def set_fee_settings(payload: FeeSettingsIn, db: DbSession) -> FeeSettingsOut:
+def set_fee_settings(payload: FeeSettingsIn, db: DbSession, _admin: SettingsAdmin) -> FeeSettingsOut:
     """Replace the fee settings, and answer them as stored.
 
     **422** for fees switched on without a currency, a code that is not a
@@ -259,14 +258,7 @@ CategoryById = Annotated[PatronCategory, Depends(_category)]
 
 def _refuse_a_taken_name(db: Session, name: str, other_than: int | None = None) -> None:
     """409 where a category not retired already carries this name, case folded."""
-    taken = db.scalar(
-        select(PatronCategory.id).where(
-            PatronCategory.name_folded == fold_category_name(name),
-            PatronCategory.retired_at.is_(None),
-            PatronCategory.id != (other_than or 0),
-        )
-    )
-    if taken is not None:
+    if fees.category_named(db, name, other_than) is not None:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail={"message": "Another category already carries this name.", "code": CATEGORY_NAME_TAKEN},
@@ -416,7 +408,7 @@ CardRuleKeyInPath = Annotated[int | None, Depends(_category_side)]
 
 
 @router.put("/rules/{category}/{collection}", response_model=FeeRuleOut)
-def set_rule(key: RuleKeyInPath, payload: FeeTermsIn, db: DbSession, admin: Admin) -> FeeRuleOut:
+def set_rule(key: RuleKeyInPath, payload: FeeTermsIn, db: DbSession, admin: SettingsAdmin) -> FeeRuleOut:
     """Set the overdue rule for one key, superseding the one in force.
 
     `default` on either side is the null key: `/rules/default/default` is
@@ -429,7 +421,7 @@ def set_rule(key: RuleKeyInPath, payload: FeeTermsIn, db: DbSession, admin: Admi
 
 
 @router.delete("/rules/{category}/{collection}", status_code=status.HTTP_204_NO_CONTENT)
-def remove_rule(key: RuleKeyInPath, db: DbSession) -> Response:
+def remove_rule(key: RuleKeyInPath, db: DbSession, _admin: SettingsAdmin) -> Response:
     """Remove the rule for one key, so the lookup falls through to the next.
     A key with no rule in force answers 204 too, since it is already removed."""
     fees.remove_rule(db, key, _now())
@@ -452,7 +444,7 @@ def set_card_rule(
     category_id: CardRuleKeyInPath,
     payload: CardFeeTermsIn,
     db: DbSession,
-    admin: Admin,
+    admin: SettingsAdmin,
 ) -> CardFeeRuleOut:
     """Set the yearly card fee for one category, `default` for every patron
     whose category has none, superseding the one in force. A card fee already
@@ -467,6 +459,7 @@ def remove_card_rule(
     # unbounded ok: `_category_side` answers 404 for an id past MAX_ROW_ID before any query.
     category_id: CardRuleKeyInPath,
     db: DbSession,
+    _admin: SettingsAdmin,
 ) -> Response:
     """Remove the card fee rule for one category, so the lookup falls through
     to the default. A category with no rule in force answers 204 too."""

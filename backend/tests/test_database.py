@@ -23,15 +23,17 @@ from cryptography import x509
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ed25519
 from cryptography.x509.oid import NameOID
-from sqlalchemy import event, exc, inspect, text
+from sqlalchemy import event, exc, inspect, select, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import QueuePool
 
 import database
 from database import engine, get_db
+from enums import TagCategory
+from models import Tag
 from tests.corpus import BACKEND, application_modules
-from tests.helpers import rendered_records
+from tests.helpers import a_write_lock_held_elsewhere, rendered_records
 
 TREE_GUARDS = {
     "TestEveryEngineHidesItsParameters": ("application_modules",),
@@ -296,6 +298,82 @@ class TestSqlitePragmas:
             assert raw.execute("PRAGMA secure_delete").fetchone() == (1,)
         finally:
             raw.close()
+
+
+class TestASavepointBelongsToItsTransaction:
+    """A savepoint released and then the transaction rolled back: the write goes too.
+
+    Every `begin_nested` caller counts on the outer rollback to undo its step.
+    pysqlite left to itself opens no transaction before SAVEPOINT, so the
+    RELEASE committed, and the rollback undid nothing.
+    """
+
+    NAME = "A savepoint probe"
+
+    def _tags_named(self, db: Session) -> int:
+        return len(db.scalars(select(Tag).where(Tag.name == self.NAME)).all())
+
+    def test_a_write_in_a_released_savepoint_goes_with_the_rollback(self, db):
+        with db.begin_nested():
+            db.add(Tag(name=self.NAME, category=TagCategory.CUSTOM))
+        db.rollback()
+
+        assert self._tags_named(db) == 0
+
+    def test_a_write_in_a_released_savepoint_stays_with_the_commit(self, db):
+        with db.begin_nested():
+            db.add(Tag(name=self.NAME, category=TagCategory.CUSTOM))
+        db.commit()
+
+        assert self._tags_named(db) == 1
+
+    def test_a_savepoint_after_a_write_goes_with_the_rollback_too(self, db):
+        """The transaction is already open here, so no second one is begun."""
+        db.add(Tag(name=f"{self.NAME} before", category=TagCategory.CUSTOM))
+        db.flush()
+        with db.begin_nested():
+            db.add(Tag(name=self.NAME, category=TagCategory.CUSTOM))
+        db.rollback()
+
+        assert self._tags_named(db) == 0
+        assert db.scalars(select(Tag).where(Tag.name == f"{self.NAME} before")).all() == []
+
+    @pytest.mark.sqlite_only(reason="pins SQLite's write lock, which Postgres does not take")
+    def test_a_savepoint_takes_the_write_lock_before_its_first_write(self, db):
+        """IMMEDIATE, so a step that reads before it writes cannot find its
+        snapshot stale: `Book.take_accession` reads inside its savepoint."""
+        other = sqlite3.connect(engine.url.database or "", isolation_level=None, timeout=0)
+        try:
+            with db.begin_nested():
+                self._tags_named(db)
+                with pytest.raises(sqlite3.OperationalError, match="locked"):
+                    other.execute("BEGIN IMMEDIATE")
+        finally:
+            other.close()
+            db.rollback()
+
+    @pytest.mark.sqlite_only(reason="holds SQLite's write lock from a second connection")
+    def test_a_savepoint_another_writer_keeps_out_fails_as_sqlalchemys_error(self, db):
+        """What `tallies.counted` and `errors.DATABASE_ERRORS` catch, rather
+        than the driver's own error, which passes both."""
+        with a_write_lock_held_elsewhere():
+            with pytest.raises(exc.OperationalError, match="locked"), db.begin_nested():
+                self._tags_named(db)
+            db.rollback()
+
+    @pytest.mark.sqlite_only(reason="the lock window it checks is SQLite's")
+    def test_a_connection_returned_after_the_lock_window_waits_for_the_lock_again(self, db):
+        """Checked out in `a_write_lock_held_elsewhere` and returned after it, it
+        gets its wait back. With the zero kept, every later test drawing it is
+        refused a lock at once."""
+        with a_write_lock_held_elsewhere():
+            raw = db.connection().connection.dbapi_connection
+            assert raw is not None
+            in_the_window = raw.execute("PRAGMA busy_timeout").fetchone()[0]
+        db.rollback()
+
+        assert in_the_window == 0
+        assert raw.execute("PRAGMA busy_timeout").fetchone()[0] > 0
 
 
 class TestForeignKeyIndexes:

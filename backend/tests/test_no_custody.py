@@ -72,10 +72,10 @@ from main import app, iter_api_routes
 
 #: Every route that accepts a file, and what the file is.
 #:
-#: **None of them is a book**, which is the whole claim. Four take a catalogue
-#: export produced by another program, two an image, and one this deployment's own
-#: backup. A route added here is a decision about the published promise rather
-#: than an edit to a list.
+#: **None of them is a book**, which is the whole claim. Eight take a catalogue
+#: export or a patron list produced by another program, four an image, one a door
+#: counter's text and one this deployment's own backup. A route added here is a
+#: decision about the published promise rather than an edit to a list.
 ROUTES_TAKING_A_FILE = {
     ("POST", "/api/backup/restore"): "this deployment's own backup archive",
     ("POST", "/api/books/{book_id}/cover"): "a cover image",
@@ -84,6 +84,10 @@ ROUTES_TAKING_A_FILE = {
     ("POST", "/api/imports/marc"): "a MARCXML record set",
     ("POST", "/api/imports/marc/preview"): "a MARCXML record set",
     ("POST", "/api/imports/preview"): "another app's CSV export",
+    ("POST", "/api/patrons/import"): "a Koha patron CSV",
+    ("POST", "/api/patrons/import/preview"): "a Koha patron CSV",
+    ("POST", "/api/record-sets/{record_set_id}/loads"): "a vendor's catalogue record set",
+    ("POST", "/api/record-sets/{record_set_id}/preview"): "a vendor's catalogue record set",
     ("POST", "/api/settings/login-image"): "the login page's background image",
     ("POST", "/api/statistics/visits/import"): "a door counter's day counts, a few lines of text",
     ("POST", "/api/welcome/images"): "an image for the welcome screen, re-encoded on arrival",

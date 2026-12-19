@@ -1,6 +1,7 @@
 """Tests for routers/patrons.py: the admin's patron register, and the member's
 two doors at the desk, the search and the registration."""
 
+import json
 import logging
 import re
 from datetime import UTC, datetime, timedelta
@@ -43,6 +44,7 @@ from models import (
     Patron,
     PatronAccount,
     PatronBlock,
+    PatronCategory,
     PatronCode,
     PatronField,
     PatronFieldValue,
@@ -87,10 +89,13 @@ ROUTES = [
     ("post", f"{CARDS}/pdf", CARD_JOB),
     ("post", URL, PAT),
     ("post", f"{URL}/batch", {"patron_ids": [1], "expires_on": None}),
+    ("post", f"{URL}/import/preview", None),
+    ("post", f"{URL}/import", None),
     ("get", f"{URL}/fields", None),
     ("post", f"{URL}/fields", {"name": "School"}),
     ("patch", f"{URL}/fields/1", {"name": "Club"}),
     ("delete", f"{URL}/fields/1", None),
+    ("get", f"{URL}/actions", None),
     ("get", f"{URL}/1", None),
     ("patch", f"{URL}/1", {"surname": "Roe"}),
     ("post", f"{URL}/1/card", None),
@@ -152,7 +157,10 @@ class TestOnlyAnAdminReachesIt:
             ("post", f"{URL}/fields"),
             ("patch", f"{URL}/fields/{{field_id}}"),
             ("delete", f"{URL}/fields/{{field_id}}"),
+            ("get", f"{URL}/actions"),
             ("post", f"{URL}/batch"),
+            ("post", f"{URL}/import/preview"),
+            ("post", f"{URL}/import"),
             ("get", f"{URL}/{{patron_id}}"),
             ("patch", f"{URL}/{{patron_id}}"),
             ("post", f"{URL}/{{patron_id}}/card"),
@@ -164,6 +172,98 @@ class TestOnlyAnAdminReachesIt:
             ("post", f"{URL}/{{patron_id}}/reset"),
             ("delete", f"{URL}/{{patron_id}}/account"),
         }
+
+
+class TestTheImportDoor:
+    """`patron_import` decides each row (`tests/test_patron_import.py`); the door answers."""
+
+    def _send(self, client, admin, content: bytes, categories: str | None = None, path: str = "/import"):
+        files = {"file": ("patrons.csv", content, "text/csv")}
+        data = {} if categories is None else {"categories": categories}
+        return client.post(f"{URL}{path}", files=files, data=data, headers=admin["headers"])
+
+    def _category(self, db, name: str, retired: bool = False) -> int:
+        at = datetime(2026, 12, 19, 9, 0)
+        category = PatronCategory(name=name, created_at=at, retired_at=at if retired else None)
+        db.add(category)
+        db.commit()
+        return category.id
+
+    def test_the_answer_reports_the_imported_and_the_refused_rows(self, client, admin):
+        _register(client, admin, card_number="C1")
+
+        res = self._send(client, admin, b"surname,card number\nRoe,C1\nDoe,D1\n")
+
+        assert res.status_code == 200, res.text
+        assert res.json() == {
+            "imported": 1,
+            "cards_issued": 0,
+            "refused": [
+                {"row": 2, "reason": "taken", "card_number": "C1", "fields": [], "category_code": None}
+            ],
+            "possible_duplicates": [],
+            "ignored_columns": [],
+        }
+
+    def test_the_preview_lists_each_category_code_with_its_rows_and_the_category_it_names(
+        self, client, db, admin, library
+    ):
+        child = self._category(db, "j")
+
+        text = b"surname,categorycode\nRoe,PT\nDoe,J\nPoe,PT\n"
+        res = self._send(client, admin, text, path="/import/preview")
+
+        assert res.status_code == 200, res.text
+        assert res.json() == {
+            "rows": 3,
+            "codes": [
+                {"category_code": "PT", "rows": 2, "named_category_id": None},
+                {"category_code": "J", "rows": 1, "named_category_id": child},
+            ],
+        }
+
+    def test_the_import_gives_each_mapped_code_its_category_and_refuses_an_unmapped_one(
+        self, client, db, admin, library
+    ):
+        adult = self._category(db, "Erwachsene")
+
+        text = b"surname,card number,categorycode\nRoe,C1,PT\nDoe,C2,J\n"
+        res = self._send(client, admin, text, json.dumps({"PT": adult}))
+
+        assert res.status_code == 200, res.text
+        assert res.json()["refused"] == [
+            {"row": 3, "reason": "unmapped_category", "card_number": "C2", "fields": [], "category_code": "J"}
+        ]
+        assert db.scalar(select(Patron.category_id).where(Patron.card_number == "C1")) == adult
+
+    @pytest.mark.parametrize("mapped", ["retired", "unknown", "not an object"])
+    def test_a_mapping_naming_no_current_category_is_a_400_with_a_string_detail_and_stores_nothing(
+        self, client, db, admin, library, mapped
+    ):
+        retired = self._category(db, "Old", retired=True)
+        categories = {"retired": {"PT": retired}, "unknown": {"PT": retired + 1}}.get(mapped, ["PT"])
+
+        res = self._send(client, admin, b"surname,categorycode\nRoe,PT\n", json.dumps(categories))
+
+        assert res.status_code == 400
+        assert isinstance(res.json()["detail"], str)
+        assert db.scalar(select(func.count()).select_from(Patron)) == 0
+
+    def test_a_file_with_no_surname_column_is_a_400_coded_so(self, client, admin):
+        res = self._send(client, admin, b"card number\nC1\n")
+
+        assert res.status_code == 400
+        assert res.json()["detail"]["code"] == "no_surname"
+
+    def test_the_preview_refuses_a_file_with_no_surname_column_coded_so(self, client, admin):
+        res = self._send(client, admin, b"card number\nC1\n", path="/import/preview")
+
+        assert (res.status_code, res.json()["detail"]["code"]) == (400, "no_surname")
+
+    def test_an_empty_file_is_a_400_coded_empty(self, client, admin):
+        res = self._send(client, admin, b"")
+
+        assert (res.status_code, res.json()["detail"]["code"]) == (400, "empty")
 
 
 class TestTheRecord:
@@ -629,7 +729,10 @@ class TestSearch:
         assert _search(client, admin, {"q": "pat", "limit": 50}).status_code == 200
 
     def test_no_patron_route_takes_a_query_parameter(self):
-        """A query lands in every proxy's and server's request log, where no erasure reaches it."""
+        """A query lands in every proxy's and server's request log, where no erasure reaches it.
+
+        Let through: the page and page size of the staff action log alone, which name nobody.
+        """
         from main import app
 
         in_the_query = [
@@ -639,6 +742,7 @@ class TestSearch:
             for method, operation in operations.items()
             for parameter in operation.get("parameters", [])
             if parameter["in"] == "query"
+            and (path, parameter["name"]) not in {(f"{URL}/actions", "page"), (f"{URL}/actions", "page_size")}
         ]
         assert in_the_query == []
 
@@ -2081,6 +2185,18 @@ class TestTheExport:
         assert res.status_code == 200, res.text
         assert [note["body"] for note in res.json()["notes"]] == ["Prefers large print."]
 
+    def test_the_export_carries_no_staff_action(self, client, admin, library):
+        """The staff action log names a patron by id with no foreign key (Q404), so
+        `patron_data`'s import check, which finds a patron's tables by their key,
+        cannot see it: this is what keeps it out of the export."""
+        patron = _register(client, admin)
+        client.patch(f"{URL}/{patron['id']}", json={"wants_due_soon_mail": False}, headers=admin["headers"])
+
+        res = client.get(f"{RECORDS}/{patron['id']}/export", headers=admin["headers"])
+
+        assert res.status_code == 200, res.text
+        assert ("patron_edited" in res.text, "wants_due_soon_mail" in res.text) == (False, True)
+
     def test_the_export_carries_contact_and_every_loan(self, client, admin, make_book, library):
         patron = _register(client, admin, **CONTACT)
         _returned(client, admin, make_book(admin["headers"], title="Back again")["id"], patron["id"])
@@ -2556,6 +2672,7 @@ class TestTheContactNotice:
             "wants_pickup_mail",
             "wants_due_soon_mail",
             "wants_expiry_mail",
+            "wants_auto_renewal",
         }
 
         assert set(PatronUpdate.model_fields) - not_contact == set(patron_access.CONTACT_COLUMNS)
@@ -2988,3 +3105,149 @@ class TestPatronFields:
         )
 
         assert (res.status_code, db.query(PatronFieldValue).count()) == ((201, 1) if stored else (422, 0))
+
+
+class TestTheStaffActionLog:
+    """`GET /api/patrons/actions` (ticket 890, Q404): who changed which field of
+    a patron and when, newest first, a name withheld."""
+
+    @staticmethod
+    def _log(client, admin) -> list[tuple]:
+        res = client.get(f"{URL}/actions", headers=admin["headers"])
+        assert res.status_code == 200, res.text
+        return [
+            tuple(row[key] for key in ("action", "patron_id", "field", "before", "after", "withheld", "by"))
+            for row in res.json()["items"]
+        ]
+
+    def test_an_edit_lists_each_field_it_moved_newest_first_with_a_name_withheld(self, client, admin):
+        created = _register(client, admin)
+        client.patch(f"{URL}/{created['id']}", json={"surname": "Roe"}, headers=admin["headers"])
+
+        client.patch(f"{URL}/{created['id']}", json={"wants_due_soon_mail": False}, headers=admin["headers"])
+
+        assert self._log(client, admin) == [
+            ("patron_edited", created["id"], "wants_due_soon_mail", "true", "false", False, "admin"),
+            ("patron_edited", created["id"], "surname", None, None, True, "admin"),
+            ("patron_created", created["id"], None, None, None, False, "admin"),
+        ]
+
+    def test_an_edit_that_moves_nothing_lists_nothing(self, client, admin):
+        created = _register(client, admin)
+
+        client.patch(f"{URL}/{created['id']}", json={"city": PAT["city"]}, headers=admin["headers"])
+
+        assert [row[0] for row in self._log(client, admin)] == ["patron_created"]
+
+    def test_an_erasure_stays_in_the_log_under_the_patrons_id_alone(self, client, db, admin):
+        created = _register(client, admin)
+
+        assert client.delete(f"{URL}/{created['id']}", headers=admin["headers"]).status_code == 204
+
+        assert (self._log(client, admin)[0], db.get(Patron, created["id"])) == (
+            ("patron_erased", created["id"], None, None, None, False, "admin"),
+            None,
+        )
+
+    def test_a_member_registering_a_patron_at_the_desk_is_logged(self, client, admin, member, library):
+        res = _member_registers(client, member)
+        assert res.status_code == 201, res.text
+
+        assert self._log(client, admin) == [
+            ("patron_created", res.json()["id"], None, None, None, False, member["user"]["username"])
+        ]
+
+    def test_a_batch_edit_lists_the_expiry_it_moved(self, client, admin):
+        created = _register(client, admin, expires_on=ENDS)
+
+        body = {"patron_ids": [created["id"]], "expires_on": RENEWED}
+        assert client.post(f"{URL}/batch", json=body, headers=admin["headers"]).status_code == 200
+
+        assert self._log(client, admin)[0] == (
+            "patron_edited",
+            created["id"],
+            "expires_on",
+            ENDS,
+            RENEWED,
+            False,
+            "admin",
+        )
+
+    def test_a_replaced_card_is_listed_with_its_number_withheld(self, client, admin):
+        created = _register(client, admin)
+
+        assert client.post(f"{URL}/{created['id']}/card", headers=admin["headers"]).status_code == 200
+
+        assert self._log(client, admin)[0] == (
+            "patron_edited",
+            created["id"],
+            "card_number",
+            None,
+            None,
+            True,
+            "admin",
+        )
+
+    def test_a_guarantor_named_is_listed_by_id(self, client, admin):
+        child = _register(client, admin)
+        guarantor = _register(client, admin, card_number="C2")
+
+        assert _guarantor(client, admin, child, "C2").status_code == 200
+
+        assert self._log(client, admin)[0] == (
+            "patron_edited",
+            child["id"],
+            "guarantor_id",
+            None,
+            str(guarantor["id"]),
+            False,
+            "admin",
+        )
+
+    def test_a_field_an_admin_defined_moved_by_an_edit_is_listed_withheld(self, client, admin):
+        created = _register(client, admin)
+        body = {"extra_fields": [{"field_id": _define(client, admin), "value": "Lindenschule"}]}
+
+        assert client.patch(f"{URL}/{created['id']}", json=body, headers=admin["headers"]).status_code == 200
+
+        assert self._log(client, admin)[0] == (
+            "patron_edited",
+            created["id"],
+            "extra_fields",
+            None,
+            None,
+            True,
+            "admin",
+        )
+
+    def test_the_renew_button_lists_the_end_it_moved(self, client, admin):
+        created = _register(client, admin, expires_on=ENDS)
+
+        assert _renew(client, admin["headers"], created).status_code == 200
+
+        assert self._log(client, admin)[0] == (
+            "patron_edited",
+            created["id"],
+            "expires_on",
+            ENDS,
+            RENEWED,
+            False,
+            "admin",
+        )
+
+    def test_closing_an_account_is_listed(self, client, admin, library):
+        created = _register(client, admin)
+        _invite(client, admin, created["id"])
+
+        closed = client.delete(f"{URL}/{created['id']}/account", headers=admin["headers"] | HTTPS)
+        assert closed.status_code == 204
+
+        assert self._log(client, admin)[0] == (
+            "account_closed",
+            created["id"],
+            None,
+            None,
+            None,
+            False,
+            "admin",
+        )

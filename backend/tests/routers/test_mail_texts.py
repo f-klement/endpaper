@@ -379,6 +379,16 @@ class TestPreviewing:
             dict.fromkeys(["date.long", "fileLoan.ends", "fileLoan.body"], "repeated_placeholder"),
         )
 
+    def test_the_automatic_renewal_preview_writes_a_line_for_each_outcome(self, client, admin):
+        """Ticket 854: what renewed, and each refusal the digest may tell."""
+        body = _preview(client, admin, "autoRenewal").json()["body"]
+
+        assert ("renewed, now due" in body, "someone is waiting" in body, "please see the desk" in body) == (
+            True,
+            True,
+            True,
+        )
+
     def test_a_preview_saves_nothing(self, client, admin, db):
         _preview(client, admin, "verify", {"verify.subject": "Check your address"})
 

@@ -252,6 +252,64 @@ def rows_at_the_engine() -> Iterator[list[Statement]]:
         event.remove(Session, "do_orm_execute", stamp)
 
 
+@contextmanager
+def a_write_lock_held_elsewhere() -> Iterator[None]:
+    """Another writer, an import or a restore, holds SQLite's write lock for the window.
+
+    **A real lock from a second connection, never a raised error.** SQLAlchemy
+    dispatches its `savepoint` event outside its error handling, so only a held
+    lock reaches the BEGIN that `database._a_savepoint_opens_its_transaction`
+    issues, and the wrapping of its failure. A synthetic `OperationalError`
+    raised inside a count never passes there.
+
+    **The pool waits for the lock not at all, and only inside the window.**
+    Each connection checked out in it gets `busy_timeout` zero, and its own
+    value back at checkin or as the window closes, whichever comes first, so no
+    real time is waited and no pooled connection keeps the zero. Without the
+    restore at close, a connection returned after the window, by a rollback
+    outside it, would fail every later test's lock wait at once. One checked out
+    before the window keeps its timeout, so open the window before the
+    session's first statement. The second connection waits not at all either:
+    a lock already held at entry fails at once.
+
+    SQLite only, so a caller carries the `sqlite_only` mark.
+    """
+    import sqlite3
+
+    from sqlalchemy import event
+
+    from database import engine
+
+    sqlite_only.judge("a write lock held by a second sqlite3 connection", sys._getframe())
+
+    zeroed: list[Any] = []
+
+    def no_wait(dbapi_connection: Any, record: Any, _proxy: Any) -> None:
+        record.info["busy_timeout"] = dbapi_connection.execute("PRAGMA busy_timeout").fetchone()[0]
+        dbapi_connection.execute("PRAGMA busy_timeout = 0")
+        zeroed.append(record)
+
+    def wait_again(dbapi_connection: Any, record: Any) -> None:
+        # None for a record invalidated in the window; its next connection is fresh.
+        if dbapi_connection is not None and "busy_timeout" in record.info:
+            dbapi_connection.execute(f"PRAGMA busy_timeout = {int(record.info.pop('busy_timeout'))}")
+
+    other = sqlite3.connect(engine.url.database or "", isolation_level=None, timeout=0)
+    event.listen(engine, "checkout", no_wait)
+    event.listen(engine, "checkin", wait_again)
+    try:
+        other.execute("BEGIN IMMEDIATE")
+        yield
+    finally:
+        other.close()
+        event.remove(engine, "checkout", no_wait)
+        event.remove(engine, "checkin", wait_again)
+        # A connection still checked out is idle on the caller's thread, and a
+        # PRAGMA is safe inside its transaction.
+        for record in zeroed:
+            wait_again(record.dbapi_connection, record)
+
+
 def peak_rows(seen: list[Statement]) -> dict[tuple[type | None, bool], int]:
     """The largest single load of each `(entity, relationship)` pair.
 

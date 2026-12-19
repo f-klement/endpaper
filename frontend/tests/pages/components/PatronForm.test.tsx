@@ -324,6 +324,22 @@ describe("PatronForm", () => {
     expect(body).not.toHaveProperty("wants_pickup_mail");
     expect(body).not.toHaveProperty("wants_expiry_mail");
   });
+
+  it("turns the automatic renewal off for a patron at the desk", async () => {
+    const onSubmit = renderEdit(false);
+    const user = userEvent.setup();
+
+    await user.click(
+      screen.getByRole("checkbox", {
+        name: "Renew loans by themselves where their category's terms do",
+      }),
+    );
+    await user.click(screen.getByRole("button", { name: "Save" }));
+
+    expect(onSubmit.mock.lastCall?.[0]).toMatchObject({
+      wants_auto_renewal: false,
+    });
+  });
 });
 
 /** The server's answer when the body may repeat a registered patron. */
@@ -372,6 +388,7 @@ function renderEdit(initialForgets: boolean) {
         wants_pickup_mail: true,
         wants_due_soon_mail: true,
         wants_expiry_mail: true,
+        wants_auto_renewal: true,
       }}
       onSubmit={onSubmit}
       onClose={() => {}}

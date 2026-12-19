@@ -31,6 +31,13 @@ are kept.
 **Library mode only** (owner, Q148), which the router enforces; household mode
 keeps `models.AccessRequest`. Every Book this module is handed was resolved
 through the Shelf by its caller, and every loan it lists is rooted at the Shelf.
+
+**`trash` and `restore` live here too, as the one writer of `deleted_at`**: the
+soft delete of every Book (delete, bulk delete, an import undone, a record set
+load's withdrawal) and its inverse. They sit here because ending a file loan is
+the one rule a trash carries beyond the counts, and because a module below the
+routers must reach them: `importing.SetImport` cannot import a router. Look here,
+not in `routers/books.py`, for who stamps a deletion.
 """
 
 import base64
@@ -39,7 +46,7 @@ import hmac
 import logging
 from collections import Counter
 from collections.abc import Iterator, Sequence
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from pathlib import Path, PurePosixPath
 from typing import Any, Final, NamedTuple, cast
@@ -321,6 +328,57 @@ def end_all(db: Session, book: Book, now: datetime) -> None:
     resolved the Book through the Shelf.
     """
     end_every(db, [book], now)
+
+
+def trash(db: Session, books: Sequence[Book]) -> list[Book]:
+    """Stamp the deletion of each of `books` not out, and end any loan of its
+    file. Answers the copies left where they were because they are out.
+
+    **A copy that is out is never trashed** (owner, Q229): lent, or put aside
+    for a reader by a live pickup, which is out too (Q100), so a patron's
+    request is never cancelled by a bulk delete nobody aimed at it. The rule is here
+    because this is the one writer of `deleted_at`: a caller cannot skip it,
+    only choose how to say so (`routers.books.delete_book` with a 409, its bulk delete by
+    counting it unchanged). A trashed Book leaves the loans list and
+    `PUT /api/loans/{id}/return` 404s on it, so an open loan left on it could
+    never come back, and closing it would return the patron's copy unseen and
+    uncharged. One `lending.unavailable_on` for the whole selection.
+
+    **Here rather than in `routers/books.py`**, so a record set load withdraws through it
+    (`importing.SetImport`): no router imports another, and a module below the routers
+    cannot reach one. Here because ending the file loan is the one rule of its own a
+    trash carries beyond the counts.
+
+    **Does not commit.** The caller does, once. Committing here made a bulk
+    delete of 500 books 1001 statements and 2.08 seconds, because each commit
+    expires the session and forces the next book to be re-selected, and it made
+    the operation non-atomic: a crash halfway left half the selection deleted.
+    """
+    now = datetime.now(UTC).replace(tzinfo=None)
+    out = lending.unavailable_on(db, [book.id for book in books], now)
+    stamped = [book for book in books if book.id not in out and book.deleted_at is None]
+    for book in stamped:
+        book.deleted_at = now
+    # Counted and ended for the whole selection at once, never a Book at a
+    # time: an import undone hands this a whole file's worth, and each count
+    # or UPDATE flushes the session (`tallies.count_trashed`).
+    tallies.count_trashed(db, stamped, now)
+    # A loan of its file ends: left running, it could not be given back, and a
+    # restore would bring it back active. Ending one charges nothing.
+    end_every(db, stamped, now)
+    return [book for book in books if book.id in out]
+
+
+def restore(db: Session, book: Book) -> None:
+    """Put a trashed Book back on the shelf, counted. Does not commit.
+
+    `trash`'s inverse, beside it so a rule a restore gains reaches both callers:
+    `POST /api/books/{id}/restore` and a record set load re-sending a withdrawn
+    record (`importing.SetImport`). A loan of its file ended at the trash and stays
+    ended.
+    """
+    trashed_at, book.deleted_at = book.deleted_at, None
+    tallies.count_restored(db, book, trashed_at, datetime.now(UTC).replace(tzinfo=None))
 
 
 def end_every(db: Session, books: Sequence[Book], now: datetime) -> None:

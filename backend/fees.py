@@ -125,6 +125,7 @@ from models import (
     Receipt,
     Refund,
     User,
+    fold_category_name,
     settled_minor,
 )
 from money import EXPONENTS
@@ -330,6 +331,20 @@ def collection_gone(db: Session, collection_id: int, now: datetime) -> None:
     _supersede(db, FeeRule, now, FeeRule.collection_id == collection_id)
 
 
+def category_named(db: Session, name: str, other_than: int | None = None) -> int | None:
+    """The id of the category not retired carrying this name, case folded as
+    `fold_category_name` folds it, other than `other_than`; None for none.
+    What a new name is checked against, and the category the patron import's
+    dialog preselects for a code (`patron_import.preview`)."""
+    return db.scalar(
+        select(PatronCategory.id).where(
+            PatronCategory.name_folded == fold_category_name(name),
+            PatronCategory.retired_at.is_(None),
+            PatronCategory.id != (other_than or 0),
+        )
+    )
+
+
 def patrons_in(db: Session, category_id: int) -> int:
     """How many patrons carry this category."""
     return db.scalar(select(func.count()).select_from(Patron).where(Patron.category_id == category_id)) or 0
@@ -369,8 +384,13 @@ def _supersede(
     db.flush()
 
 
-def stamp(db: Session, loan: Loan, book: Book) -> None:
+def stamp(db: Session, loan: Loan, book: Book, *, suspends: bool) -> None:
     """Write on `loan` the rule it is charged under, at issue and at each renewal.
+
+    **None where `suspends`**: the borrower's loan terms suspend a late return
+    rather than charge it (owner, Q394 of ticket 858), never both, so such a
+    loan owes no overdue fee and `circulation.suspend` suspends it instead.
+    Required of every caller, so a new door decides rather than charges.
 
     `terms_for` over the rules current now, with the patron's mark and category
     as they stand now and the copy's collection, so a rule, a category or a
@@ -383,14 +403,14 @@ def stamp(db: Session, loan: Loan, book: Book) -> None:
     """
     patron = None if loan.loaned_to_patron_id is None else db.get(Patron, loan.loaned_to_patron_id)
     rule = None
-    if patron is not None and not loan.in_building and _terms(db) is not None:
+    if patron is not None and not loan.in_building and not suspends and _terms(db) is not None:
         rule = terms_for(current_rules(db), patron.fee_exempt, patron.category_id, book.collection_id)
     loan.fee_rule_id = None if rule is None else rule.id
 
 
 def freeze(db: Session, loan: Loan, now: datetime, until: datetime | None = None) -> Fee | None:
     """Write what this late loan owes up to `until`, or `now` when none is
-    given, and never past a claim (`_late_until`), as an overdue fee charged
+    given, and never past a claim (`late_until`), as an overdue fee charged
     at `now`, or nothing.
 
     **Called at a return, before a late loan is renewed or its due date is
@@ -416,7 +436,7 @@ def freeze(db: Session, loan: Loan, now: datetime, until: datetime | None = None
         return None
     library_currency, library_zone = terms
     already = _frozen(db, [loan.id]).get(loan.id, 0)
-    owed = charge(rule, loan.due_at, _late_until(loan, until or now), library_zone, _closed_days(db), already)
+    owed = charge(rule, loan.due_at, late_until(loan, until or now), library_zone, _closed_days(db), already)
     if owed.amount_minor == 0:
         return None
     fee = Fee(
@@ -437,11 +457,11 @@ def freeze(db: Session, loan: Loan, now: datetime, until: datetime | None = None
     return fee
 
 
-def _late_until(loan: Loan, end: datetime) -> datetime:
+def late_until(loan: Loan, end: datetime) -> datetime:
     """Where this loan's late days stop: `end`, or the claim date when the
     borrower said it came back before then (owner, Q189 of ticket 844).
 
-    **One place for both readers**, `freeze` and `accruing`, so the figure an
+    **One place for every reader**, `freeze`, `accruing` and `circulation.suspend`, so the figure an
     admin sees on a claimed loan is the fee its return or its declare lost
     writes, however long after the claim that comes. Without it a return weeks
     later charges every week the library believed the patron.
@@ -545,7 +565,7 @@ def _accruing(db: Session, loans: Iterable[Loan], now: datetime) -> dict[int, in
     return {
         loan.id: min(
             charge(
-                rules[rule_id], due, _late_until(loan, now), library_zone, closed, already.get(loan.id, 0)
+                rules[rule_id], due, late_until(loan, now), library_zone, closed, already.get(loan.id, 0)
             ).amount_minor,
             FEE_MAX_MINOR,
         )

@@ -1103,6 +1103,26 @@
         "title": "Body_import_marc",
         "type": "object"
       },
+      "Body_import_patrons": {
+        "properties": {
+          "categories": {
+            "default": "{}",
+            "description": "Each category code in the file to the id of the category its rows are given, as a JSON object such as {\"PT\": 1, \"J\": 2}. A row whose code it leaves out is refused.",
+            "title": "Categories",
+            "type": "string"
+          },
+          "file": {
+            "contentMediaType": "application/octet-stream",
+            "title": "File",
+            "type": "string"
+          }
+        },
+        "required": [
+          "file"
+        ],
+        "title": "Body_import_patrons",
+        "type": "object"
+      },
       "Body_import_visits": {
         "properties": {
           "file": {
@@ -1145,6 +1165,38 @@
         "title": "Body_preview_marc",
         "type": "object"
       },
+      "Body_preview_patron_import": {
+        "properties": {
+          "file": {
+            "contentMediaType": "application/octet-stream",
+            "title": "File",
+            "type": "string"
+          }
+        },
+        "required": [
+          "file"
+        ],
+        "title": "Body_preview_patron_import",
+        "type": "object"
+      },
+      "Body_preview_record_set_load": {
+        "properties": {
+          "file": {
+            "anyOf": [
+              {
+                "contentMediaType": "application/octet-stream",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "File"
+          }
+        },
+        "title": "Body_preview_record_set_load",
+        "type": "object"
+      },
       "Body_restore_backup": {
         "properties": {
           "file": {
@@ -1171,6 +1223,24 @@
           "file"
         ],
         "title": "Body_set_login_image",
+        "type": "object"
+      },
+      "Body_start_record_set_load": {
+        "properties": {
+          "file": {
+            "anyOf": [
+              {
+                "contentMediaType": "application/octet-stream",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "File"
+          }
+        },
+        "title": "Body_start_record_set_load",
         "type": "object"
       },
       "Body_upload_cover": {
@@ -11634,6 +11704,11 @@
       "LoanRuleIn": {
         "description": "The loan rule. `models.LoanRule` says what each field means.",
         "properties": {
+          "auto_renews": {
+            "default": false,
+            "title": "Auto Renews",
+            "type": "boolean"
+          },
           "hard_due_on": {
             "anyOf": [
               {
@@ -11723,6 +11798,32 @@
             "minimum": 0.0,
             "title": "Renewals Allowed",
             "type": "integer"
+          },
+          "suspension_days_per_late_day": {
+            "anyOf": [
+              {
+                "maximum": 30.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Suspension Days Per Late Day"
+          },
+          "suspension_max_days": {
+            "anyOf": [
+              {
+                "maximum": 3650.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Suspension Max Days"
           }
         },
         "required": [
@@ -13635,7 +13736,8 @@
           "pickup_ready",
           "pickup_lapsing",
           "due_soon",
-          "expiry"
+          "expiry",
+          "auto_renewal"
         ],
         "title": "OverdueSender",
         "type": "string"
@@ -14072,6 +14174,41 @@
           "page_size"
         ],
         "title": "Page[QuoteWithBookOut]",
+        "type": "object"
+      },
+      "Page_StaffActionOut_": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/StaffActionOut"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "page": {
+            "minimum": 1.0,
+            "title": "Page",
+            "type": "integer"
+          },
+          "page_size": {
+            "maximum": 200.0,
+            "minimum": 1.0,
+            "title": "Page Size",
+            "type": "integer"
+          },
+          "total": {
+            "minimum": 0.0,
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "items",
+          "total",
+          "page",
+          "page_size"
+        ],
+        "title": "Page[StaffActionOut]",
         "type": "object"
       },
       "Page_VisitBookOut_": {
@@ -14567,8 +14704,13 @@
         "type": "object"
       },
       "PatronCardOut": {
-        "description": "A patron's loans: those out, and those back that the library still keeps.\n\n`history` is the newest `routers.patron.CARD_LOANS_MAX` returns, of\n`history_total`, as far back as `history_days` (null: as far as any loan\nis kept). Empty while the patron asks to be forgotten.\n\n`loan_limit` and `request_limit` are the patron's own terms as they stand\nnow: how many loans and how many open requests the card may hold at once,\nnull for no limit. The figures alone, never which category set them\n(owner, Q144 of ticket 841).\n\n`refused_requests` is every request made with this card at a Lectern that\nfiled nothing, newest first, as the loan retention keeps them (Q291).\n\n`paid_by_others` is every payment another person brought to the desk for\nthis patron, newest first, a voided one left out (Q161).\n\n`restriction` is the block stopping them borrowing, null for none, read\nat sign in so the card says it before the desk does.",
+        "description": "A patron's loans: those out, and those back that the library still keeps.\n\n`history` is the newest `routers.patron.CARD_LOANS_MAX` returns, of\n`history_total`, as far back as `history_days` (null: as far as any loan\nis kept). Empty while the patron asks to be forgotten.\n\n`loan_limit` and `request_limit` are the patron's own terms as they stand\nnow: how many loans and how many open requests the card may hold at once,\nnull for no limit. The figures alone, never which category set them\n(owner, Q144 of ticket 841).\n\n`refused_requests` is every request made with this card at a Lectern that\nfiled nothing, newest first, as the loan retention keeps them (Q291).\n\n`paid_by_others` is every payment another person brought to the desk for\nthis patron, newest first, a voided one left out (Q161).\n\n`restriction` is the block stopping them borrowing, null for none, read\nat sign in so the card says it before the desk does.\n\n`auto_renews` is whether their terms renew a loan by itself before it\nfalls due (ticket 854, Q393), so the card offers the opt out only where\nthere is something to opt out of. Their own choice is in `notices`.",
         "properties": {
+          "auto_renews": {
+            "default": false,
+            "title": "Auto Renews",
+            "type": "boolean"
+          },
           "forgets_returned_loans": {
             "title": "Forgets Returned Loans",
             "type": "boolean"
@@ -15122,6 +15264,11 @@
             "maxLength": 120,
             "title": "Surname",
             "type": "string"
+          },
+          "wants_auto_renewal": {
+            "default": true,
+            "title": "Wants Auto Renewal",
+            "type": "boolean"
           },
           "wants_due_soon_mail": {
             "default": true,
@@ -16031,6 +16178,166 @@
         "title": "PatronHoldsOut",
         "type": "object"
       },
+      "PatronImportCodeOut": {
+        "description": "One distinct category code in the file. `rows` counts the rows carrying\nit; `named_category_id` is the current category whose name the code is,\ncase folded, which the dialog preselects, or null where none is.",
+        "properties": {
+          "category_code": {
+            "title": "Category Code",
+            "type": "string"
+          },
+          "named_category_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Named Category Id"
+          },
+          "rows": {
+            "minimum": 1.0,
+            "title": "Rows",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "category_code",
+          "rows",
+          "named_category_id"
+        ],
+        "title": "PatronImportCodeOut",
+        "type": "object"
+      },
+      "PatronImportOut": {
+        "description": "What one file did. `cards_issued` counts the patrons whose row had no\ncard number and were issued one; `possible_duplicates` lists the rows\nimported that may repeat a patron, by the same name or email address;\n`ignored_columns` the headers no field is read from.",
+        "properties": {
+          "cards_issued": {
+            "minimum": 0.0,
+            "title": "Cards Issued",
+            "type": "integer"
+          },
+          "ignored_columns": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Ignored Columns",
+            "type": "array"
+          },
+          "imported": {
+            "minimum": 0.0,
+            "title": "Imported",
+            "type": "integer"
+          },
+          "possible_duplicates": {
+            "items": {
+              "type": "integer"
+            },
+            "title": "Possible Duplicates",
+            "type": "array"
+          },
+          "refused": {
+            "items": {
+              "$ref": "#/components/schemas/PatronImportRefusedOut"
+            },
+            "title": "Refused",
+            "type": "array"
+          }
+        },
+        "required": [
+          "imported",
+          "cards_issued",
+          "refused",
+          "possible_duplicates",
+          "ignored_columns"
+        ],
+        "title": "PatronImportOut",
+        "type": "object"
+      },
+      "PatronImportPreviewOut": {
+        "description": "What a file holds, read and not stored: its rows, and each category\ncode in it, in the order the file first carries it, for the librarian to\nmap to a category. No code is listed outside library mode.",
+        "properties": {
+          "codes": {
+            "items": {
+              "$ref": "#/components/schemas/PatronImportCodeOut"
+            },
+            "title": "Codes",
+            "type": "array"
+          },
+          "rows": {
+            "minimum": 0.0,
+            "title": "Rows",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "rows",
+          "codes"
+        ],
+        "title": "PatronImportPreviewOut",
+        "type": "object"
+      },
+      "PatronImportRefusedOut": {
+        "description": "One row not imported, by its spreadsheet row number, the header being row 1.\n\n`reason`: `invalid` where the registration form would refuse the row, its\n`fields` naming the columns at fault; `taken`, `withdrawn` or `copy_shaped`\nfor a card number the form would refuse; `repeated` for a card an earlier\nrow of the file carries; `unmapped_category` for a category code the\nmapping sent names no category for, quoted in `category_code`.\n`card_number` is the row's card, where it had one.",
+        "properties": {
+          "card_number": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Card Number"
+          },
+          "category_code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Category Code"
+          },
+          "fields": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Fields",
+            "type": "array"
+          },
+          "reason": {
+            "enum": [
+              "invalid",
+              "taken",
+              "withdrawn",
+              "copy_shaped",
+              "repeated",
+              "unmapped_category"
+            ],
+            "title": "Reason",
+            "type": "string"
+          },
+          "row": {
+            "minimum": 2.0,
+            "title": "Row",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "row",
+          "reason",
+          "card_number",
+          "fields",
+          "category_code"
+        ],
+        "title": "PatronImportRefusedOut",
+        "type": "object"
+      },
       "PatronInvite": {
         "description": "The desk sending a patron a code, an invite or a reset.\n\nBy mail to the record's address, or on a printed slip.",
         "properties": {
@@ -16362,7 +16669,8 @@
           "reset_code",
           "password_changed",
           "typed_request",
-          "overdue_letter"
+          "overdue_letter",
+          "auto_renewal"
         ],
         "title": "PatronMessageKind",
         "type": "string"
@@ -16445,8 +16753,12 @@
         "type": "object"
       },
       "PatronNotices": {
-        "description": "Which courtesy mails the patron takes (ticket 878): each on until turned off.\n\nPickups covers both the ready mail and the reminder before a copy goes\nback; the overdue notice and the account mails have no switch.",
+        "description": "Which courtesy mails the patron takes (ticket 878): each on until turned off.\n\nPickups covers both the ready mail and the reminder before a copy goes\nback; the overdue notice and the account mails have no switch.\n`wants_auto_renewal` is no mail but the patron's opt out of the automatic\nrenewal (ticket 854, Q393), chosen with them on the same screen.",
         "properties": {
+          "wants_auto_renewal": {
+            "title": "Wants Auto Renewal",
+            "type": "boolean"
+          },
           "wants_due_soon_mail": {
             "title": "Wants Due Soon Mail",
             "type": "boolean"
@@ -16463,7 +16775,8 @@
         "required": [
           "wants_pickup_mail",
           "wants_due_soon_mail",
-          "wants_expiry_mail"
+          "wants_expiry_mail",
+          "wants_auto_renewal"
         ],
         "title": "PatronNotices",
         "type": "object"
@@ -16713,6 +17026,11 @@
           "surname": {
             "title": "Surname",
             "type": "string"
+          },
+          "wants_auto_renewal": {
+            "default": true,
+            "title": "Wants Auto Renewal",
+            "type": "boolean"
           },
           "wants_due_soon_mail": {
             "default": true,
@@ -17721,6 +18039,11 @@
             ],
             "title": "Surname"
           },
+          "wants_auto_renewal": {
+            "default": true,
+            "title": "Wants Auto Renewal",
+            "type": "boolean"
+          },
           "wants_due_soon_mail": {
             "default": true,
             "title": "Wants Due Soon Mail",
@@ -17995,6 +18318,11 @@
           "surname": {
             "title": "Surname",
             "type": "string"
+          },
+          "wants_auto_renewal": {
+            "default": true,
+            "title": "Wants Auto Renewal",
+            "type": "boolean"
           },
           "wants_due_soon_mail": {
             "default": true,
@@ -20550,6 +20878,477 @@
           "copies"
         ],
         "title": "RecordScanOut",
+        "type": "object"
+      },
+      "RecordSetCreate": {
+        "description": "A new set. **Every switch off by default** (owner Q381): a set reaches the catalogue,\nSRU or OAI only when an admin turns it on, and SRU and OAI only while the catalogue\nswitch is on.",
+        "properties": {
+          "name": {
+            "maxLength": 80,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "oai": {
+            "default": false,
+            "title": "Oai",
+            "type": "boolean"
+          },
+          "public_note": {
+            "anyOf": [
+              {
+                "maxLength": 1000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Public Note"
+          },
+          "published": {
+            "default": false,
+            "title": "Published",
+            "type": "boolean"
+          },
+          "sru": {
+            "default": false,
+            "title": "Sru",
+            "type": "boolean"
+          },
+          "vendor": {
+            "anyOf": [
+              {
+                "maxLength": 120,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Vendor"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "title": "RecordSetCreate",
+        "type": "object"
+      },
+      "RecordSetFolderOut": {
+        "description": "The files a load may read from the folder the operator mounts (owner Q329).",
+        "properties": {
+          "files": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Files",
+            "type": "array"
+          },
+          "mounted": {
+            "title": "Mounted",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "mounted",
+          "files"
+        ],
+        "title": "RecordSetFolderOut",
+        "type": "object"
+      },
+      "RecordSetLoadKind": {
+        "description": "What a record set's file says about the set (ticket 896).\n\nThe three kinds a vendor ships, as Koha and Evergreen load them.",
+        "enum": [
+          "full",
+          "delta",
+          "deletes"
+        ],
+        "title": "RecordSetLoadKind",
+        "type": "string"
+      },
+      "RecordSetLoadOut": {
+        "description": "One load of a set's file: where it came from, how far it got, what it did.",
+        "properties": {
+          "added": {
+            "title": "Added",
+            "type": "integer"
+          },
+          "charset": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RecordCharset"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "file_name": {
+            "title": "File Name",
+            "type": "string"
+          },
+          "finished_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Finished At"
+          },
+          "id": {
+            "title": "Id",
+            "type": "integer"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/RecordSetLoadKind"
+          },
+          "position": {
+            "title": "Position",
+            "type": "integer"
+          },
+          "record_set_id": {
+            "title": "Record Set Id",
+            "type": "integer"
+          },
+          "records_seen": {
+            "title": "Records Seen",
+            "type": "integer"
+          },
+          "refused": {
+            "title": "Refused",
+            "type": "integer"
+          },
+          "serialisation": {
+            "$ref": "#/components/schemas/RecordSetSerialisation"
+          },
+          "source": {
+            "$ref": "#/components/schemas/RecordSetSource"
+          },
+          "started_at": {
+            "format": "date-time",
+            "title": "Started At",
+            "type": "string"
+          },
+          "updated": {
+            "title": "Updated",
+            "type": "integer"
+          },
+          "withdrawn": {
+            "title": "Withdrawn",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "record_set_id",
+          "kind",
+          "serialisation",
+          "charset",
+          "source",
+          "file_name",
+          "position",
+          "started_at",
+          "finished_at",
+          "records_seen",
+          "added",
+          "updated",
+          "withdrawn",
+          "refused"
+        ],
+        "title": "RecordSetLoadOut",
+        "type": "object"
+      },
+      "RecordSetOut": {
+        "description": "One set as the admin's list shows it, with its Books counted through the shelf.",
+        "properties": {
+          "books": {
+            "title": "Books",
+            "type": "integer"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "integer"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "oai": {
+            "title": "Oai",
+            "type": "boolean"
+          },
+          "public_note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Public Note"
+          },
+          "published": {
+            "title": "Published",
+            "type": "boolean"
+          },
+          "sru": {
+            "title": "Sru",
+            "type": "boolean"
+          },
+          "vendor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Vendor"
+          },
+          "withdrawn_books": {
+            "title": "Withdrawn Books",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "vendor",
+          "public_note",
+          "published",
+          "sru",
+          "oai",
+          "created_at",
+          "books",
+          "withdrawn_books"
+        ],
+        "title": "RecordSetOut",
+        "type": "object"
+      },
+      "RecordSetPreviewOut": {
+        "description": "What a load of the file would do to the set, counted over the whole file. Nothing\nis written.",
+        "properties": {
+          "refused": {
+            "title": "Refused",
+            "type": "integer"
+          },
+          "rows": {
+            "items": {
+              "$ref": "#/components/schemas/RecordSetPreviewRow"
+            },
+            "title": "Rows",
+            "type": "array"
+          },
+          "serialisation": {
+            "$ref": "#/components/schemas/RecordSetSerialisation"
+          },
+          "total_records": {
+            "title": "Total Records",
+            "type": "integer"
+          },
+          "would_add": {
+            "title": "Would Add",
+            "type": "integer"
+          },
+          "would_update": {
+            "title": "Would Update",
+            "type": "integer"
+          },
+          "would_withdraw": {
+            "title": "Would Withdraw",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "total_records",
+          "serialisation",
+          "would_add",
+          "would_update",
+          "would_withdraw",
+          "refused",
+          "rows"
+        ],
+        "title": "RecordSetPreviewOut",
+        "type": "object"
+      },
+      "RecordSetPreviewRow": {
+        "description": "One record as the preview lists it.",
+        "properties": {
+          "author": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Author"
+          },
+          "isbn": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Isbn"
+          },
+          "key": {
+            "title": "Key",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "title",
+          "author",
+          "isbn"
+        ],
+        "title": "RecordSetPreviewRow",
+        "type": "object"
+      },
+      "RecordSetSerialisation": {
+        "description": "How a record set's file is written: binary MARC or MARCXML.",
+        "enum": [
+          "iso2709",
+          "marcxml"
+        ],
+        "title": "RecordSetSerialisation",
+        "type": "string"
+      },
+      "RecordSetSource": {
+        "description": "Where a record set's file was read from: sent with the request, or a\nfile in the folder the operator mounts (owner Q329).",
+        "enum": [
+          "upload",
+          "folder"
+        ],
+        "title": "RecordSetSource",
+        "type": "string"
+      },
+      "RecordSetStepOut": {
+        "description": "Where a load stands after one step (owner Q382).",
+        "properties": {
+          "load": {
+            "$ref": "#/components/schemas/RecordSetLoadOut"
+          },
+          "total_records": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Total Records"
+          },
+          "truncated": {
+            "title": "Truncated",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "load",
+          "total_records",
+          "truncated"
+        ],
+        "title": "RecordSetStepOut",
+        "type": "object"
+      },
+      "RecordSetUpdate": {
+        "description": "What changes on a set; a field left out stays as it is.",
+        "properties": {
+          "name": {
+            "anyOf": [
+              {
+                "maxLength": 80,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "oai": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Oai"
+          },
+          "public_note": {
+            "anyOf": [
+              {
+                "maxLength": 1000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Public Note"
+          },
+          "published": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Published"
+          },
+          "sru": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sru"
+          },
+          "vendor": {
+            "anyOf": [
+              {
+                "maxLength": 120,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Vendor"
+          }
+        },
+        "title": "RecordSetUpdate",
         "type": "object"
       },
       "RecoveryPhraseIn": {
@@ -23369,6 +24168,129 @@
           }
         },
         "title": "SourceTestIn",
+        "type": "object"
+      },
+      "StaffAction": {
+        "description": "One kind of staff action the staff action log keeps (ticket 890, owner Q404).\n\n`staff_log` is the one writer and `models.StaffActionEntry` the row.\n**Behind `models.DegradingEnum` rather than a CHECK**, for `RosterAction`'s\nreason: the set grows with what staff may change.",
+        "enum": [
+          "due_date_edited",
+          "patron_edited",
+          "patron_erased",
+          "patron_created",
+          "account_closed",
+          "loan_returned",
+          "loan_renewed",
+          "setting_changed"
+        ],
+        "title": "StaffAction",
+        "type": "string"
+      },
+      "StaffActionOut": {
+        "description": "One line of the staff action log (ticket 890, Q404): who did what, when,\nto which patron and loan, by id alone, and the field with its value before\nand after.\n\n`by` is a username. `action` is null for a kind a newer build recorded.\n`field` is null for an action that changed none, an erasure. `before`\nand `after` are text, a date or time in ISO 8601, and null where empty or\nwhere `withheld`: a name, a contact detail, the card number or a field an\nadmin defined, whose value would name the person.",
+        "properties": {
+          "action": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/StaffAction"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "after": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "After"
+          },
+          "at": {
+            "format": "date-time",
+            "title": "At",
+            "type": "string"
+          },
+          "before": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Before"
+          },
+          "by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "By"
+          },
+          "field": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Field"
+          },
+          "id": {
+            "title": "Id",
+            "type": "integer"
+          },
+          "loan_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Loan Id"
+          },
+          "patron_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Patron Id"
+          },
+          "withheld": {
+            "title": "Withheld",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "at",
+          "by",
+          "action",
+          "patron_id",
+          "loan_id",
+          "field",
+          "before",
+          "after",
+          "withheld"
+        ],
+        "title": "StaffActionOut",
         "type": "object"
       },
       "StationCodeOut": {
@@ -26735,6 +27657,7 @@
           "pickup_lapsing",
           "due_soon",
           "expiry",
+          "auto_renewal",
           "prune",
           "patron_access",
           "snapshots",
@@ -30109,7 +31032,7 @@
     },
     "/api/books/import-batches/{batch_id}": {
       "delete": {
-        "description": "Move every Book one CSV or MARC import added to the trash: the undo of an import.\n\nAdmin only. The same reversible delete as `DELETE /{book_id}`, so each Book\ncomes back by `POST /{book_id}/restore`. Only the Books the import created\nare its batch (`models.ImportBatch`): a Book it matched and filled gaps in\nwas here before it and stays.\n\n`updated` counts the Books trashed and `unchanged` a copy that is out,\nwhich stays for `_trash`'s reason. A Book of the batch already in the trash\nor purged is not counted, nor one another member has made private, which\nthe admin's own shelf leaves out: `skipped` is always 0, since the batch\nnames no ids the caller chose. Repeating the call trashes nothing more.",
+        "description": "Move every Book one CSV or MARC import added to the trash: the undo of an import.\n\nAdmin only. The same reversible delete as `DELETE /{book_id}`, so each Book\ncomes back by `POST /{book_id}/restore`. Only the Books the import created\nare its batch (`models.ImportBatch`): a Book it matched and filled gaps in\nwas here before it and stays.\n\n`updated` counts the Books trashed and `unchanged` a copy that is out,\nwhich stays for `digital_loans.trash`'s reason. A Book of the batch already in the trash\nor purged is not counted, nor one another member has made private, which\nthe admin's own shelf leaves out: `skipped` is always 0, since the batch\nnames no ids the caller chose. Repeating the call trashes nothing more.",
         "operationId": "trash_import_batch",
         "parameters": [
           {
@@ -41784,7 +42707,7 @@
         ]
       },
       "put": {
-        "description": "Replace the name, the hours and the library's time zone, and answer\nthem as stored, with the closed days ahead a loan out is still due on, as\nthe read does. **The one writer of the zone** (`fees.zone`), which fees,\ndue dates and reading room closings read: a save always carries one, so no\ninstall stores hours it cannot read.\n\n**422** for a zone this server does not hold, a span closing before it\nopens, a third span in a day, two spans overlapping, a time past `23:59`,\nmore than `EXCEPTIONS_MAX` exceptions, more than `CLOSURES_MAX` closures\nand a closure ending before it starts or spanning `CLOSURE_DAYS_MAX` days.\nExceptions older than `EXCEPTIONS_KEPT_DAYS`, and closures that do not repeat\nending before then, are dropped\n(`OpeningHours.kept_from`), but they count toward the ceiling first: the\neditor never sends one, since every read leaves them out. A past one within\nit is kept, so an overdue fee still skips the day the library was closed.\n`opening_hours: null` removes the table.",
+        "description": "Replace the name, the hours and the library's time zone, and answer\nthem as stored, with the closed days ahead a loan out is still due on, as\nthe read does. **The one writer of the zone** (`fees.zone`), which fees,\ndue dates and reading room closings read: a save always carries one, so no\ninstall stores hours it cannot read.\n\n**422** for a zone this server does not hold, a span closing before it\nopens, a third span in a day, two spans overlapping, a time past `23:59`,\nmore than `EXCEPTIONS_MAX` exceptions, more than `CLOSURES_MAX` closures\nand a closure ending before it starts or spanning `CLOSURE_DAYS_MAX` days.\nExceptions older than `EXCEPTIONS_KEPT_DAYS`, and closures that do not repeat\nending before then, are dropped\n(`OpeningHours.kept_from`), but they count toward the ceiling first: the\neditor never sends one, since every read leaves them out. A past one within\nit is kept, so an overdue fee still skips the day the library was closed.\n`opening_hours: null` removes the table. Each of the three moved is kept\nin the staff action log by its name (`staff_log.settings_changed`).",
         "operationId": "set_library_profile",
         "requestBody": {
           "content": {
@@ -43117,7 +44040,7 @@
     },
     "/api/loans/circulation/retention": {
       "put": {
-        "description": "Keep returned loans for `days`, or for ever when null.\n\n**A period shorter than the one in force that would delete loans is refused\nwith a 409 carrying `code: retention_unconfirmed` and the `count` it would\ndelete**, until it is sent again with that count as `confirm_count`:\n`circulation.set_retention`. Setting a period deletes nothing by itself;\nthe ticker or `POST /circulation/prune` does.",
+        "description": "Keep returned loans for `days`, or for ever when null.\n\n**A period shorter than the one in force that would delete loans is refused\nwith a 409 carrying `code: retention_unconfirmed` and the `count` it would\ndelete**, until it is sent again with that count as `confirm_count`:\n`circulation.set_retention`. Setting a period deletes nothing by itself;\nthe ticker or `POST /circulation/prune` does. A period moved is kept in\nthe staff action log, null for ever (`staff_log.settings_changed`).",
         "operationId": "put_retention",
         "requestBody": {
           "content": {
@@ -43184,7 +44107,7 @@
     },
     "/api/loans/circulation/rule": {
       "put": {
-        "description": "Replace the default loan terms, which every borrower whose category has\nno terms of its own borrows under. Loans already out keep the due date\nthey were issued with.",
+        "description": "Replace the default loan terms, which every borrower whose category has\nno terms of its own borrows under. Loans already out keep the due date\nthey were issued with. Each term moved is kept in the staff action log\nwith its values, all numbers and dates (`staff_log.settings_changed`).",
         "operationId": "put_loan_rule",
         "requestBody": {
           "content": {
@@ -44883,7 +45806,7 @@
     },
     "/api/loans/{loan_id}/due": {
       "put": {
-        "description": "Give an open loan the due date staff typed (ticket 857).\n\n**Whoever may lend at the desk** (`_desk_lender`; owner, Q384), for a loan\nof a copy they can see: 404 for any other. **A member edits only a loan\nmade to them**, as the desk's renewal rules (`_refuse_another_members_loan`;\nowner, Q388): 403. **A day before today is refused** 422\n`due_in_the_past`, and **a date past the hard due date of the borrower's\nterms as they stand** 422 `past_hard_due_date`, read as a renewal reads\nit, while a date on that day is shortened to it (`_typed_due`). A reading\nroom loan is refused 422 `reading_room_due`, as at the lend; a loan that\ncame back, 409 `not_out`; one claimed returned, 409 `claimed_returned`,\nand one a patron waits for, 409 `wanted`, as a renewal is (Q388). The\nrenewal count and the too soon window do not apply. The late days owed\nso far are frozen first, as before a renewal, so a later date forgives\nnone of them. Every edit is kept (`lending.redate`).",
+        "description": "Give an open loan the due date staff typed (ticket 857).\n\n**Whoever may lend at the desk** (`_desk_lender`; owner, Q384), for a loan\nof a copy they can see: 404 for any other. **A member edits only a loan\nmade to them**, as the desk's renewal rules (`_refuse_another_members_loan`;\nowner, Q388): 403. **A day before today is refused** 422\n`due_in_the_past`, and **a date past the hard due date of the borrower's\nterms as they stand** 422 `past_hard_due_date`, read as a renewal reads\nit, while a date on that day is shortened to it (`_typed_due`). A reading\nroom loan is refused 422 `reading_room_due`, as at the lend; a loan that\ncame back, 409 `not_out`; one claimed returned, 409 `claimed_returned`,\nand one a patron waits for, 409 `wanted`, as a renewal is (Q388). The\nrenewal count and the too soon window do not apply. The late days owed\nso far are frozen first, as before a renewal, so a later date forgives\nnone of them, and under suspending terms they suspend the patron, as a\nlate renewal does. Every edit is kept (`lending.redate`).",
         "operationId": "edit_due_date",
         "parameters": [
           {
@@ -47473,7 +48396,7 @@
     },
     "/api/patron-records/{patron_id}/renewal": {
       "post": {
-        "description": "Renew a free patron's registration for a year, from the later of its\nend and today, in one action (ticket 877); counted as an edit moving the\nend later is. `expires_on` is the end the viewer saw.\n\n**A member in library mode may**, as they register a patron (Q231) and\ncharge the yearly card fee (Q267): the year is the rule's, not a\njudgement. Never at a station: no `station_route` mark, as registration\nhas none.\n\n**409** `registration_moved` where the end is no longer the one sent, so a\nsecond click renews nothing; `no_expiry` for a registration with no end;\n`card_fee_open` while a card fee is unsettled, whose payment moves the end;\n`card_fee_charges` where a yearly card fee is charged instead; `not_due`\nbefore `fees.CARD_FEE_DUE_DAYS` ahead of the end, when the record offers\nno Renew either.",
+        "description": "Renew a free patron's registration for a year, from the later of its\nend and today, in one action (ticket 877); counted as an edit moving the\nend later is, and logged as one (`staff_log`). `expires_on` is the end the\nviewer saw.\n\n**A member in library mode may**, as they register a patron (Q231) and\ncharge the yearly card fee (Q267): the year is the rule's, not a\njudgement. Never at a station: no `station_route` mark, as registration\nhas none.\n\n**409** `registration_moved` where the end is no longer the one sent, so a\nsecond click renews nothing; `no_expiry` for a registration with no end;\n`card_fee_open` while a card fee is unsettled, whose payment moves the end;\n`card_fee_charges` where a yearly card fee is charged instead; `not_due`\nbefore `fees.CARD_FEE_DUE_DAYS` ahead of the end, when the record offers\nno Renew either.",
         "operationId": "renew_patron",
         "parameters": [
           {
@@ -50085,9 +51008,96 @@
         ]
       }
     },
+    "/api/patrons/actions": {
+      "get": {
+        "description": "The staff action log, newest first (ticket 890, Q404, Q406): due date\nedits, returns and renewals by staff, patrons registered and edited,\nreplaced cards, guarantors named or taken away, accounts closed,\nerasures and settings changed, each with who and when, kept twelve\nmonths. Fees are in the fee log. A patron and a loan are named by id\nalone, and no book at all.",
+        "operationId": "staff_actions",
+        "parameters": [
+          {
+            "description": "1-based page number",
+            "in": "query",
+            "name": "page",
+            "required": false,
+            "schema": {
+              "default": 1,
+              "description": "1-based page number",
+              "maximum": 1000000,
+              "minimum": 1,
+              "title": "Page",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Rows per page",
+            "in": "query",
+            "name": "page_size",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "description": "Rows per page",
+              "maximum": 200,
+              "minimum": 1,
+              "title": "Page Size",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Page_StaffActionOut_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "Staff Actions",
+        "tags": [
+          "patrons"
+        ]
+      }
+    },
     "/api/patrons/batch": {
       "post": {
-        "description": "Set one category, one expiry or both on every patron selected (ticket 882).\n\nRefused whole, with the 409 `category_unavailable` of a single edit, for a\ncategory no patron may be given, so a batch never lands half. An expiry\nmoved later counts a renewal per patron, as a single edit does; a\nhousehold drops the category as it does there.",
+        "description": "Set one category, one expiry or both on every patron selected (ticket 882).\n\nRefused whole, with the 409 `category_unavailable` of a single edit, for a\ncategory no patron may be given, so a batch never lands half. An expiry\nmoved later counts a renewal per patron, as a single edit does; a\nhousehold drops the category as it does there. Each field moved is\nlogged per patron (`staff_log`), as a single edit is.",
         "operationId": "batch_edit_patrons",
         "requestBody": {
           "content": {
@@ -50567,6 +51577,140 @@
         ]
       }
     },
+    "/api/patrons/import": {
+      "post": {
+        "description": "Register the patrons of a CSV exported from another library system\n(ticket 862), as `patron_import` says: a row the registration form would\nrefuse, whose card number it would, or whose category code `categories`\ndoes not map, is refused and reported by its row while the rest imports.\nThe import sends no mail and opens no account.\n\nA file that cannot be imported at all is a 400 whose `detail.code` is\n`empty` or one of `patron_import.Unreadable`, so the dialog words it in\nthe reader's language. A `categories` that is no such object, or names a\ncategory that does not exist or is retired, is a 400 with a string\ndetail, and nothing is stored. Neither is declared, since the document\ndeclares no refusal but a 401, a 403 and a 404.\n\n`def` and read synchronously, as `routers/imports.py` reads a CSV, so a\nlarge file holds a worker thread rather than the event loop.",
+        "operationId": "import_patrons",
+        "requestBody": {
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/Body_import_patrons"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PatronImportOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "Import Patrons",
+        "tags": [
+          "patrons"
+        ]
+      }
+    },
+    "/api/patrons/import/preview": {
+      "post": {
+        "description": "Read a CSV of patrons and store nothing: its rows, and each distinct\ncategory code in it with its row count and the category whose name it is,\nfor the librarian to map before importing (Q417). A file the import would\nrefuse whole is refused here the same way, so the dialog says so before\nanything is stored. Synchronous, as the import is.",
+        "operationId": "preview_patron_import",
+        "requestBody": {
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/Body_preview_patron_import"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PatronImportPreviewOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "Preview Patron Import",
+        "tags": [
+          "patrons"
+        ]
+      }
+    },
     "/api/patrons/search": {
       "post": {
         "description": "The patrons whose name, email or card number contains the term, by surname.\n\nA required term and a capped page, so no single request lists the register.\nA term blank once stripped is refused rather than matching everybody.\n\n**A POST with the term in its body**, not a GET with it in the query: a\nreverse proxy and a server both log a request line with its query, and a\nlog keeps a name where `patrons.erase` cannot reach it.",
@@ -50640,7 +51784,7 @@
     },
     "/api/patrons/{patron_id}": {
       "delete": {
-        "description": "Erase a patron: their record goes, and every loan they had keeps its dates and loses their name.\n\n`patrons.erase`, the one erasure, so this and any bulk erasure cannot differ.",
+        "description": "Erase a patron: their record goes, and every loan they had keeps its dates and loses their name.\n\n`patrons.erase`, the one erasure, so this and any bulk erasure cannot differ.\nThe staff action log keeps the erasure under the patron's id alone (Q404).",
         "operationId": "delete_patron",
         "parameters": [
           {
@@ -50789,7 +51933,7 @@
         ]
       },
       "patch": {
-        "description": "Change the fields sent; null clears an optional one.\n\nA new card number is refused as at registration, and **withdraws the old\none for good**, as a replacement does. The patron's own number sent back\nunchanged is asked nothing, so a form that sends every field edits a name.\nA value sent for a field an admin defined is set, or cleared by null;\none for a field that does not exist is a 409 `field_unavailable`.\nTurning on \"forgets returned loans\" takes the patron off every loan already\nback, at once, as it does from the patron's own card.\n\nA change to a contact detail mails the patron the names of those changed,\nnever the values (Q134); `contact_notice` in the answer says whether it\nwent. The edit saves either way. A new email ends any change of address\nthe patron has waiting for its code, so a later confirm cannot undo the\ndesk's.",
+        "description": "Change the fields sent; null clears an optional one.\n\nA new card number is refused as at registration, and **withdraws the old\none for good**, as a replacement does. The patron's own number sent back\nunchanged is asked nothing, so a form that sends every field edits a name.\nA value sent for a field an admin defined is set, or cleared by null;\none for a field that does not exist is a 409 `field_unavailable`.\nTurning on \"forgets returned loans\" takes the patron off every loan already\nback, at once, as it does from the patron's own card.\n\nA change to a contact detail mails the patron the names of those changed,\nnever the values (Q134); `contact_notice` in the answer says whether it\nwent. The edit saves either way. A new email ends any change of address\nthe patron has waiting for its code, so a later confirm cannot undo the\ndesk's.\n\nEach field changed is logged (`staff_log`); a name, a contact detail,\nthe card number and a field an admin defined with no value (Q404).",
         "operationId": "update_patron",
         "parameters": [
           {
@@ -50879,7 +52023,7 @@
     },
     "/api/patrons/{patron_id}/account": {
       "delete": {
-        "description": "Close a patron's account and withdraw any code still waiting. The patron and the loans stay.\n\n404 when there is neither an account nor a waiting code to close.",
+        "description": "Close a patron's account and withdraw any code still waiting. The patron and the loans stay.\n\n404 when there is neither an account nor a waiting code to close. Logged\n(`staff_log.account_closed`).",
         "operationId": "close_patron_account",
         "parameters": [
           {
@@ -54339,6 +55483,704 @@
         ]
       }
     },
+    "/api/record-sets": {
+      "get": {
+        "description": "Each set with its Books counted through the shelf, on it and withdrawn.",
+        "operationId": "list_record_sets",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/RecordSetOut"
+                  },
+                  "title": "Response List Record Sets",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Forbidden"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "Every record set, by name",
+        "tags": [
+          "record-sets"
+        ]
+      },
+      "post": {
+        "description": "409 `name_taken` for a name another set holds, 400 `doors_nested` for SRU or OAI on\nwith the catalogue switch off (owner Q381).",
+        "operationId": "create_record_set",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RecordSetCreate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecordSetOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "Make a record set",
+        "tags": [
+          "record-sets"
+        ]
+      }
+    },
+    "/api/record-sets/folder": {
+      "get": {
+        "description": "What `RECORD_SET_DIR` holds, for a file too large to send through a browser (owner\nQ329). Declared before `/{record_set_id}`, which would otherwise take the path.",
+        "operationId": "record_set_folder",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecordSetFolderOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Forbidden"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "The files in the record set folder",
+        "tags": [
+          "record-sets"
+        ]
+      }
+    },
+    "/api/record-sets/{record_set_id}": {
+      "patch": {
+        "description": "The fields sent change; the refusals are `create_record_set`'s.",
+        "operationId": "update_record_set",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "record_set_id",
+            "required": true,
+            "schema": {
+              "maximum": 2147483647,
+              "minimum": 1,
+              "title": "Record Set Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RecordSetUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecordSetOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "Rename a record set or set its switches",
+        "tags": [
+          "record-sets"
+        ]
+      }
+    },
+    "/api/record-sets/{record_set_id}/loads": {
+      "get": {
+        "description": "Newest first: the first is the one `continue` may carry on, when it is unfinished.",
+        "operationId": "list_record_set_loads",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "record_set_id",
+            "required": true,
+            "schema": {
+              "maximum": 2147483647,
+              "minimum": 1,
+              "title": "Record Set Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/RecordSetLoadOut"
+                  },
+                  "title": "Response List Record Set Loads",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "A record set's loads",
+        "tags": [
+          "record-sets"
+        ]
+      },
+      "post": {
+        "description": "Start a load and run its first step.\n\nAn upload up to 256 MiB, or a file in the folder; at most 250,000 records, counted\nbefore anything is written, so a file past either cap is refused, never cut short\n(owner Q329). 409 `load_running` while a step of the set runs, and 409 `file_changed`\nwhere the file changes under the first step after it was counted. Starting a load closes\none of the set left cut short; a full one so closed withdraws nothing it left out.",
+        "operationId": "start_record_set_load",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "record_set_id",
+            "required": true,
+            "schema": {
+              "maximum": 2147483647,
+              "minimum": 1,
+              "title": "Record Set Id",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "full: the whole set, and what it leaves out is withdrawn; delta: changes, a leader/05 of d withdrawn; deletes: every record withdrawn",
+            "in": "query",
+            "name": "kind",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/RecordSetLoadKind",
+              "description": "full: the whole set, and what it leaves out is withdrawn; delta: changes, a leader/05 of d withdrawn; deletes: every record withdrawn"
+            }
+          },
+          {
+            "description": "A file in the record set folder, relative to it, read in place of an upload.",
+            "in": "query",
+            "name": "folder_file",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 255,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "A file in the record set folder, relative to it, read in place of an upload.",
+              "title": "Folder File"
+            }
+          },
+          {
+            "description": "Read every ISO 2709 record from this character set, whatever its leader/09 says. A MARCXML file ignores it.",
+            "in": "query",
+            "name": "charset",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/RecordCharset"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Read every ISO 2709 record from this character set, whatever its leader/09 says. A MARCXML file ignores it.",
+              "title": "Charset"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/Body_start_record_set_load"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecordSetStepOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "Load a file into a record set",
+        "tags": [
+          "record-sets"
+        ]
+      }
+    },
+    "/api/record-sets/{record_set_id}/loads/{load_id}/continue": {
+      "post": {
+        "description": "The load's next step, from where the last stopped, after a restart too (owner Q382).\n\n409 `not_resumable` for a finished load or one another load has followed, and 409\n`file_changed` where the file is not the one the load started on.",
+        "operationId": "continue_record_set_load",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "load_id",
+            "required": true,
+            "schema": {
+              "maximum": 2147483647,
+              "minimum": 1,
+              "title": "Load Id",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "path",
+            "name": "record_set_id",
+            "required": true,
+            "schema": {
+              "maximum": 2147483647,
+              "minimum": 1,
+              "title": "Record Set Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecordSetStepOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "Continue a load cut short",
+        "tags": [
+          "record-sets"
+        ]
+      }
+    },
+    "/api/record-sets/{record_set_id}/preview": {
+      "post": {
+        "description": "What loading the file would add, update, withdraw and refuse, over the whole file,\nand its first records. Writes nothing.\n\nRate limited with the imports, as the MARC preview is: reading the file is the cost.",
+        "operationId": "preview_record_set_load",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "record_set_id",
+            "required": true,
+            "schema": {
+              "maximum": 2147483647,
+              "minimum": 1,
+              "title": "Record Set Id",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "full: the whole set, and what it leaves out is withdrawn; delta: changes, a leader/05 of d withdrawn; deletes: every record withdrawn",
+            "in": "query",
+            "name": "kind",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/RecordSetLoadKind",
+              "description": "full: the whole set, and what it leaves out is withdrawn; delta: changes, a leader/05 of d withdrawn; deletes: every record withdrawn"
+            }
+          },
+          {
+            "description": "A file in the record set folder, relative to it, read in place of an upload.",
+            "in": "query",
+            "name": "folder_file",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 255,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "A file in the record set folder, relative to it, read in place of an upload.",
+              "title": "Folder File"
+            }
+          },
+          {
+            "description": "Read every ISO 2709 record from this character set, whatever its leader/09 says. A MARCXML file ignores it.",
+            "in": "query",
+            "name": "charset",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/RecordCharset"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Read every ISO 2709 record from this character set, whatever its leader/09 says. A MARCXML file ignores it.",
+              "title": "Charset"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/Body_preview_record_set_load"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecordSetPreviewOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "Preview a load",
+        "tags": [
+          "record-sets"
+        ]
+      }
+    },
     "/api/refunds/{refund_id}/void": {
       "post": {
         "description": "Void a refund with a reason, once: what it gave back is due again.\nNever at a station. **409** `refund_voided`, `refund_anonymised`.",
@@ -54475,7 +56317,7 @@
         ]
       },
       "put": {
-        "description": "Apply a partial update.\n\nOnly fields actually present are written. That is what lets the admin form\nsubmit without the API key: the browser never received the real value, so\nsending the field back would blank it.\n\n**Switching the patron lifecycle on, or shortening a stage while it is\non, is refused with a 409 carrying `code: lifecycle_unconfirmed`, the\n`count` of patrons it would change now and each stage's in `counts`**,\nuntil it is sent again with that count as `patron_lifecycle_confirm_count`.",
+        "description": "Apply a partial update.\n\nOnly fields actually present are written. That is what lets the admin form\nsubmit without the API key: the browser never received the real value, so\nsending the field back would blank it. Each field it moves is kept in the\nstaff action log by its name and never its value, which may be a secret\n(`_log_the_settings`).\n\n**Switching the patron lifecycle on, or shortening a stage while it is\non, is refused with a 409 carrying `code: lifecycle_unconfirmed`, the\n`count` of patrons it would change now and each stage's in `counts`**,\nuntil it is sent again with that count as `patron_lifecycle_confirm_count`.",
         "operationId": "update_settings",
         "requestBody": {
           "content": {

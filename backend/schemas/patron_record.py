@@ -475,7 +475,8 @@ LEFT_OUT: Final = (
     "Which loan request a pickup was filed from: the request is listed under `requests` with its "
     "own dates, and the link is the desk's bookkeeping, saying nothing the two rows do not.",
     *LEFT_OUT_LINES,
-    "The notice stamps: a loan's `patron_notified_at` and `due_soon_notified_at`, a pickup's "
+    "The notice stamps: a loan's `patron_notified_at`, `due_soon_notified_at` and "
+    "`auto_renewal_tried_for`, a pickup's "
     "`patron_notified_at` and `lapsing_notified_at`, and the registration's `expiry_notified_on`, "
     "when each notice reached the patron or, for the last, passed over one with no address. They are "
     "the mailer's bookkeeping, so one notice goes once, and say only that a mail went out about a "

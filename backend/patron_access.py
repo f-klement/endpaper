@@ -1214,7 +1214,7 @@ def sign_in(
     if not verify_password(password, account.password_hash):
         return _failed(db, now, device)
     db.execute(delete(PatronSignInFailure).where(PatronSignInFailure.key == key))
-    if _locked(db, account.patron_id):
+    if circulation.locked(db, account.patron_id):
         db.commit()
         return SignInRefused("locked")
     session = PatronSession(account_id=account.id, device_id=device, started_at=now, last_seen_at=now)
@@ -1761,7 +1761,7 @@ def validate(db: Session, caller: ValidationCaller, user: str, password: str, no
     db.commit()
     if card_expired(db, account.patron_id, now):
         return _door_refused(caller, "expired")
-    if _locked(db, account.patron_id):
+    if circulation.locked(db, account.patron_id):
         return _door_refused(caller, "locked")
     # A right check is the patron using the library (ticket 875): without the
     # stamp, a reader who comes only through the proxy lapses while reading.
@@ -1825,12 +1825,6 @@ def card_expired(db: Session, patron_id: int, now: datetime) -> bool:
     if patron is None:
         return True
     return patron.expires_on is not None and patron.expires_on < _library_today(db, now)
-
-
-def _locked(db: Session, patron_id: int) -> bool:
-    """Whether the patron lifecycle locked this patron (ticket 875): the web
-    sign in and the door both refuse them, and only after the right password."""
-    return db.scalar(select(Patron.locked_at).where(Patron.id == patron_id)) is not None
 
 
 def _library_today(db: Session, now: datetime) -> date:

@@ -731,7 +731,8 @@ export const getSetLibraryProfileUrl = () => {
  * (`OpeningHours.kept_from`), but they count toward the ceiling first: the
  * editor never sends one, since every read leaves them out. A past one within
  * it is kept, so an overdue fee still skips the day the library was closed.
- * `opening_hours: null` removes the table.
+ * `opening_hours: null` removes the table. Each of the three moved is kept
+ * in the staff action log by its name (`staff_log.settings_changed`).
  * @summary Set Library Profile
  */
 export const setLibraryProfile = async (
@@ -813,7 +814,8 @@ export type SetLibraryProfileMutationVariables = { data: LibraryProfileIn };
  * (`OpeningHours.kept_from`), but they count toward the ceiling first: the
  * editor never sends one, since every read leaves them out. A past one within
  * it is kept, so an overdue fee still skips the day the library was closed.
- * `opening_hours: null` removes the table.
+ * `opening_hours: null` removes the table. Each of the three moved is kept
+ * in the staff action log by its name (`staff_log.settings_changed`).
  * @summary Set Library Profile
  */
 export const useSetLibraryProfile = <

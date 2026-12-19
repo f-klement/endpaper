@@ -581,7 +581,7 @@ def _refuse_a_taken_number(db: Session) -> None:
         raise HTTPException(status_code=409, detail=detail) from taken
 
 
-def _freeze(db: Session, row: Stocktake) -> None:
+def _freeze(db: Session, row: Stocktake, by_user_id: int) -> None:
     """Freeze the report as it stands, forget the scans and commit; 409 when it closed meanwhile.
 
     A copy seen while out whose loan is claimed returned comes back at the
@@ -611,7 +611,7 @@ def _freeze(db: Session, row: Stocktake) -> None:
     seen = {copy.book_id: copy.loan_id for copy in live.seen_while_out if copy.loan_id is not None}
     for loan in Loans.open_on(db, list(seen)).values():
         if loan.id == seen[loan.book_id]:
-            _return_a_claim(db, loan, now)
+            _return_a_claim(db, loan, now, by_user_id)
     db.query(StocktakeSighting).filter(StocktakeSighting.stocktake_id == row.id).delete()
     db.commit()
 
@@ -651,7 +651,7 @@ def _stamp_labelled(db: Session, row: Stocktake, codes: set[str]) -> None:
             named[0].last_seen_at = now
 
 
-def _return_a_claim(db: Session, loan: Loan, now: datetime) -> None:
+def _return_a_claim(db: Session, loan: Loan, now: datetime, by_user_id: int) -> None:
     """Return this loan seen on the shelf if it is claimed, as the desk would,
     its late days counted to the claim (`fees.freeze`); else leave it. A loan
     another request closed meanwhile is left too.
@@ -665,10 +665,11 @@ def _return_a_claim(db: Session, loan: Loan, now: datetime) -> None:
             return
         # Frozen before the return, as `routers/loans.desk_return` says why.
         fees.freeze(db, loan, now)
+        circulation.suspend(db, loan, now)
         # The stocktake keeps its door even on a station's session, where
         # `routers/loans._door` would say station; `give_back` still counts it
         # at that station, so CIR8 reads a stocktake and DEV3 the station.
-        lending.give_back(db, loan, now, LoanDoor.STOCKTAKE)
+        lending.give_back(db, loan, now, LoanDoor.STOCKTAKE, by_user_id=by_user_id)
         lending.capture(db, loan.book, now, library_today=circulation.library_today(db, now))
 
 
@@ -850,7 +851,7 @@ def close_stocktake(
     409 when it is already closed.
     """
     row = _own(db, stocktake_id, current_user.id, station)
-    _freeze(db, row)
+    _freeze(db, row, current_user.id)
     return _out(db, row)
 
 

@@ -28,6 +28,7 @@ export interface PatronCreate {
   street?: string | null;
   /** @maxLength 120 */
   surname: string;
+  wants_auto_renewal?: boolean;
   wants_due_soon_mail?: boolean;
   wants_expiry_mail?: boolean;
   wants_pickup_mail?: boolean;

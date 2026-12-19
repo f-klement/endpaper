@@ -609,7 +609,17 @@ const MAILS: readonly { field: keyof PatronNotices; label: MessageKey }[] = [
 ];
 
 /**
- * Which courtesy mails the patron takes. Each box sends all three, as the
+ * The opt out of the automatic renewal (ticket 854), offered only where the
+ * patron's terms renew a loan by itself, since elsewhere it would do nothing.
+ */
+const AUTO_RENEWAL: { field: keyof PatronNotices; label: MessageKey } = {
+  field: "wants_auto_renewal",
+  label: "patron.mails.autoRenewal",
+};
+
+/**
+ * Which courtesy mails the patron takes, and whether loans renew by
+ * themselves where their terms do. Each box sends them all, as the
  * server takes them; the overdue notice and the account mails have no box.
  */
 function Mails({
@@ -620,12 +630,13 @@ function Mails({
   notices: PatronNotices;
 }) {
   const { t } = useTranslation();
+  const boxes = card.card?.auto_renews ? [...MAILS, AUTO_RENEWAL] : MAILS;
   return (
     <fieldset className="space-y-1">
       <legend className="text-sm font-medium text-paper-800 dark:text-paper-100">
         {t("patron.mails.heading")}
       </legend>
-      {MAILS.map(({ field, label }) => (
+      {boxes.map(({ field, label }) => (
         <label
           key={field}
           className="flex items-start gap-2 text-sm text-paper-800 dark:text-paper-100"

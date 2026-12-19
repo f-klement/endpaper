@@ -25,12 +25,13 @@ both an export and an SRU response can call them.
 from __future__ import annotations
 
 import io
+import itertools
 import logging
 import re
 import unicodedata
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Final
+from typing import IO, TYPE_CHECKING, BinaryIO, Final
 from xml.etree import ElementTree
 
 import bibliographic
@@ -59,6 +60,12 @@ class MarcError(Exception):
     reason: "0 books imported" tells somebody who picked the wrong file
     nothing.
     """
+
+
+class SetFileChanged(MarcError):
+    """A set file a load already counted no longer frames where the count found it whole:
+    its bytes changed since. A state the load met, not a file this reader refuses, so a
+    caller answers it apart from `MarcError`."""
 
 
 #: The most records one upload may carry.
@@ -1346,3 +1353,310 @@ def _record_nodes(root: ElementTree.Element) -> list[ElementTree.Element]:
             f"{MAX_RECORDS}. Split it and import the parts."
         )
     return nodes
+
+
+# ── Record sets ───────────────────────────────────────────────────────────────
+#
+# Ticket 896, owner Q329: a vendor's set file is up to 256 MiB and 250,000 records, so it is
+# never read whole as `read` reads an upload. It is counted first, then read record by record
+# from where its load stopped, and records reach `read_keyed` a chunk at a time.
+
+#: The most records one record set file holds (owner Q329). Counted before a load applies
+#: anything (`count_set_records`), so a file past it is refused rather than cut short.
+MAX_SET_RECORDS: Final = 250_000
+
+#: How much of a set file is read to tell ISO 2709 from MARCXML: one whole record at
+#: `iso2709`'s widest, since `iso2709.sniff` finds the terminator its length names.
+_SET_HEAD: Final = 100_000
+
+#: How much of a MARCXML set file is read and fed at once.
+_SET_PART: Final = 1024 * 1024
+
+
+@dataclass(frozen=True, slots=True)
+class KeyedRecord:
+    """One record of a set file, with what a load matches and withdraws it by.
+
+    `key` is its `001`, stripped, or None where it has none; `withdrawn` is a leader/05 of
+    `d`. `record` is None for a record with no title or one that could not be read, which a
+    load refuses unless it only withdraws.
+    """
+
+    key: str | None
+    withdrawn: bool
+    record: Record | None
+    links: tuple[Link, ...]
+
+
+class _RecordCutter(xml_parse.DepthBoundedTree):
+    """A bounded tree builder that cuts each MARCXML `<record>` from its parent as it ends.
+
+    **What keeps a 256 MiB file one record's tree**: a finished record is handed to the
+    reader and the wrapper keeps nothing of it, and **a finished element outside every
+    record is dropped from its parent too**. Every record it held was cut already, so what
+    is left holds nothing the reader takes; kept, a file of records in no namespace, or of
+    large siblings beside them, would build its whole tree before `_cut_records` refused it.
+    The parents are tracked here because the builder does not expose its own stack.
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._open: list[ElementTree.Element] = []
+        self._cut: list[ElementTree.Element] = []
+        #: How many records are open: inside one, an element is a field and stays.
+        self._in_records = 0
+
+    def start(self, tag: str, attrs: dict[str, str], /) -> ElementTree.Element:
+        element = super().start(tag, attrs)
+        self._open.append(element)
+        if tag == marc_fields.RECORD_TAG:
+            self._in_records += 1
+        return element
+
+    def end(self, tag: str, /) -> ElementTree.Element:
+        element = super().end(tag)
+        self._open.pop()
+        if tag == marc_fields.RECORD_TAG:
+            self._in_records -= 1
+            self._drop(element)
+            self._cut.append(element)
+        elif not self._in_records:
+            self._drop(element)
+        return element
+
+    def _drop(self, element: ElementTree.Element) -> None:
+        if self._open:
+            self._open[-1].remove(element)
+
+    def taken(self) -> list[ElementTree.Element]:
+        """The records finished since the last call."""
+        cut, self._cut = self._cut, []
+        return cut
+
+
+@dataclass(frozen=True, slots=True)
+class SetMarks:
+    """A set file counted, and where in the file a load reads every `every`th record starts.
+
+    `offsets[k]` is where record `k * every` starts, one past the last record included, so
+    a load resumes at any position by a seek and fewer than `every` records read past it.
+    """
+
+    total: int
+    iso2709: bool
+    every: int
+    offsets: tuple[int, ...]
+
+
+#: What a MARCXML spool is read inside. Each record in it declares its own namespace, so a
+#: reading entered at any record's offset after this opening is well formed.
+_SPOOL_OPEN: Final = b"<collection>"
+_SPOOL_CLOSE: Final = b"</collection>"
+
+
+def count_set_records(stream: BinaryIO) -> int:
+    """How many records a set file holds, reading it to its end and converting nothing.
+    `MarcError` where its MARCXML does not parse, or where its ISO 2709 framing fails."""
+    return sum(1 for _ in _counted(_set_entries(stream)))
+
+
+def mark_set_records(stream: BinaryIO, spool: IO[bytes], every: int) -> SetMarks:
+    """Count a set file as `count_set_records` does, marking every `every`th record.
+
+    **What makes a step cost the same wherever it resumes**: an ISO 2709 record is its own
+    bytes, so the file itself is marked. A MARCXML record cannot be entered midway, the
+    namespaces it reads by being declared above it, so each record is written to `spool`
+    standing alone and the spool is marked. `set_records_from` reads from a mark.
+    """
+    if is_iso2709(stream):
+        return _marked(_counted(iso2709.framed(stream)), stream, every, iso=True)
+    spool.write(_SPOOL_OPEN)
+    standing = _standing_alone(_counted(_cut_records(stream)), spool)
+    marks = _marked(standing, spool, every, iso=False)
+    spool.write(_SPOOL_CLOSE)
+    return marks
+
+
+def _counted[T](entries: Iterable[T | None]) -> Iterator[T]:
+    """Each entry of a set file, `MarcError` at a framing failure.
+
+    **A framing failure refuses the file** rather than counting as one refused record,
+    because the framing ends there and nothing after it is read: a full load counted that
+    way would sweep every Book whose record lay past the bad length.
+    """
+    for total, entry in enumerate(entries, start=1):
+        if entry is None:
+            raise MarcError(
+                f"Record {total:,} of that file is not framed as ISO 2709 says, its length or "
+                "its terminator wrong, so nothing after it can be read. The file was not loaded."
+            )
+        yield entry
+
+
+def _unchanged[T](entries: Iterable[T | None]) -> Iterator[T]:
+    """Each entry of a set file a load already counted, `SetFileChanged` at a framing failure.
+
+    **The count proved these bytes frame whole**, so a failure now means the file changed
+    since. Passed through as one refused record, it would still count toward the load's
+    position, which could then reach the total with records unread, and the full load's
+    sweep would withdraw their Books.
+    """
+    for entry in entries:
+        if entry is None:
+            raise SetFileChanged(
+                "That file changed after the load counted it, so the load stopped. Load it again."
+            )
+        yield entry
+
+
+def _marked(entries: Iterable[object], file: IO[bytes], every: int, *, iso: bool) -> SetMarks:
+    """Count `entries`, taking `file`'s offset at the start and after every `every`th."""
+    offsets = [file.tell()]
+    total = 0
+    for _ in entries:
+        total += 1
+        if total % every == 0:
+            offsets.append(file.tell())
+    return SetMarks(total=total, iso2709=iso, every=every, offsets=tuple(offsets))
+
+
+def _standing_alone(
+    records: Iterable[ElementTree.Element], spool: IO[bytes]
+) -> Iterator[ElementTree.Element]:
+    """Each record, once written to `spool` declaring its own namespace, with nothing after it."""
+    for record in records:
+        record.tail = None
+        spool.write(ElementTree.tostring(record, encoding="unicode").encode())
+        yield record
+
+
+def set_records(
+    stream: BinaryIO, charset: RecordCharset | None = None, *, skip: int = 0
+) -> Iterator[ElementTree.Element | None]:
+    """Each record of a set file as its `<record>` element, or None for one refused, after the
+    first `skip`, which are framed or parsed and never converted.
+
+    `charset` is `read`'s. `MarcError` for what `read` refuses of a whole file, raised where
+    the reading reaches it; a load counts the file first, so it meets them before it writes.
+    """
+    if is_iso2709(stream):
+        yield from _set_nodes(itertools.islice(iso2709.framed(stream), skip, None), charset)
+    else:
+        yield from itertools.islice(_cut_records(stream), skip, None)
+
+
+def set_records_from(
+    file: BinaryIO, iso: bool, charset: RecordCharset | None, *, offset: int, skip: int
+) -> Iterator[ElementTree.Element | None]:
+    """`set_records` of a file `mark_set_records` marked, from the record at `offset` and after
+    the next `skip`: the set file for ISO 2709, the spool for MARCXML. Nothing before
+    `offset` is read, which is what bounds a resumed step."""
+    file.seek(offset)
+    if iso:
+        yield from _set_nodes(itertools.islice(_unchanged(iso2709.framed(file)), skip, None), charset)
+        return
+    parts = itertools.chain((_SPOOL_OPEN,), iter(lambda: file.read(_SET_PART), b""))
+    yield from itertools.islice(_cut_parts(parts), skip, None)
+
+
+def _set_nodes(
+    records: Iterable[bytes | None], charset: RecordCharset | None
+) -> Iterator[ElementTree.Element | None]:
+    try:
+        for converted in iso2709.each_converted(records, charset):
+            yield _record_node(converted)
+    except iso2709.Unavailable as error:
+        raise MarcError("This server cannot read ISO 2709 files.") from error
+
+
+def read_keyed(
+    nodes: Sequence[ElementTree.Element | None], copies: CopyLookup | None = None
+) -> list[KeyedRecord]:
+    """One chunk of a set file's records, each with its key, at the same positions.
+
+    **Every node answers**, a record with no title included, so a deletes file's record is
+    withdrawn by its key whatever else it lacks. `copies` is `read`'s, asked once for the chunk.
+    """
+    present = [node for node in nodes if node is not None]
+    asked = {question for node in present for question in Fields(node).copy_questions()} if copies else set()
+    held = _held(copies, asked)
+    keyed = []
+    for node in nodes:
+        if node is None:
+            keyed.append(KeyedRecord(key=None, withdrawn=False, record=None, links=()))
+            continue
+        fields = Fields(node, held)
+        keyed.append(
+            KeyedRecord(
+                key=(node.findtext(_CONTROL_NUMBER) or "").strip() or None,
+                withdrawn=(node.findtext(_LEADER) or "")[5:6] == "d",
+                record=_record(fields),
+                links=tuple(fields.online_links()),
+            )
+        )
+    return keyed
+
+
+_CONTROL_NUMBER: Final = f"{{{NAMESPACE}}}controlfield[@tag='001']"
+_LEADER: Final = f"{{{NAMESPACE}}}leader"
+
+
+def is_iso2709(stream: BinaryIO) -> bool:
+    """Whether a set file opens with an ISO 2709 record, the stream left at its start."""
+    head = stream.read(_SET_HEAD)
+    stream.seek(0)
+    return iso2709.sniff(head)
+
+
+def _set_entries(stream: BinaryIO) -> Iterator[object]:
+    """Each record of a set file, raw: framed ISO 2709 bytes, or a parsed `<record>`."""
+    if is_iso2709(stream):
+        return iso2709.framed(stream)
+    return _cut_records(stream)
+
+
+def _cut_records(stream: BinaryIO) -> Iterator[ElementTree.Element]:
+    """Each `<record>` of a MARCXML set file, parsed a part at a time and cut as it ends.
+
+    `_parsed`'s refusals, each applied to the stream: a NUL byte or anything but markup in
+    the first part, a doctype in any part or across two. A file holding no namespaced
+    `<record>` is `MarcError`, as `read` answers it.
+    """
+    found = 0
+    for record in _cut_parts(_checked_parts(stream)):
+        found += 1
+        yield record
+    if not found:
+        raise MarcError(f"That file holds no MARC records in the MARCXML namespace {NAMESPACE}.")
+
+
+def _cut_parts(parts: Iterable[bytes]) -> Iterator[ElementTree.Element]:
+    """Each `<record>` of a MARCXML document handed over a part at a time, cut as it ends.
+
+    A spool read from a mark goes through here alone: it was written by `_standing_alone`,
+    so `_checked_parts`' refusals hold of it already, and a mark at its end holds no record.
+    """
+    cutter = _RecordCutter()
+    parser = ElementTree.XMLParser(target=cutter)  # noqa: S314  doctype refused in a file's parts by _checked_parts, a spool written by tostring holds none, parts bounded, depth bounded
+    try:
+        for _ in xml_parse.fed_parts(parser, parts):
+            yield from cutter.taken()
+    except (ElementTree.ParseError, ValueError, LookupError) as error:
+        raise MarcError(f"That file is not XML this reader can take: {error}") from error
+
+
+def _checked_parts(stream: BinaryIO) -> Iterator[bytes]:
+    """A MARCXML set file in `_SET_PART` parts, each checked as `_parsed` checks a whole file."""
+    first = stream.read(_SET_PART)
+    if b"\x00" in first[:_SNIFF]:
+        raise MarcError("That file is not text this reader can take. MARCXML is written in UTF-8.")
+    if not first.removeprefix(_UTF8_BOM).lstrip().startswith(b"<"):
+        raise MarcError("That file is neither MARCXML nor ISO 2709, the two MARC files this reader takes.")
+    tail = b""
+    part = first
+    while part:
+        if _DOCTYPE_BYTES in tail + part:
+            raise MarcError("That file carries a document type declaration, which is refused.")
+        tail = part[-len(_DOCTYPE_BYTES) :]
+        yield part
+        part = stream.read(_SET_PART)

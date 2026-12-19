@@ -8,11 +8,12 @@ from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
 import pytest
+from sqlalchemy import select
 
 import circulation
 import settings_store
-from enums import FeeKind, SettingKey
-from models import Fee, Loan, LoanRule, Patron
+from enums import FeeKind, SettingKey, StaffAction
+from models import Fee, Loan, LoanRule, Patron, StaffActionEntry
 from routers import fees as fees_router
 
 URL = "/api/fees"
@@ -980,3 +981,34 @@ class TestTheCardFee:
         seen = client.get(f"/api/patrons/{patron_id}/fees", headers=station).json()["fees"][0]
         assert own["extended_to"] is not None
         assert (seen["extends_from"], seen["extended_to"]) == (None, None)
+
+
+class TestAFeeSettingsChangeIsLogged:
+    """Owner Q406: a fee setting or a fee rule changed is in the staff action
+    log, by the request that changed it (`auth.SettingsAdmin`)."""
+
+    @staticmethod
+    def _logged(db) -> list[tuple]:
+        db.expire_all()
+        rows = db.scalars(select(StaffActionEntry).order_by(StaffActionEntry.id))
+        return [(row.action, row.field, row.before, row.after, row.by_user_id) for row in rows]
+
+    def test_the_settings_saved_are_logged_once_and_saved_again_unchanged_not_at_all(
+        self, client, admin, db, library_mode
+    ):
+        for _ in range(2):
+            res = client.put(f"{URL}/settings", json=ON, headers=admin["headers"])
+            assert res.status_code == 200, res.text
+
+        changed = (StaffAction.SETTING_CHANGED, f"PUT {URL}/settings", None, None, admin["user"]["id"])
+        assert self._logged(db) == [changed]
+
+    def test_a_fee_rule_removed_is_logged_by_its_path(self, client, admin, db, library_mode):
+        client.put(f"{URL}/settings", json=ON, headers=admin["headers"])
+        client.put(f"{URL}/rules/default/default", json=CHARGING, headers=admin["headers"])
+
+        res = client.delete(f"{URL}/rules/default/default", headers=admin["headers"])
+
+        assert res.status_code == 204, res.text
+        expected = (StaffAction.SETTING_CHANGED, f"DELETE {URL}/rules/default/default")
+        assert self._logged(db)[-1][:2] == expected

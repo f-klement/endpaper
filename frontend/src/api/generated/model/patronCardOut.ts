@@ -31,8 +31,13 @@ import type { RestrictionOut } from "./restrictionOut.ts";
  *
  * `restriction` is the block stopping them borrowing, null for none, read
  * at sign in so the card says it before the desk does.
+ *
+ * `auto_renews` is whether their terms renew a loan by itself before it
+ * falls due (ticket 854, Q393), so the card offers the opt out only where
+ * there is something to opt out of. Their own choice is in `notices`.
  */
 export interface PatronCardOut {
+  auto_renews?: boolean;
   forgets_returned_loans: boolean;
   history: PatronCardLoanOut[];
   history_days: number | null;

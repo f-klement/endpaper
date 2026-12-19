@@ -19,10 +19,13 @@ not do.
 import ast
 import dataclasses
 import inspect
+import io
 import pathlib
+import tracemalloc
 import types
 from dataclasses import dataclass
 from typing import Final
+from xml.etree import ElementTree
 
 import pytest
 from hypothesis import given
@@ -1935,3 +1938,206 @@ class TestEveryColumnTheImporterWritesIsBounded:
 
         missing = [name for name in _MARC_RECORD_FIELDS if name not in BOOK_COLUMNS]
         assert missing == [], f"{missing} are not columns of `books`"
+
+
+def a_set_file(*records: str, prolog: str = "") -> io.BytesIO:
+    """A MARCXML set file holding raw `<record>` elements, as the stream a load reads."""
+    return io.BytesIO(f'{prolog}<collection xmlns="{MARCXML}">{"".join(records)}</collection>'.encode())
+
+
+def a_set_record(key: str | None, title: str | None = "A Title", *, status: str = "n") -> str:
+    """One set record: its `001`, its `245 $a` and leader/05."""
+    leader = marc.LEADER[:5] + status + marc.LEADER[6:]
+    control = "" if key is None else f'<controlfield tag="001">{key}</controlfield>'
+    fields = "" if title is None else datafield("245", ("a", title))
+    return f"<record><leader>{leader}</leader>{control}{fields}</record>"
+
+
+def _keyed(stream: io.BytesIO, skip: int = 0) -> list[marc.KeyedRecord]:
+    return marc.read_keyed(list(marc.set_records(stream, skip=skip)))
+
+
+class TestASetFileIsCounted:
+    def test_a_marcxml_file_counts_its_records(self):
+        assert marc.count_set_records(a_set_file(a_set_record("1"), a_set_record("2"))) == 2
+
+    def test_an_iso2709_file_counts_its_records_and_converts_none(self, converter):
+        assert marc.count_set_records(io.BytesIO(iso_record() * 3)) == 3
+        assert converter.charsets == []
+
+    def test_a_framing_refusal_refuses_the_file_naming_the_record(self, converter):
+        """The framing ends there, so counting on would hide every record after it."""
+        with pytest.raises(marc.MarcError, match="Record 2 of that file"):
+            marc.count_set_records(io.BytesIO(iso_record() + b"garbage" + iso_record()))
+
+    def test_a_file_with_no_namespaced_record_is_refused(self):
+        with pytest.raises(marc.MarcError, match="no MARC records"):
+            marc.count_set_records(io.BytesIO(b"<collection><record/></collection>"))
+
+
+class TestAMarcxmlSetFileIsHeldARecordAtATime:
+    def test_siblings_outside_every_record_are_not_kept_while_it_is_read(self):
+        """Memory is the property, so it is measured: kept, 300,000 empty siblings of the
+        record are some tens of MiB of elements; dropped as each ends, the peak is the parts
+        fed and one record."""
+        siblings = "<x/>" * 300_000
+        stream = a_set_file(siblings + a_set_record("1"))
+        tracemalloc.start()
+        try:
+            count = marc.count_set_records(stream)
+            _, peak = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+
+        assert (count, peak < 8 * 1024 * 1024) == (1, True), f"peak {peak:,} bytes"
+
+
+class TestASetFileIsReadFromWhereItsLoadStopped:
+    def test_marcxml_records_before_the_skip_are_not_answered(self):
+        stream = a_set_file(a_set_record("1"), a_set_record("2"), a_set_record("3"))
+        assert [record.key for record in _keyed(stream, skip=1)] == ["2", "3"]
+
+    def test_iso2709_records_before_the_skip_are_never_converted(self, converter):
+        stream = io.BytesIO(iso_record(title=b"One") + iso_record(title=b"Two") + iso_record(title=b"Three"))
+        assert [record.record.title for record in _keyed(stream, skip=2) if record.record] == ["Three"]
+        assert len(converter.charsets) == 1
+
+    def test_a_framing_refusal_answers_none_in_its_place(self, converter):
+        assert list(marc.set_records(io.BytesIO(iso_record() + b"garbage")))[1:] == [None]
+
+
+class TestASetFileIsReadFromAMark:
+    """`mark_set_records` then `set_records_from`: each mark answers the records from it on."""
+
+    def test_each_marcxml_mark_answers_the_records_from_it(self):
+        keys = [str(n) for n in range(7)]
+        spool = io.BytesIO()
+        marks = marc.mark_set_records(a_set_file(*map(a_set_record, keys)), spool, 3)
+
+        read = [
+            [record.key for record in marc.read_keyed(self._from(spool, marks, offset))]
+            for offset in marks.offsets
+        ]
+
+        assert (marks.total, read) == (7, [keys, keys[3:], keys[6:]])
+
+    def test_each_iso2709_mark_answers_the_records_from_it(self, converter):
+        titles = [b"One", b"Two", b"Three", b"Four"]
+        stream = io.BytesIO(b"\r\n".join(iso_record(title=title) for title in titles))
+        marks = marc.mark_set_records(stream, io.BytesIO(), 2)
+
+        read = [len(list(self._from(stream, marks, offset))) for offset in marks.offsets]
+
+        assert (marks.total, read, len(converter.charsets)) == (4, [4, 2, 0], 6)
+
+    def test_a_marked_file_is_refused_as_its_count_refuses_it(self):
+        with pytest.raises(marc.MarcError, match="no MARC records"):
+            marc.mark_set_records(io.BytesIO(b"<collection><record/></collection>"), io.BytesIO(), 3)
+
+    @staticmethod
+    def _from(file: io.BytesIO, marks: marc.SetMarks, offset: int) -> list[ElementTree.Element | None]:
+        return list(marc.set_records_from(file, marks.iso2709, None, offset=offset, skip=0))
+
+
+class TestASetRecordIsKeyed:
+    def test_it_is_keyed_by_its_001_stripped(self):
+        assert [record.key for record in _keyed(a_set_file(a_set_record("  ebk-7 \n")))] == ["ebk-7"]
+
+    def test_a_record_with_no_001_has_no_key(self):
+        assert _keyed(a_set_file(a_set_record(None)))[0].key is None
+
+    def test_a_leader_05_of_d_marks_it_withdrawn(self):
+        keyed = _keyed(a_set_file(a_set_record("1", status="d"), a_set_record("2")))
+        assert [record.withdrawn for record in keyed] == [True, False]
+
+    def test_a_record_with_no_title_keeps_its_key_and_no_record(self):
+        """A deletes file's record is withdrawn by its key whatever else it lacks."""
+        keyed = _keyed(a_set_file(a_set_record("9", title=None, status="d")))
+        assert (keyed[0].key, keyed[0].withdrawn, keyed[0].record) == ("9", True, None)
+
+    def test_a_refused_node_answers_in_its_place_with_nothing(self):
+        assert marc.read_keyed([None]) == [marc.KeyedRecord(key=None, withdrawn=False, record=None, links=())]
+
+    def test_its_online_links_are_read(self):
+        node = a_set_record("1").replace(
+            "</record>", datafield("856", ("u", "https://example.org/e")) + "</record>"
+        )
+        assert [link.url for link in _keyed(a_set_file(node))[0].links] == ["https://example.org/e"]
+
+
+class TestAMarcxmlSetFileIsRefusedAsAnUploadIs:
+    """`_parsed`'s whole file refusals, applied a part at a time to a file too large to hold."""
+
+    def test_a_doctype_in_a_later_part_is_refused(self, monkeypatch):
+        monkeypatch.setattr(marc, "_SET_PART", 64)
+        stream = a_set_file(a_set_record("1"), a_set_record("2") + "<!DOCTYPE collection>")
+        with pytest.raises(marc.MarcError, match="document type declaration"):
+            marc.count_set_records(stream)
+
+    def test_a_doctype_cut_by_a_part_boundary_is_refused(self, monkeypatch):
+        content = a_set_file(prolog="<!-- a -->" + "<!DOCTYPE collection>").getvalue()
+        monkeypatch.setattr(marc, "_SET_PART", content.index(b"<!DOCTYPE") + 4)
+        with pytest.raises(marc.MarcError, match="document type declaration"):
+            marc.count_set_records(io.BytesIO(content))
+
+    def test_a_file_in_utf16_is_refused(self):
+        content = f'<collection xmlns="{MARCXML}">{a_set_record("1")}</collection>'.encode("utf-16")
+        with pytest.raises(marc.MarcError, match="UTF-8"):
+            marc.count_set_records(io.BytesIO(content))
+
+    def test_a_file_that_is_neither_format_is_refused_naming_both(self):
+        with pytest.raises(marc.MarcError, match="neither MARCXML nor ISO 2709"):
+            marc.count_set_records(io.BytesIO(b"just some text"))
+
+    def test_xml_that_does_not_parse_is_refused(self):
+        with pytest.raises(marc.MarcError, match="not XML"):
+            marc.count_set_records(io.BytesIO(f'<collection xmlns="{MARCXML}"><record>'.encode()))
+
+
+@pytest.mark.property
+class TestASetFileIsCountedOrRefusedByName:
+    """`marc.count_set_records` streams a MARCXML set file through `_cut_records`, the byte
+    door, and answers a count or a `MarcError`, and nothing else.
+
+    Drawn from the upload property's own generator, so every shape an upload's door is
+    held to reaches this one: a doctype after each prolog item, UTF-16, a nest at and past
+    `xml_parse.MAX_DEPTH`, `WIDE` siblings, patches.
+    """
+
+    @given(document=MARC_DOCUMENTS)
+    def test_it_answers_a_count_or_a_marc_error_inside_its_allocation_bound(self, document):
+        """`answer_of` calls the door twice with one stream. The second call's sniff reads
+        from where the first stopped and rewinds before it reads, so for a file that does
+        not open as ISO 2709 both calls read the whole file from its start."""
+        data = marc_document(document)
+        got = answer_of(marc.count_set_records, io.BytesIO(data), answers=int, refuses=marc.MarcError)
+        assert got.peak <= marc.ALLOCATION_FACTOR * len(data) + xml_parse.ALLOCATION_FLOOR
+        if document.doctype_after is not None or document.utf16:
+            assert got.refusal is not None
+        if document.nest_depth > xml_parse.MAX_DEPTH - 2:
+            assert got.refusal is not None
+        if got.value is not None and not document.patches:
+            extra = document.nest_depth or document.width
+            assert got.value == len(document.records) + (1 if extra else 0)
+
+    def test_the_generator_still_reaches_a_file_counted(self):
+        witness(
+            MARC_DOCUMENTS,
+            lambda document: _set_count_of(document) is not None,
+            reaches="a set file counted",
+        )
+
+    def test_the_generator_still_reaches_a_wide_record_counted(self):
+        witness(
+            MARC_DOCUMENTS,
+            lambda document: document.width > 0 and _set_count_of(document) is not None,
+            reaches="a record of `WIDE` empty siblings, counted",
+        )
+
+
+def _set_count_of(document: MarcDocument) -> int | None:
+    """What `marc.count_set_records` counted of this file, or None where it refused it."""
+    try:
+        return marc.count_set_records(io.BytesIO(marc_document(document)))
+    except marc.MarcError:
+        return None

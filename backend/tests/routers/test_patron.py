@@ -874,7 +874,7 @@ class TestAForgottenPassword:
 CARD = "/api/patron/loans"
 FORGETTING = "/api/patron/forgetting"
 NOTICES = "/api/patron/notices"
-_NOTICE_FIELDS = ("wants_pickup_mail", "wants_due_soon_mail", "wants_expiry_mail")
+_NOTICE_FIELDS = ("wants_pickup_mail", "wants_due_soon_mail", "wants_expiry_mail", "wants_auto_renewal")
 
 #: What the loans card (`/api/patron/loans`) may never say, of them or of a copy: contact
 #: details, the card number, the fee category (ticket 841), where a copy stands, and who
@@ -1283,7 +1283,12 @@ class TestMyCard:
     def test_a_patron_turns_off_a_courtesy_mail_and_the_desk_reads_it(self, client, admin, db, two):
         res = client.put(
             NOTICES,
-            json={"wants_pickup_mail": True, "wants_due_soon_mail": False, "wants_expiry_mail": True},
+            json={
+                "wants_pickup_mail": True,
+                "wants_due_soon_mail": False,
+                "wants_expiry_mail": True,
+                "wants_auto_renewal": True,
+            },
             headers=_session(client, "anna.k"),
         )
 
@@ -1296,7 +1301,31 @@ class TestMyCard:
         )
 
         notices = client.get(CARD, headers=_session(client, "anna.k")).json()["notices"]
-        assert notices == {"wants_pickup_mail": False, "wants_due_soon_mail": True, "wants_expiry_mail": True}
+        assert notices == {
+            "wants_pickup_mail": False,
+            "wants_due_soon_mail": True,
+            "wants_expiry_mail": True,
+            "wants_auto_renewal": True,
+        }
+
+    def test_the_card_says_whether_the_patrons_terms_renew_by_themselves(self, client, admin, db, two):
+        """Ticket 854, Q393: the card offers the opt out only where there is something to opt out of."""
+        headers = _session(client, "anna.k")
+        before = client.get(CARD, headers=headers).json()["auto_renews"]
+        circulation.set_rule(db, dataclasses.replace(_rule(10), auto_renews=True))
+        db.commit()
+
+        assert (before, client.get(CARD, headers=headers).json()["auto_renews"]) == (False, True)
+
+    def test_a_patron_opts_out_of_the_automatic_renewal_and_the_desk_reads_it(self, client, admin, db, two):
+        client.put(
+            NOTICES,
+            json=dict.fromkeys(_NOTICE_FIELDS, True) | {"wants_auto_renewal": False},
+            headers=_session(client, "anna.k"),
+        )
+
+        record = client.get(f"/api/patrons/{two[0]}", headers=admin["headers"] | HTTPS).json()
+        assert record["wants_auto_renewal"] is False
 
     def test_a_session_opened_at_a_lectern_may_not_change_the_mails(self, client, admin, db, two):
         hall = _lectern_token(client, admin)
@@ -2531,6 +2560,41 @@ def _fee_on(db, loan_id) -> Fee:
 def _block_at(db, minor: int) -> None:
     settings_store.set_value(db, SettingKey.FEE_BLOCK_AT_MINOR, str(minor))
     db.commit()
+
+
+class TestALateSelfRenewalSuspends:
+    """A patron renewing their own late loan under suspending terms is suspended for the late
+    days so far, as the fee is frozen under fees (owner, Q411 of ticket 858), and no fee rule
+    is stamped on the loan, so its return charges nothing."""
+
+    @pytest.fixture
+    def late(self, db, admin, two, charging) -> int:
+        """Fees in force and terms suspending a day a late day, at most 30; a loan three days late."""
+        circulation.set_rule(
+            db, dataclasses.replace(_rule(10), suspension_days_per_late_day=1, suspension_max_days=30)
+        )
+        db.commit()
+        return _late(db, admin["user"]["id"], two[0], None, "Kept long", days=3)
+
+    @staticmethod
+    def _suspensions(db) -> list[str]:
+        db.expire_all()
+        return [block.reason for block in db.query(PatronBlock) if block.kind == PatronBlockKind.SUSPENSION]
+
+    def test_the_renewal_suspends_for_the_late_days_and_stamps_no_fee_rule(self, client, db, late):
+        res = client.post(f"{CARD}/{late}/renew", headers=_session(client, "anna.k"))
+
+        assert res.status_code == 200, res.text
+        [reason] = self._suspensions(db)
+        assert reason.startswith("Days late: 3.")
+        assert db.get(Loan, late).fee_rule_id is None
+
+    def test_the_return_after_the_renewal_charges_nothing_and_suspends_no_more(self, client, admin, db, late):
+        client.post(f"{CARD}/{late}/renew", headers=_session(client, "anna.k"))
+
+        assert client.put(f"/api/loans/{late}/return", headers=admin["headers"]).status_code == 200
+
+        assert (len(self._suspensions(db)), db.query(Fee).count()) == (1, 0)
 
 
 class TestMyFees:

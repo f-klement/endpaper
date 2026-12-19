@@ -23,7 +23,7 @@ from starlette.concurrency import run_in_threadpool
 
 import settings_store
 import welcome
-from auth import require_admin
+from auth import SettingsAdmin, require_admin
 from config import WELCOME_NAME_PATTERN
 from dependencies import DbSession
 from enums import WelcomeFit
@@ -87,7 +87,7 @@ def get_welcome_settings(db: DbSession, _admin: AdminUser) -> WelcomeScreen:
 
 
 @router.put("/settings", response_model=WelcomeScreen)
-def set_welcome_settings(payload: WelcomeSettings, db: DbSession, _admin: AdminUser) -> WelcomeScreen:
+def set_welcome_settings(payload: WelcomeSettings, db: DbSession, _admin: SettingsAdmin) -> WelcomeScreen:
     """Replace the switches, the interval and the pattern; the images stay."""
     welcome.save_settings(db, payload)
     return welcome.screen(db)
@@ -98,7 +98,7 @@ async def add_welcome_image(
     file: Annotated[UploadFile, File()],
     crop: Annotated[WelcomeCrop, Depends(_crop_form)],
     db: DbSession,
-    _admin: AdminUser,
+    _admin: SettingsAdmin,
 ) -> WelcomeScreen:
     """Add an image after the others, with its crop.
 
@@ -120,7 +120,7 @@ async def add_welcome_image(
 
 # Declared before the routes taking a token, though neither method meets one.
 @router.put("/order", response_model=WelcomeScreen)
-def order_welcome_images(payload: WelcomeOrder, db: DbSession, _admin: AdminUser) -> WelcomeScreen:
+def order_welcome_images(payload: WelcomeOrder, db: DbSession, _admin: SettingsAdmin) -> WelcomeScreen:
     """Put the images in this order. **409** unless it names each image once."""
     try:
         welcome.reorder(db, payload.tokens)
@@ -133,7 +133,9 @@ def order_welcome_images(payload: WelcomeOrder, db: DbSession, _admin: AdminUser
 
 @router.patch("/images/{token}", response_model=WelcomeScreen)
 @refuses(404)
-def recrop_welcome_image(token: Token, crop: WelcomeCrop, db: DbSession, _admin: AdminUser) -> WelcomeScreen:
+def recrop_welcome_image(
+    token: Token, crop: WelcomeCrop, db: DbSession, _admin: SettingsAdmin
+) -> WelcomeScreen:
     """Replace one image's crop. Sends no bytes."""
     try:
         welcome.recrop(db, token, crop)
@@ -144,7 +146,7 @@ def recrop_welcome_image(token: Token, crop: WelcomeCrop, db: DbSession, _admin:
 
 @router.delete("/images/{token}", response_model=WelcomeScreen)
 @refuses(404)
-def remove_welcome_image(token: Token, db: DbSession, _admin: AdminUser) -> WelcomeScreen:
+def remove_welcome_image(token: Token, db: DbSession, _admin: SettingsAdmin) -> WelcomeScreen:
     """Take one image off the screen; it is not served from this moment."""
     try:
         welcome.remove(db, token)

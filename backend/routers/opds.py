@@ -26,7 +26,7 @@ import credentials
 import logs
 import opds
 import settings_store
-from auth import require_admin
+from auth import SettingsAdmin, require_admin
 from dependencies import CurrentUser, DbSession, RowId
 from errors import a_lost_race_answers_409
 from importing import OpdsImport
@@ -246,7 +246,7 @@ def set_server_credential(
     server_id: RowId,
     payload: OpdsCredentialIn,
     db: DbSession,
-    current_user: Annotated[User, Depends(require_admin)],
+    current_user: SettingsAdmin,
 ) -> OpdsServerOut:
     """Store this server's login, sealed.
 
@@ -276,7 +276,7 @@ def set_server_credential(
 def forget_server_credential(
     server_id: RowId,
     db: DbSession,
-    current_user: Annotated[User, Depends(require_admin)],
+    current_user: SettingsAdmin,
 ) -> OpdsServerOut:
     """Drop this server's stored login.
 

@@ -20,7 +20,7 @@ import accession
 import mailer
 import patrons
 from accession import TYPED_CODE_PATTERN
-from enums import ContactNotice
+from enums import ContactNotice, StaffAction
 from models import (
     PATRON_CARD_NUMBER_MAX,
     PATRON_CITY_MAX,
@@ -178,6 +178,8 @@ class PatronCreate(PatronRegister):
     wants_pickup_mail: bool = True
     wants_due_soon_mail: bool = True
     wants_expiry_mail: bool = True
+    #: Whether the automatic renewal may renew their loans (ticket 854, Q393).
+    wants_auto_renewal: bool = True
 
 
 class PatronUpdate(BaseModel):
@@ -210,6 +212,8 @@ class PatronUpdate(BaseModel):
     wants_pickup_mail: bool = True
     wants_due_soon_mail: bool = True
     wants_expiry_mail: bool = True
+    #: Whether the automatic renewal may renew their loans (ticket 854, Q393).
+    wants_auto_renewal: bool = True
 
     @model_validator(mode="after")
     def _keeps_a_card_and_a_surname(self) -> Self:
@@ -415,6 +419,8 @@ class PatronOut(BaseModel):
     wants_pickup_mail: bool = True
     wants_due_soon_mail: bool = True
     wants_expiry_mail: bool = True
+    #: Whether the automatic renewal may renew their loans (ticket 854, Q393).
+    wants_auto_renewal: bool = True
     #: The books this patron has out, oldest loan first. Filled by the router
     #: from `Loans.seen_by` the admin, never off the row, which has no such
     #: relation: `routers/patrons.py::_records`.
@@ -541,6 +547,30 @@ class PatronBatchOut(BaseModel):
     updated: int = Field(ge=0)
     unchanged: int = Field(ge=0)
     skipped: int = Field(ge=0)
+
+
+class StaffActionOut(BaseModel):
+    """One line of the staff action log (ticket 890, Q404): who did what, when,
+    to which patron and loan, by id alone, and the field with its value before
+    and after.
+
+    `by` is a username. `action` is null for a kind a newer build recorded.
+    `field` is null for an action that changed none, an erasure. `before`
+    and `after` are text, a date or time in ISO 8601, and null where empty or
+    where `withheld`: a name, a contact detail, the card number or a field an
+    admin defined, whose value would name the person.
+    """
+
+    id: int
+    at: UtcDateTime
+    by: str | None
+    action: StaffAction | None
+    patron_id: int | None
+    loan_id: int | None
+    field: str | None
+    before: str | None
+    after: str | None
+    withheld: bool
 
 
 class PatronUpdatedOut(PatronOut):

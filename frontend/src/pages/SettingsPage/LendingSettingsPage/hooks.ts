@@ -12,6 +12,7 @@
 import { useState } from "react";
 
 import {
+  keepPreviousData,
   useQueries,
   useQuery,
   useQueryClient,
@@ -60,6 +61,7 @@ import {
   useGetOpenathensSettings,
   useSetOpenathensSettings,
 } from "../../../api/generated/endpoints/openathens/openathens";
+import { useStaffActions } from "../../../api/generated/endpoints/patrons/patrons";
 import { ApiError } from "../../../api/mutator";
 import type {
   CategoryTermsOut,
@@ -81,6 +83,7 @@ import type {
   SenderHealth,
   ShelfTermsIn,
   ShelfTermsOut,
+  StaffActionOut,
   TermsKeyOut,
 } from "../../../api/generated/model";
 
@@ -774,5 +777,47 @@ export function useOpenAthensSettings(
     save: (data) => saving.mutate({ data }),
     isSaving: saving.isPending,
     error: (libraryMode ? query.error : null) ?? saving.error ?? null,
+  };
+}
+
+/** Rows per page of the staff action log. */
+export const STAFF_LOG_PAGE_SIZE = 50;
+
+export interface UseStaffLogResult {
+  /** The page shown, newest first; empty until the first answer. */
+  entries: StaffActionOut[];
+  page: number;
+  /** Whether an older page exists. */
+  hasOlder: boolean;
+  showPage: (page: number) => void;
+  error: unknown;
+}
+
+/**
+ * The staff action log, a page at a time, newest first (ticket 890).
+ *
+ * **Asked only in library mode**, for `useLcpSettings`'s reason: it logs
+ * patrons and desk due dates, which a household has none of. The page shown
+ * stays up while the next loads, so the buttons do not jump.
+ */
+export function useStaffLog(libraryMode: boolean): UseStaffLogResult {
+  const [page, setPage] = useState(1);
+  const query = useStaffActions(
+    { page, page_size: STAFF_LOG_PAGE_SIZE },
+    {
+      query: {
+        enabled: libraryMode,
+        retry: false,
+        placeholderData: keepPreviousData,
+      },
+    },
+  );
+  const total = query.data?.total ?? 0;
+  return {
+    entries: query.data?.items ?? [],
+    page,
+    hasOlder: page * STAFF_LOG_PAGE_SIZE < total,
+    showPage: setPage,
+    error: query.error,
   };
 }

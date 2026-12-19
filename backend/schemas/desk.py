@@ -26,6 +26,9 @@ from schemas.loan import HeldForOut, LoanRequestOut
 #: The longest scanned string the desk reads. Room for an ISBN with hyphens and
 #: the wedge's own noise; an accession number is nine.
 SCAN_MAX: Final = 64
+#: The most suspension days one late day earns: a bound that refuses a typo,
+#: not a policy. The cap a category sets is what limits a suspension.
+SUSPENSION_RATE_MAX: Final = 30
 
 
 class DeskCopyOut(BaseModel):
@@ -179,6 +182,17 @@ class LoanRuleIn(BaseModel):
     renew_not_before_days: int | None = Field(default=None, ge=1, le=LOAN_PERIOD_MAX_DAYS)
     hard_due_on: date | None = None
     overdue_block_at: int | None = Field(default=None, ge=1, le=RENEWALS_MAX * 10)
+    suspension_days_per_late_day: int | None = Field(default=None, ge=1, le=SUSPENSION_RATE_MAX)
+    suspension_max_days: int | None = Field(default=None, ge=1, le=LOAN_PERIOD_MAX_DAYS)
+    auto_renews: bool = False
+
+    @model_validator(mode="after")
+    def _a_suspension_is_capped(self) -> Self:
+        # Q394 caps it, and a cap with no rate suspends nobody: refused rather
+        # than stored as a half the return could not read.
+        if (self.suspension_days_per_late_day is None) != (self.suspension_max_days is None):
+            raise ValueError("Give suspension days per day late and their cap together, or neither.")
+        return self
 
 
 class MemberCategory(BaseModel):

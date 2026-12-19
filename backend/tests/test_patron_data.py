@@ -37,7 +37,6 @@ from models import (
     Fee,
     Hold,
     Loan,
-    LoanDueEdit,
     LoanRequest,
     Patron,
     PatronAccount,
@@ -176,9 +175,6 @@ class TestErasureLeavesNoRowOfThePatrons:
             )
             db.add(loan)
             db.flush()
-            due, edited = AT + timedelta(days=28), AT + timedelta(days=1)
-            later = due + timedelta(days=1)
-            db.add(LoanDueEdit(loan_id=loan.id, at=edited, due_from=due, due_to=later, by_user_id=lender.id))
             fee = Fee(
                 patron_id=patron.id,
                 loan_id=loan.id,

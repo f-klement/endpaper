@@ -111,6 +111,30 @@ function liftedText(lifter: string | null, date: string, t: Translate): string {
   return t("patronBlocks.lifted", { lifter, date });
 }
 
+/**
+ * A suspension's reason as the server writes it (`circulation.SUSPENSION_LATE`).
+ * Reword both sides together: each tests its own spelling, so a change on one
+ * side alone shows every record's line as raw English with no test red.
+ */
+const LATE_REASON = /^Days late: (\d+)\. Due: (\d{4}-\d{2}-\d{2})\.$/;
+/** A declare lost's (`circulation.SUSPENSION_LOST`). */
+const LOST_REASON = "Declared lost.";
+
+/**
+ * A suspension's reason in the viewer's language. It names no book: the
+ * title would show past the viewer's Shelf. A reason in neither shape, which
+ * only a restored hand edit could hold, is shown as written.
+ */
+function suspensionText(reason: string, t: Translate, locale: Locale): string {
+  if (reason === LOST_REASON) return t("patronBlocks.declaredLost");
+  const [, days, due] = LATE_REASON.exec(reason) ?? [];
+  if (days === undefined || due === undefined) return reason;
+  return t("patronBlocks.lateBy", {
+    days,
+    date: numericDate(due, locale),
+  });
+}
+
 /** One stored block: kind and reach, reason, the patron's message, byline, the lift, and its actions. */
 function Block({
   block,
@@ -134,7 +158,11 @@ function Block({
         {`${t(`patronBlocks.kind.${block.kind}`)}, ${reach}`}
         {!block.holds && `. ${t("patronBlocks.ended")}`}
       </p>
-      <p className="whitespace-pre-wrap break-words">{block.reason}</p>
+      <p className="whitespace-pre-wrap break-words">
+        {block.kind === "suspension"
+          ? suspensionText(block.reason, t, locale)
+          : block.reason}
+      </p>
       {block.message !== null && (
         <p className={`${QUIET} whitespace-pre-wrap break-words`}>
           {t("patronBlocks.patronReads", { message: block.message })}

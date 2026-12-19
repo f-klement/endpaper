@@ -20,7 +20,7 @@ nothing else marks the boundary: what came before is kept, and what is left is o
 `z3950._default_client`, so the rules here are testable with a fake `Converter` and no YAZ.
 """
 
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from typing import BinaryIO, Final, Protocol
 
 from enums import RecordCharset
@@ -108,9 +108,21 @@ def converted(
     work the cap bounds. A framed record is a copy of its bytes in the stream, so the list
     costs at most the stream's own size again.
     """
-    records = list(_framed(stream))
+    records = list(framed(stream))
     if most is not None and len(records) > most:
         raise TooManyRecords(most)
+    yield from each_converted(records, charset, converter)
+
+
+def each_converted(
+    records: Iterable[bytes | None], charset: RecordCharset | None = None, converter: Converter | None = None
+) -> Iterator[bytes | None]:
+    """Each framed record as MARCXML, or None for one refused, converted as it is reached.
+
+    `converted` over records already framed, with no cap: a record set's file is framed and
+    counted once before it is read (`marc.count_set_records`), then read lazily from where its
+    load stopped, so a 256 MiB file is never held as a list of its records.
+    """
     convert = converter or _default_converter()
     for record in records:
         if record is None or _refusal(record) is not None:
@@ -124,7 +136,7 @@ def _declared(record: bytes) -> RecordCharset:
     return RecordCharset.UTF8 if record[9:10] == b"a" else RecordCharset.MARC8
 
 
-def _framed(stream: BinaryIO) -> Iterator[bytes | None]:
+def framed(stream: BinaryIO) -> Iterator[bytes | None]:
     """Each record cut from `stream` by its own length, or one None where the framing fails,
     which ends it."""
     while (record := _cut(stream)) != b"":
@@ -162,7 +174,7 @@ def _past_line_ends(stream: BinaryIO) -> bytes:
 def _refusal(record: bytes) -> str | None:
     """Why a framed record breaks the MARC 21 record structure, or None where it does not.
 
-    Its length and terminator are `_framed`'s; every check here is on bytes the record holds.
+    Its length and terminator are `framed`'s; every check here is on bytes the record holds.
     """
     return _leader_refusal(record) or _directory_refusal(record)
 

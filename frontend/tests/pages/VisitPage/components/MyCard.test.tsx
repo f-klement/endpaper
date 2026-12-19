@@ -81,6 +81,7 @@ beforeEach(() => {
             wants_pickup_mail: true,
             wants_due_soon_mail: true,
             wants_expiry_mail: true,
+            wants_auto_renewal: true,
           },
           loan_limit: null,
           request_limit: null,

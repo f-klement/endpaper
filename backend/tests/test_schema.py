@@ -9712,6 +9712,112 @@ class TestALoanKeepsEveryDueDateEdit:
         assert "loan_due_edits" not in table_names()
 
 
+class TestTheStaffActionLogKeepsEveryDueDateEdit:
+    """`b890d4e2a6c1`: every `loan_due_edits` row becomes a `due_date_edited`
+    entry of `staff_actions` naming no patron, and the downgrade copies them
+    back. Run on whichever engine the suite points at."""
+
+    PREVIOUS: Final = "e854b6d2a9c4"
+    REVISION: Final = "b890d4e2a6c1"
+
+    #: Two edits of one loan: the first from a loan due never.
+    EDITS: Final = (
+        (datetime(2026, 3, 1, 9, 0), None, datetime(2026, 3, 20, 0, 0)),
+        (datetime(2026, 3, 5, 10, 30, 15), datetime(2026, 3, 20, 0, 0), datetime(2026, 4, 2, 0, 0)),
+    )
+    #: Distinct, so a migration reading one id for another is caught: the loan
+    #: is the first, the patron the third, and the edits' author the second user.
+    LOAN, PATRON, EDITOR = 1, 3, 2
+
+    def _with_a_loan_edited_twice(self) -> None:
+        at_revision(self.PREVIOUS)
+        with engine.begin() as connection:
+            for name in ("kim", "lou"):
+                connection.execute(
+                    text("INSERT INTO users (username, password_hash, is_admin) VALUES (:n, 'x', TRUE)"),
+                    {"n": name},
+                )
+            instance = connection.execute(
+                text("INSERT INTO instances (title) VALUES ('Dune') RETURNING id")
+            ).scalar_one()
+            connection.execute(text("INSERT INTO books (instance_id) VALUES (:i)"), {"i": instance})
+            for card in ("C1", "C2", "C3"):
+                connection.execute(
+                    text(
+                        "INSERT INTO patrons (card_number, surname, surname_folded) VALUES (:c, 'Lee', 'lee')"
+                    ),
+                    {"c": card},
+                )
+            connection.execute(
+                text(
+                    "INSERT INTO loans (book_id, loaned_to_patron_id, loaned_by_user_id, loaned_at, due_at) "
+                    "VALUES (1, :patron, 1, '2026-02-01 09:00:00', '2026-04-02 00:00:00')"
+                ),
+                {"patron": self.PATRON},
+            )
+            for at, due_from, due_to in self.EDITS:
+                connection.execute(
+                    text(
+                        "INSERT INTO loan_due_edits (loan_id, at, due_from, due_to, by_user_id) "
+                        "VALUES (:loan, :at, :due_from, :due_to, :by)"
+                    ),
+                    {"loan": self.LOAN, "at": at, "due_from": due_from, "due_to": due_to, "by": self.EDITOR},
+                )
+
+    def test_the_upgrade_logs_every_edit_with_its_loan_and_no_patron(self):
+        self._with_a_loan_edited_twice()
+
+        schema.upgrade_to(self.REVISION)
+
+        with engine.connect() as connection:
+            entries = connection.execute(
+                text(
+                    "SELECT at, by_user_id, action, patron_id, loan_id, field, before, after "
+                    "FROM staff_actions ORDER BY id"
+                ).columns(at=DateTime)
+            ).all()
+        assert [tuple(entry) for entry in entries] == [
+            (
+                datetime(2026, 3, 1, 9, 0),
+                2,
+                "due_date_edited",
+                None,
+                1,
+                "due_at",
+                None,
+                "2026-03-20T00:00:00Z",
+            ),
+            (
+                datetime(2026, 3, 5, 10, 30, 15),
+                2,
+                "due_date_edited",
+                None,
+                1,
+                "due_at",
+                "2026-03-20T00:00:00Z",
+                "2026-04-02T00:00:00Z",
+            ),
+        ]
+        assert "loan_due_edits" not in table_names()
+
+    def test_the_downgrade_gives_every_edit_back(self):
+        from alembic import command
+
+        self._with_a_loan_edited_twice()
+        schema.upgrade_to(self.REVISION)
+
+        command.downgrade(schema._alembic_config(), self.PREVIOUS)
+
+        with engine.connect() as connection:
+            edits = connection.execute(
+                text(
+                    "SELECT loan_id, by_user_id, at, due_from, due_to FROM loan_due_edits ORDER BY at"
+                ).columns(at=DateTime, due_from=DateTime, due_to=DateTime)
+            ).all()
+        assert [tuple(edit) for edit in edits] == [(1, 2, *edit) for edit in self.EDITS]
+        assert "staff_actions" not in table_names()
+
+
 class TestAPaidCardFeeExtendsTheRegistration:
     """Revision f831c6e4b2a9, which adds `card_fee_rules` and the card fee
     kind. Its CHECKs are the models' and `TestTheMigrationsAndTheModelsAgree`
@@ -10580,6 +10686,124 @@ class TestAPatronIsBlocked:
         with engine.connect() as connection:
             kept = connection.execute(text("SELECT reason FROM refused_requests")).scalars().all()
         assert kept == ["card_expired"]
+
+
+class TestALateReturnSuspends:
+    """`c858e2a4b6d1`: the suspension's rate and cap on `loan_rules`, off on
+    every row there, refused as a half and refused on a collection's."""
+
+    PREVIOUS: Final = "c853a7e2d4f1"
+    REVISION: Final = "c858e2a4b6d1"
+
+    def test_the_upgrade_turns_suspension_off_on_every_row(self):
+        at_revision(self.PREVIOUS)
+        with engine.begin() as connection:
+            connection.execute(
+                text("INSERT INTO loan_rules (loan_period_days, renewals_allowed) VALUES (21, 3)")
+            )
+
+        schema.upgrade_to(self.REVISION)
+
+        with engine.connect() as connection:
+            rows = connection.execute(
+                text("SELECT suspension_days_per_late_day, suspension_max_days FROM loan_rules")
+            ).all()
+        assert [tuple(row) for row in rows] == [(None, None)]
+
+    def test_a_rate_with_no_cap_is_refused(self):
+        at_revision(self.REVISION)
+        with pytest.raises(IntegrityError), engine.begin() as connection:
+            connection.execute(
+                text(
+                    "INSERT INTO loan_rules (loan_period_days, renewals_allowed, "
+                    "suspension_days_per_late_day) VALUES (21, 3, 2)"
+                )
+            )
+
+    def test_a_collections_row_takes_no_suspension(self):
+        at_revision(self.REVISION)
+        with engine.begin() as connection:
+            shelf = connection.execute(
+                text("INSERT INTO collections (name, name_folded) VALUES ('DVDs', 'dvds') RETURNING id")
+            ).scalar_one()
+        with pytest.raises(IntegrityError), engine.begin() as connection:
+            connection.execute(
+                text(
+                    "INSERT INTO loan_rules (collection_id, loan_period_days, renewals_allowed, "
+                    "suspension_days_per_late_day, suspension_max_days) VALUES (:shelf, 7, 0, 2, 7)"
+                ),
+                {"shelf": shelf},
+            )
+
+    def test_the_downgrade_keeps_the_suspensions_written(self):
+        from alembic import command
+
+        at_revision(self.REVISION)
+        with engine.begin() as connection:
+            connection.execute(
+                text("INSERT INTO patrons (card_number, surname, surname_folded) VALUES ('C1', 'Lee', 'lee')")
+            )
+            connection.execute(
+                text(
+                    "INSERT INTO patron_blocks (patron_id, kind, reason, ends_on, placed_at) "
+                    "VALUES (1, 'suspension', 'Dune', '2026-12-20', '2026-12-18 09:00:00')"
+                )
+            )
+
+        command.downgrade(schema._alembic_config(), self.PREVIOUS)
+
+        with engine.connect() as connection:
+            kinds = connection.execute(text("SELECT kind FROM patron_blocks")).scalars().all()
+        assert kinds == ["suspension"]
+
+
+class TestALoanRenewsByItself:
+    """`e854b6d2a9c4`: `loan_rules.auto_renews`, off on every row there, the
+    patrons' opt out, on for each, and the digest's message kind."""
+
+    PREVIOUS: Final = "c858e2a4b6d1"
+    REVISION: Final = "e854b6d2a9c4"
+
+    def test_the_upgrade_leaves_every_rule_off_and_every_patron_opted_in(self):
+        at_revision(self.PREVIOUS)
+        with engine.begin() as connection:
+            connection.execute(
+                text("INSERT INTO loan_rules (loan_period_days, renewals_allowed) VALUES (21, 3)")
+            )
+            connection.execute(
+                text("INSERT INTO patrons (card_number, surname, surname_folded) VALUES ('C1', 'Lee', 'lee')")
+            )
+
+        schema.upgrade_to(self.REVISION)
+
+        with engine.connect() as connection:
+            renews = connection.execute(text("SELECT auto_renews FROM loan_rules")).scalars().all()
+            wants = connection.execute(text("SELECT wants_auto_renewal FROM patrons")).scalars().all()
+        assert (renews, wants) == ([False], [True])
+
+    def test_the_downgrade_drops_the_digests_log_rows_alone(self):
+        """The narrower kind check a downgrade restores could not hold them."""
+        from alembic import command
+
+        at_revision(self.REVISION)
+        with engine.begin() as connection:
+            connection.execute(
+                text("INSERT INTO patrons (card_number, surname, surname_folded) VALUES ('C1', 'Lee', 'lee')")
+            )
+            for kind in ("auto_renewal", "due_soon"):
+                connection.execute(
+                    text(
+                        "INSERT INTO patron_messages (patron_id, kind, sent_at) "
+                        "VALUES (1, :kind, '2026-12-01 09:00:00')"
+                    ),
+                    {"kind": kind},
+                )
+
+        command.downgrade(schema._alembic_config(), self.PREVIOUS)
+
+        with engine.connect() as connection:
+            kept = connection.execute(text("SELECT kind FROM patron_messages")).scalars().all()
+        assert kept == ["due_soon"]
 
 
 class TestAPrintJobWaitsForItsBatch:

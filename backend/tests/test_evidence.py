@@ -718,7 +718,12 @@ HEADING_WRITES: Final[dict[str, dict[str, dict[str, int]]]] = {
     },
     # A MARC file a Member chose to import, through its door. A harvest's
     # headings take the other branch, to `pending_headings.raise_on`.
-    "importing.py": {"MarcImport._keep_headings": {"evidence.confirm_file_headings": 1}},
+    # A record set's file, which an admin chose to load: the vendor's record is the
+    # set Book's description, so choosing the file confirms its headings too.
+    "importing.py": {
+        "MarcImport._keep_headings": {"evidence.confirm_file_headings": 1},
+        "SetImport._rewritten": {"evidence.confirm_file_headings": 1},
+    },
     # `POST /{book_id}/pending-headings/confirm`, through its door.
     "pending_headings.py": {"confirm": {"evidence.confirm_harvested_headings": 1}},
     "routers/books.py": {

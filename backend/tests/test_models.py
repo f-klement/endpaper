@@ -3354,16 +3354,18 @@ class TestEveryMentionOfAnItemsInstanceIsClassified:
         "classifications.py": _Reads(5, "writes a heading's instance_id, the Book's own"),
         "cover_store.py": _Reads(20),
         "covers.py": _Reads(21),
-        "database.py": _Reads(3),
+        # One of the four is `exc.DBAPIError.instance`, SQLAlchemy's wrapper, not a Book's.
+        "database.py": _Reads(4),
         "folding.py": _Reads(
             44, "writes child rows onto the keeper's instance, behind `fold`'s `ASetBook` refusal"
         ),
         "harvest.py": _Reads(4),
         "identifiers.py": _Reads(2, "writes an identifier's instance_id, the Book's own"),
         "importing.py": _Writes(
-            5,
+            6,
             "`_another_copy` puts a further copy on the instance of a Book this run settled, and "
-            "`recognition` answers no record set's Book (`_OUTSIDE_EVERY_SET`)",
+            "`recognition` answers no record set's Book (`_OUTSIDE_EVERY_SET`); `SetImport` reads "
+            "a set Book's own instance to tell whether the vendor's record changed it",
         ),
         "lending.py": _Reads(69, "writes a hold's instance_id"),
         "migrations/versions/ad3a0a53bd15_the_live_shelf_is_indexed_in_instance_order.py": _Reads(1),

@@ -2751,10 +2751,10 @@ def _bulk_delete(
     Bulk is where an accident is most expensive: this is the verb that runs
     against a few hundred selected rows at once.
 
-    A copy that is out stays as it is (`_trash`), counted unchanged; a 409
+    A copy that is out stays as it is (`digital_loans.trash`), counted unchanged; a 409
     would refuse the whole selection over one copy.
     """
-    stayed = len(_trash(db, books))
+    stayed = len(digital_loans.trash(db, books))
     return len(books) - stayed, stayed
 
 
@@ -5232,40 +5232,6 @@ def _fill_identifier_wave(
 # and each is somewhere a naive soft delete goes wrong.
 
 
-def _trash(db: Session, books: list[Book]) -> list[Book]:
-    """Stamp the deletion of each of `books` not out, and end any loan of its
-    file. Answers the copies left where they were because they are out.
-
-    **A copy that is out is never trashed** (owner, Q229): lent, or put aside
-    for a reader by a live pickup, which is out too (Q100), so a patron's
-    request is never cancelled by a bulk delete nobody aimed at it. The rule is here
-    because this is the one writer of `deleted_at`: a caller cannot skip it,
-    only choose how to say so (`delete_book` with a 409, `_bulk_delete` by
-    counting it unchanged). A trashed Book leaves the loans list and
-    `PUT /api/loans/{id}/return` 404s on it, so an open loan left on it could
-    never come back, and closing it would return the patron's copy unseen and
-    uncharged. One `lending.unavailable_on` for the whole selection.
-
-    **Does not commit.** The caller does, once. Committing here made a bulk
-    delete of 500 books 1001 statements and 2.08 seconds, because each commit
-    expires the session and forces the next book to be re-selected, and it made
-    the operation non-atomic: a crash halfway left half the selection deleted.
-    """
-    now = datetime.now(UTC).replace(tzinfo=None)
-    out = lending.unavailable_on(db, [book.id for book in books], now)
-    stamped = [book for book in books if book.id not in out and book.deleted_at is None]
-    for book in stamped:
-        book.deleted_at = now
-    # Counted and ended for the whole selection at once, never a Book at a
-    # time: an import undone hands this a whole file's worth, and each count
-    # or UPDATE flushes the session (`tallies.count_trashed`).
-    tallies.count_trashed(db, stamped, now)
-    # A loan of its file ends: left running, it could not be given back, and a
-    # restore would bring it back active. Ending one charges nothing.
-    digital_loans.end_every(db, stamped, now)
-    return [book for book in books if book.id in out]
-
-
 def _purgeable_by(book: Book, user: User, *, deliberate: bool) -> bool:
     """Whether `user` may delete the trashed `book` for good: they added it,
     or nobody is recorded as adding it, they are an admin, and the purge is
@@ -5300,7 +5266,7 @@ def _purge(book: Book, db: Session) -> None:
     cover is not this function's**: it is named by the instance, and goes with
     the instance when the flush deletes its last item
     (`models._its_cover_goes_with_it`). Removing `<book id>.<ext>` here would
-    delete the cover of whichever instance holds that number. `_trash`
+    delete the cover of whichever instance holds that number. `digital_loans.trash`
     deliberately removes nothing: a trashed book can be restored, and restoring
     one to a placeholder would be a delete that half happened.
 
@@ -5466,7 +5432,7 @@ def trash_import_batch(
     was here before it and stays.
 
     `updated` counts the Books trashed and `unchanged` a copy that is out,
-    which stays for `_trash`'s reason. A Book of the batch already in the trash
+    which stays for `digital_loans.trash`'s reason. A Book of the batch already in the trash
     or purged is not counted, nor one another member has made private, which
     the admin's own shelf leaves out: `skipped` is always 0, since the batch
     names no ids the caller chose. Repeating the call trashes nothing more.
@@ -5475,7 +5441,7 @@ def trash_import_batch(
         raise HTTPException(status_code=404, detail="No import batch has that id.")
     books = Shelf.seen_by(db, current_user.id).where(Book.import_batch_id == batch_id).all()
     hold_instances(db, book_ids=[book.id for book in books])
-    stayed = len(_trash(db, books))
+    stayed = len(digital_loans.trash(db, books))
     db.commit()
     return BulkResult(updated=len(books) - stayed, unchanged=stayed, skipped=0)
 
@@ -5980,7 +5946,7 @@ def delete_book(book: BookForWrite, db: DbSession) -> None:
     put aside for one, and a trashed Book's loan can be neither returned nor
     charged. Return it, or close its pickup, first.
     """
-    if _trash(db, [book]):
+    if digital_loans.trash(db, [book]):
         raise _a_copy_on_loan(
             "A copy on loan or put aside for a reader stays out of the trash till it is back."
         )
@@ -5997,8 +5963,7 @@ def restore_book(book: BookInTrash, db: DbSession, current_user: CurrentUser) ->
     point. No loan of the copy was open, since a copy that is out is refused
     the trash; a loan of its file ended at the trash and stays ended.
     """
-    trashed_at, book.deleted_at = book.deleted_at, None
-    tallies.count_restored(db, book, trashed_at, datetime.now(UTC).replace(tzinfo=None))
+    digital_loans.restore(db, book)
     db.commit()
     db.refresh(book)
     return book_to_out(book, current_user, db)

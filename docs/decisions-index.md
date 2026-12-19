@@ -1305,13 +1305,13 @@ repeat the argument.
 | A joined scanning station (2026-11-23) | [A device asks an admin to join it (2026-11-30)](decisions.md#a-device-asks-an-admin-to-join-it-2026-11-30) | 142 |
 | A joined scanning station (2026-11-23) | [The devices register (2026-12-01)](decisions.md#the-devices-register-2026-12-01) | 161 |
 |  | [Each scanning mode is a route (2026-11-26)](decisions.md#each-scanning-mode-is-a-route-2026-11-26) | 136 |
-|  | [Withdrawn is an ownership, damaged a condition (2026-11-26)](decisions.md#withdrawn-is-an-ownership-damaged-a-condition-2026-11-26) | 1,696 |
+|  | [Withdrawn is an ownership, damaged a condition (2026-11-26)](decisions.md#withdrawn-is-an-ownership-damaged-a-condition-2026-11-26) | 1,707 |
 | Withdrawn is an ownership, damaged a condition (2026-11-26) | [A lost loan and a lost copy (2026-12-01)](decisions.md#a-lost-loan-and-a-lost-copy-2026-12-01) | 116 |
 | Withdrawn is an ownership, damaged a condition (2026-11-26) | [A loan claimed returned (2026-12-02)](decisions.md#a-loan-claimed-returned-2026-12-02) | 239 |
 | Withdrawn is an ownership, damaged a condition (2026-11-26) | [A lost copy is charged (2026-12-03)](decisions.md#a-lost-copy-is-charged-2026-12-03) | 273 |
 | Withdrawn is an ownership, damaged a condition (2026-11-26) | [A found copy's payment is refunded (2026-12-03)](decisions.md#a-found-copys-payment-is-refunded-2026-12-03) | 249 |
 | Withdrawn is an ownership, damaged a condition (2026-11-26) | [Long overdue loans are declared lost on their own (2026-12-06)](decisions.md#long-overdue-loans-are-declared-lost-on-their-own-2026-12-06) | 180 |
-| Withdrawn is an ownership, damaged a condition (2026-11-26) | [A copy on loan is refused the trash and a merge away (2026-11-30)](decisions.md#a-copy-on-loan-is-refused-the-trash-and-a-merge-away-2026-11-30) | 137 |
+| Withdrawn is an ownership, damaged a condition (2026-11-26) | [A copy on loan is refused the trash and a merge away (2026-11-30)](decisions.md#a-copy-on-loan-is-refused-the-trash-and-a-merge-away-2026-11-30) | 148 |
 |  | [A stocktake walks one shelf location (2026-11-27)](decisions.md#a-stocktake-walks-one-shelf-location-2026-11-27) | 996 |
 | A stocktake walks one shelf location (2026-11-27) | [A station stocktakes without the member's private copies, for now (2026-11-27)](decisions.md#a-station-stocktakes-without-the-members-private-copies-for-now-2026-11-27) | 213 |
 | A stocktake walks one shelf location (2026-11-27) | [The stocktake screen is its own scanning mode (2026-11-27)](decisions.md#the-stocktake-screen-is-its-own-scanning-mode-2026-11-27) | 323 |
@@ -1343,7 +1343,7 @@ repeat the argument.
 | A Book is an item; its description is an instance (2026-11-23) | [The revision and a restore version a cover by its bytes](decisions.md#the-revision-and-a-restore-version-a-cover-by-its-bytes) | 44 |
 | A Book is an item; its description is an instance (2026-11-23) | [The revision keeps a losing cover as an image; a merge sweeps it](decisions.md#the-revision-keeps-a-losing-cover-as-an-image-a-merge-sweeps-it) | 99 |
 | A Book is an item; its description is an instance (2026-11-23) | [Each revision commits on its own](decisions.md#each-revision-commits-on-its-own) | 64 |
-|  | [A library forks and types its own catalogue sources (2026-11-25)](decisions.md#a-library-forks-and-types-its-own-catalogue-sources-2026-11-25) | 17,570 |
+|  | [A library forks and types its own catalogue sources (2026-11-25)](decisions.md#a-library-forks-and-types-its-own-catalogue-sources-2026-11-25) | 20,162 |
 | A library forks and types its own catalogue sources (2026-11-25) | [A fork is an overlay that keeps the shipped door](decisions.md#a-fork-is-an-overlay-that-keeps-the-shipped-door) | 213 |
 | A library forks and types its own catalogue sources (2026-11-25) | [A fork edits the timeout alone, up to the existing ceiling](decisions.md#a-fork-edits-the-timeout-alone-up-to-the-existing-ceiling) | 191 |
 | A library forks and types its own catalogue sources (2026-11-25) | [A fork, a revert and a list reset exist in library mode only](decisions.md#a-fork-a-revert-and-a-list-reset-exist-in-library-mode-only) | 238 |
@@ -1401,7 +1401,7 @@ repeat the argument.
 | A library forks and types its own catalogue sources (2026-11-25) | [The merged gate runs in shards and stops at the first red (2026-12-14)](decisions.md#the-merged-gate-runs-in-shards-and-stops-at-the-first-red-2026-12-14) | 386 |
 | A library forks and types its own catalogue sources (2026-11-25) | [The library in numbers publishes the ISO 2789 core sheet of an ended year, and nothing else (2026-12-15)](decisions.md#the-library-in-numbers-publishes-the-iso-2789-core-sheet-of-an-ended-year-and-nothing-else-2026-12-15) | 339 |
 | A library forks and types its own catalogue sources (2026-11-25) | [ISO 2709 read through libyaz (2026-12-15)](decisions.md#iso-2709-read-through-libyaz-2026-12-15) | 221 |
-| A library forks and types its own catalogue sources (2026-11-25) | [Licensed ebooks arrive as vendor record sets, kept out of lending (2026-12-17)](decisions.md#licensed-ebooks-arrive-as-vendor-record-sets-kept-out-of-lending-2026-12-17) | 666 |
+| A library forks and types its own catalogue sources (2026-11-25) | [Licensed ebooks arrive as vendor record sets, kept out of lending (2026-12-17)](decisions.md#licensed-ebooks-arrive-as-vendor-record-sets-kept-out-of-lending-2026-12-17) | 1,233 |
 | A library forks and types its own catalogue sources (2026-11-25) | ["New on the shelf" lists the newest public titles by id, and `newest` stays out of the sort subset (2026-12-17)](decisions.md#new-on-the-shelf-lists-the-newest-public-titles-by-id-and-newest-stays-out-of-the-sort-subset-2026-12-17) | 398 |
 | A library forks and types its own catalogue sources (2026-11-25) | [OpenAthens sign in for library patrons (2026-12-17)](decisions.md#openathens-sign-in-for-library-patrons-2026-12-17) | 408 |
 | A library forks and types its own catalogue sources (2026-11-25) | [Library news: the public catalogue, and the Lectern where an item is ticked (2026-12-17)](decisions.md#library-news-the-public-catalogue-and-the-lectern-where-an-item-is-ticked-2026-12-17) | 171 |
@@ -1409,9 +1409,15 @@ repeat the argument.
 | A library forks and types its own catalogue sources (2026-11-25) | [A stocktake stamps a copy last seen, and returns only the loan the walk saw (2026-12-17)](decisions.md#a-stocktake-stamps-a-copy-last-seen-and-returns-only-the-loan-the-walk-saw-2026-12-17) | 313 |
 | A library forks and types its own catalogue sources (2026-11-25) | [The desk chooses a due date, and every edit of one is kept (2026-12-17)](decisions.md#the-desk-chooses-a-due-date-and-every-edit-of-one-is-kept-2026-12-17) | 266 |
 | A library forks and types its own catalogue sources (2026-11-25) | [A child patron names one guarantor (2026-12-17)](decisions.md#a-child-patron-names-one-guarantor-2026-12-17) | 446 |
-| A library forks and types its own catalogue sources (2026-11-25) | [Migration in: an imported file's items are copies the library owns (2026-12-18)](decisions.md#migration-in-an-imported-files-items-are-copies-the-library-owns-2026-12-18) | 353 |
+| A library forks and types its own catalogue sources (2026-11-25) | [Migration in: an imported file's items are copies the library owns (2026-12-18)](decisions.md#migration-in-an-imported-files-items-are-copies-the-library-owns-2026-12-18) | 358 |
+| A library forks and types its own catalogue sources (2026-11-25) | [Patron import registers each row as the form does (2026-12-19)](decisions.md#patron-import-registers-each-row-as-the-form-does-2026-12-19) | 408 |
 | A library forks and types its own catalogue sources (2026-11-25) | [A patron is blocked from borrowing (2026-12-18)](decisions.md#a-patron-is-blocked-from-borrowing-2026-12-18) | 347 |
 | A library forks and types its own catalogue sources (2026-11-25) | [A lapsed patron is locked, then anonymised, then deleted (2026-12-18)](decisions.md#a-lapsed-patron-is-locked-then-anonymised-then-deleted-2026-12-18) | 438 |
 | A library forks and types its own catalogue sources (2026-11-25) | [A copy carries an alert, and a damaged copy is asked about once (2026-12-18)](decisions.md#a-copy-carries-an-alert-and-a-damaged-copy-is-asked-about-once-2026-12-18) | 360 |
 | A library forks and types its own catalogue sources (2026-11-25) | [A desk return may be dated earlier, for the book drop (2026-12-18)](decisions.md#a-desk-return-may-be-dated-earlier-for-the-book-drop-2026-12-18) | 392 |
+| A library forks and types its own catalogue sources (2026-11-25) | [On SQLite a savepoint opens its own transaction (2026-12-18)](decisions.md#on-sqlite-a-savepoint-opens-its-own-transaction-2026-12-18) | 239 |
+| A library forks and types its own catalogue sources (2026-11-25) | [A late return suspends instead of charging, where the category says so (2026-12-18)](decisions.md#a-late-return-suspends-instead-of-charging-where-the-category-says-so-2026-12-18) | 360 |
+| A library forks and types its own catalogue sources (2026-11-25) | [A loan renews by itself where the category says so (2026-12-18)](decisions.md#a-loan-renews-by-itself-where-the-category-says-so-2026-12-18) | 478 |
+| A library forks and types its own catalogue sources (2026-11-25) | [The staff action log (2026-12-17)](decisions.md#the-staff-action-log-2026-12-17) | 377 |
+| A library forks and types its own catalogue sources (2026-11-25) | [The suite runner runs only a named frontend script (2026-12-19)](decisions.md#the-suite-runner-runs-only-a-named-frontend-script-2026-12-19) | 94 |
 <!-- index: end -->

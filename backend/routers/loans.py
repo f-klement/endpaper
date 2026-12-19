@@ -30,8 +30,9 @@ import patrons
 import printing
 import serialisation
 import settings_store
+import staff_log
 import tallies
-from auth import get_current_user, require_admin, station_route
+from auth import SettingsAdmin, get_current_user, require_admin, station_route
 from database import hold_book_ceilings
 from dependencies import CurrentUser, DbSession, Paging, RowId, library_mode_only
 from enums import (
@@ -521,7 +522,7 @@ def _lend(
         lent_past_limit_by_user_id=current_user.id if passed else None,
         in_building=lending.is_reading_room(book),
     )
-    fees.stamp(db, loan, book)
+    fees.stamp(db, loan, book, suspends=terms is not None and terms.suspends)
     _issue(db, loan, book, _door(db, door), now)
     lending.lent_to_a_waiting_patron(db, book, payload.loaned_to_patron_id, now, current_user.id)
     _collect(held, loan, db, current_user, now)
@@ -1483,7 +1484,9 @@ def desk_return(payload: DeskReturnIn, db: DbSession, current_user: CurrentUser)
         return _find(books[0], db, now, current_user)
     if not lending.is_requested_not_lent(books[0]) and not _on_loan(books, db):
         return _used_at_return(returnable, db, (now, back), current_user)
-    held, _ = _give_back_at_the_desk(books[0], _open_loan_on(books[0], db), db, now, back=back)
+    held, _ = _give_back_at_the_desk(
+        books[0], _open_loan_on(books[0], db), db, now, back=back, by_user_id=current_user.id
+    )
     return _came_in("done", books[0], held, db, now)
 
 
@@ -1566,7 +1569,7 @@ def _held_or_just_back(book: Book, db: Session, clock: tuple[datetime, datetime]
 
 
 def _give_back_at_the_desk(
-    book: Book, loan: Loan, db: Session, now: datetime, *, back: datetime
+    book: Book, loan: Loan, db: Session, now: datetime, *, back: datetime, by_user_id: int
 ) -> tuple[Pickup | None, Fee | None]:
     """Close `loan` on `book` at the desk and commit: the pickup a waiting
     patron's queue put it aside for, and the fee the return charged, each if any.
@@ -1582,9 +1585,12 @@ def _give_back_at_the_desk(
     back = min(max(back, began), now)
     # Frozen before the return: `give_back` takes a patron who asked to be
     # forgotten off the loan, and `fees.freeze` charges nobody on a loan that
-    # names none, so after it their late return would owe nothing.
+    # names none, so after it their late return would owe nothing. The
+    # suspension is written before it for the same reason, and to the same
+    # day (`circulation.suspend`).
     fee = fees.freeze(db, loan, now, until=back)
-    lending.give_back(db, loan, now, _door(db, LoanDoor.DESK), back=back)
+    circulation.suspend(db, loan, now, until=back)
+    lending.give_back(db, loan, now, _door(db, LoanDoor.DESK), back=back, by_user_id=by_user_id)
     held = lending.capture(db, book, now, library_today=circulation.library_today(db, now))
     db.commit()
     return held, fee
@@ -1634,17 +1640,11 @@ def desk_renew(
     # date as it was rolls it back (`circulation.settle_due`), so the fee is
     # written only with a renewal.
     fees.freeze(db, loan, now)
+    # Suspended here too under suspending terms, for the late days so far (owner, Q411).
+    circulation.suspend(db, loan, now)
     try:
-        renewed = lending.extend(
-            db,
-            loan,
-            now,
-            current.loan_period_days,
-            current.renewals_allowed,
-            circulation.settle_due(db, loan, current, now),
-            wanted=lending.wanted(db, books[0], now, library_today=circulation.library_today(db, now)),
-            wait=circulation.renewal_wait(db, current),
-            door=_door(db, LoanDoor.DESK),
+        renewed = circulation.renew_under(
+            db, loan, current, now, _door(db, LoanDoor.DESK), by_user_id=current_user.id
         )
     except lending.RenewalRefused as refused:
         _count_the_refusal(db, loan, refused, now)
@@ -1652,7 +1652,6 @@ def desk_renew(
             status_code=status.HTTP_409_CONFLICT, detail={"message": str(refused), "code": refused.code}
         ) from refused
     if renewed:
-        fees.stamp(db, loan, books[0])
         db.commit()
     else:
         db.rollback()
@@ -1878,7 +1877,7 @@ def _scanned_on_the_record(
     """A copy scanned for this patron, on their record or on a device holding them: returned or lent."""
     theirs, free = _whose(_found_on_the_record(payload, Shelf.seen_by(db, current_user.id)), patron_id, db)
     if theirs:
-        return _returned_on_the_record(theirs, patron_id, db, now)
+        return _returned_on_the_record(theirs, patron_id, db, now, current_user.id)
     if not free:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
@@ -2022,11 +2021,15 @@ def _whose(found: list[Book], patron_id: int, db: Session) -> tuple[list[Book], 
     return theirs, [book for book in found if book.id not in out]
 
 
-def _returned_on_the_record(books: list[Book], patron_id: int, db: Session, now: datetime) -> RecordScanOut:
+def _returned_on_the_record(
+    books: list[Book], patron_id: int, db: Session, now: datetime, by_user_id: int
+) -> RecordScanOut:
     """Return this patron's one copy of `books`, or ask which, with the fee the return charged."""
     if len(books) > 1:
         return RecordScanOut(outcome="choose", copies=serialisation.desk_copies(books, db, now))
-    held, fee = _give_back_at_the_desk(books[0], _open_loan_on(books[0], db), db, now, back=now)
+    held, fee = _give_back_at_the_desk(
+        books[0], _open_loan_on(books[0], db), db, now, back=now, by_user_id=by_user_id
+    )
     copies = serialisation.desk_copies(books, db, now)
     accrued = None
     if fee is not None:
@@ -2663,6 +2666,9 @@ def _rule_out(terms: circulation.Rule) -> LoanRuleIn:
         renew_not_before_days=terms.renew_not_before_days,
         hard_due_on=terms.hard_due_on,
         overdue_block_at=terms.overdue_block_at,
+        suspension_days_per_late_day=terms.suspension_days_per_late_day,
+        suspension_max_days=terms.suspension_max_days,
+        auto_renews=terms.auto_renews,
     )
 
 
@@ -2676,17 +2682,25 @@ def _rule_in(payload: LoanRuleIn) -> circulation.Rule:
         renew_not_before_days=payload.renew_not_before_days,
         hard_due_on=payload.hard_due_on,
         overdue_block_at=payload.overdue_block_at,
+        suspension_days_per_late_day=payload.suspension_days_per_late_day,
+        suspension_max_days=payload.suspension_max_days,
+        auto_renews=payload.auto_renews,
     )
 
 
 @router.put("/circulation/rule", response_model=CirculationOut)
-def put_loan_rule(payload: LoanRuleIn, db: DbSession, current_user: AdminUser) -> CirculationOut:
+def put_loan_rule(payload: LoanRuleIn, db: DbSession, current_user: SettingsAdmin) -> CirculationOut:
     """Replace the default loan terms, which every borrower whose category has
     no terms of its own borrows under. Loans already out keep the due date
-    they were issued with."""
-    circulation.set_rule(db, _rule_in(payload))
+    they were issued with. Each term moved is kept in the staff action log
+    with its values, all numbers and dates (`staff_log.settings_changed`)."""
+    now = _now()
+    new = _rule_in(payload)
+    before = vars(circulation.terms_for(db, None))
+    staff_log.settings_changed(db, before, vars(new), current_user.id, now, with_values=True)
+    circulation.set_rule(db, new)
     _commit_terms(db)
-    return _circulation_out(db, _now(), current_user)
+    return _circulation_out(db, now, current_user)
 
 
 #: The gates on every category terms route: admin only, then library mode
@@ -2743,7 +2757,9 @@ def get_category_terms(category: CategoryById, db: DbSession) -> CategoryTermsOu
 @router.put(
     "/circulation/categories/{category_id}", response_model=CategoryTermsOut, dependencies=_TERMS_GATES
 )
-def put_category_terms(category: CategoryById, payload: LoanRuleIn, db: DbSession) -> CategoryTermsOut:
+def put_category_terms(
+    category: CategoryById, payload: LoanRuleIn, db: DbSession, _admin: SettingsAdmin
+) -> CategoryTermsOut:
     """Give a category terms of its own, a whole set, replacing any it had.
 
     **409** `category_retired` for a retired category, whose patrons have all
@@ -2763,7 +2779,7 @@ def put_category_terms(category: CategoryById, payload: LoanRuleIn, db: DbSessio
 @router.delete(
     "/circulation/categories/{category_id}", status_code=status.HTTP_204_NO_CONTENT, dependencies=_TERMS_GATES
 )
-def delete_category_terms(category: CategoryById, db: DbSession) -> Response:
+def delete_category_terms(category: CategoryById, db: DbSession, _admin: SettingsAdmin) -> Response:
     """Return a category to the default terms. A category with none of its own answers 204 too."""
     circulation.remove_terms(db, category.id)
     db.commit()
@@ -2855,7 +2871,9 @@ def get_collection_terms(collection: CollectionById, db: DbSession) -> ShelfTerm
 
 
 @router.put(_SHELF, response_model=ShelfTermsOut, dependencies=_TERMS_GATES)
-def put_collection_terms(collection: CollectionById, payload: ShelfTermsIn, db: DbSession) -> ShelfTermsOut:
+def put_collection_terms(
+    collection: CollectionById, payload: ShelfTermsIn, db: DbSession, _admin: SettingsAdmin
+) -> ShelfTermsOut:
     """Give a collection a period and renewals of its own, a whole set,
     outranking every category's (owner, Q192). A loan already out keeps its
     due date and takes the new renewals cap at its next renewal."""
@@ -2863,7 +2881,7 @@ def put_collection_terms(collection: CollectionById, payload: ShelfTermsIn, db: 
 
 
 @router.delete(_SHELF, status_code=status.HTTP_204_NO_CONTENT, dependencies=_TERMS_GATES)
-def delete_collection_terms(collection: CollectionById, db: DbSession) -> Response:
+def delete_collection_terms(collection: CollectionById, db: DbSession, _admin: SettingsAdmin) -> Response:
     """Return a collection to what it falls back to. One with none of its own answers 204 too."""
     circulation.remove_terms(db, None, collection.id)
     db.commit()
@@ -2882,7 +2900,11 @@ def get_cell_terms(category: CategoryById, collection: CollectionById, db: DbSes
 
 @router.put(_CELL, response_model=ShelfTermsOut, dependencies=_TERMS_GATES)
 def put_cell_terms(
-    category: CategoryById, collection: CollectionById, payload: ShelfTermsIn, db: DbSession
+    category: CategoryById,
+    collection: CollectionById,
+    payload: ShelfTermsIn,
+    db: DbSession,
+    _admin: SettingsAdmin,
 ) -> ShelfTermsOut:
     """Give one category a period and renewals of its own on one collection,
     the first key a loan asks. **409** `category_retired` for a retired category."""
@@ -2891,7 +2913,9 @@ def put_cell_terms(
 
 
 @router.delete(_CELL, status_code=status.HTTP_204_NO_CONTENT, dependencies=_TERMS_GATES)
-def delete_cell_terms(category: CategoryById, collection: CollectionById, db: DbSession) -> Response:
+def delete_cell_terms(
+    category: CategoryById, collection: CollectionById, db: DbSession, _admin: SettingsAdmin
+) -> Response:
     """Return a cell to what it falls back to. A cell with none of its own answers 204 too."""
     circulation.remove_terms(db, category.id, collection.id)
     db.commit()
@@ -2906,7 +2930,7 @@ def get_member_category(db: DbSession) -> MemberCategory:
 
 @router.put("/circulation/member-category", response_model=MemberCategory, dependencies=_TERMS_GATES)
 @refuses(404)
-def put_member_category(payload: MemberCategory, db: DbSession) -> MemberCategory:
+def put_member_category(payload: MemberCategory, db: DbSession, _admin: SettingsAdmin) -> MemberCategory:
     """Name the category members and admins borrow under in library mode, or
     null to return them to the default terms. A loan already out keeps its due
     date and takes the category's renewals cap at its next renewal.
@@ -2931,17 +2955,23 @@ def _refuse_a_retired_or_unknown(db: Session, category_id: int) -> None:
         )
 
 
+#: The name a retention period moved is logged under (`staff_log`).
+RETENTION_DAYS: Final = "loan_retention_days"
+
+
 @router.put("/circulation/retention", response_model=CirculationOut)
-def put_retention(payload: RetentionIn, db: DbSession, current_user: AdminUser) -> CirculationOut:
+def put_retention(payload: RetentionIn, db: DbSession, current_user: SettingsAdmin) -> CirculationOut:
     """Keep returned loans for `days`, or for ever when null.
 
     **A period shorter than the one in force that would delete loans is refused
     with a 409 carrying `code: retention_unconfirmed` and the `count` it would
     delete**, until it is sent again with that count as `confirm_count`:
     `circulation.set_retention`. Setting a period deletes nothing by itself;
-    the ticker or `POST /circulation/prune` does.
+    the ticker or `POST /circulation/prune` does. A period moved is kept in
+    the staff action log, null for ever (`staff_log.settings_changed`).
     """
     now = _now()
+    kept = circulation.retention(db).days
     try:
         circulation.set_retention(db, payload.days, payload.confirm_count, now)
     except circulation.RetentionUnconfirmed as unconfirmed:
@@ -2949,6 +2979,8 @@ def put_retention(payload: RetentionIn, db: DbSession, current_user: AdminUser) 
             status_code=status.HTTP_409_CONFLICT,
             detail={"message": str(unconfirmed), "code": RETENTION_UNCONFIRMED, "count": unconfirmed.count},
         ) from unconfirmed
+    moved = {RETENTION_DAYS: payload.days}
+    staff_log.settings_changed(db, {RETENTION_DAYS: kept}, moved, current_user.id, now, with_values=True)
     db.commit()
     return _circulation_out(db, now, current_user)
 
@@ -3062,7 +3094,8 @@ def return_loan(loan_id: RowId, db: DbSession, current_user: CurrentUser) -> Ret
         lending.hold_open(db, loan)
         # Frozen before the return, for `desk_return`'s reason.
         fees.freeze(db, loan, now)
-        lending.give_back(db, loan, now, _door(db, LoanDoor.BOOK_PAGE))
+        circulation.suspend(db, loan, now)
+        lending.give_back(db, loan, now, _door(db, LoanDoor.BOOK_PAGE), by_user_id=current_user.id)
     except lending.AlreadyClosed as closed:
         raise HTTPException(status_code=400, detail="Loan already returned") from closed
     pickup = lending.capture(db, loan.book, now, library_today=circulation.library_today(db, now))
@@ -3098,7 +3131,8 @@ def edit_due_date(
     and one a patron waits for, 409 `wanted`, as a renewal is (Q388). The
     renewal count and the too soon window do not apply. The late days owed
     so far are frozen first, as before a renewal, so a later date forgives
-    none of them. Every edit is kept (`lending.redate`).
+    none of them, and under suspending terms they suspend the patron, as a
+    late renewal does. Every edit is kept (`lending.redate`).
     """
     loan = Loans.seen_by(db, current_user.id).with_id(loan_id)
     if loan is None:
@@ -3121,6 +3155,8 @@ def edit_due_date(
         lending.hold_open(db, loan)
         due = _typed_due(payload.due_at, loan.due_at, current, db, now)
         fees.freeze(db, loan, now)
+        # Suspended for the late days so far under suspending terms, as a renewal is (owner, Q411).
+        circulation.suspend(db, loan, now)
         wanted = lending.wanted(db, loan.book, now, library_today=circulation.library_today(db, now))
         lending.redate(db, loan, due, now, current_user.id, wanted=wanted)
     except lending.AlreadyClosed as closed:

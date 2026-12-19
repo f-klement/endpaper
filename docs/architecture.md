@@ -255,6 +255,7 @@ listed.
 | Routers | [`routers/reader_apps.py`](../backend/routers/reader_apps.py) | The OPDS 2.0 feed for a member's reader apps: their loans, the files they may borrow, a borrow, a download, and an LCP licence. `reader_feed.py` holds what each document says and who is asking. |
 | Routers | [`routers/readwise.py`](../backend/routers/readwise.py) | A member's Readwise token and their pull, behind the ordinary session. |
 | Routers | [`routers/record_reports.py`](../backend/routers/record_reports.py) | Patrons' reports of a problem with a record, as staff read and clear them (ticket 887). |
+| Routers | [`routers/record_sets.py`](../backend/routers/record_sets.py) | Vendor record sets: an admin's sets and the loads of their files (ticket 896). |
 | Routers | [`routers/settings.py`](../backend/routers/settings.py) | *No module docstring.* |
 | Routers | [`routers/sru.py`](../backend/routers/sru.py) | The SRU base URL: one route, and everything it has to pass first. |
 | Routers | [`routers/stations.py`](../backend/routers/stations.py) | Joined devices: the admin's list, showing a code, revoking, and each device's side. |
@@ -295,6 +296,8 @@ listed.
 | Imports and files | [`importing.py`](../backend/importing.py) | Applying a parsed export to a Library: the half of importing that writes. |
 | Imports and files | [`labels.py`](../backend/labels.py) | Spine and item labels and library cards: where each one goes on a sheet, and the sheet as a PDF. |
 | Imports and files | [`letters.py`](../backend/letters.py) | Printed letters: the overdue notice on paper, laid out for a window envelope. |
+| Imports and files | [`patron_import.py`](../backend/patron_import.py) | Patron import (ticket 862 phase 2): a CSV of patrons from another library system, each row registered as the registration form registers one. |
+| Imports and files | [`record_sets.py`](../backend/record_sets.py) | Vendor record sets: a set's own row, and a load of its file in steps (ticket 896). |
 | Imports and files | [`slips.py`](../backend/slips.py) | Pickup slips: where each one goes on a sheet, what it carries, and the sheets as a PDF. |
 | Imports and files | [`uploads.py`](../backend/uploads.py) | Validation for uploaded images, and the two ways bytes reach a file. |
 | Imports and files | [`welcome.py`](../backend/welcome.py) | The Lectern's welcome screen: its settings row, its images in order, and the sweep of files no entry names. |
@@ -335,6 +338,7 @@ listed.
 | Domain | [`shelf.py`](../backend/shelf.py) | Every query that returns or counts many Books, and the only place the privacy predicate is applied. |
 | Domain | [`shelving.py`](../backend/shelving.py) | Which named parts of the shelf one Member may be told exist, and which they may file a Book into. |
 | Domain | [`snapshots.py`](../backend/snapshots.py) | The month end snapshots: what the library held, who was on its register, the hours it kept and what it was owed, at each month end. |
+| Domain | [`staff_log.py`](../backend/staff_log.py) | The staff action log: who changed what about a patron, a loan or a setting, and when, with the value before and after (ticket 890, owners Q404 and Q406). |
 | Domain | [`stocktaking.py`](../backend/stocktaking.py) | What a stocktake found: the shelf as catalogued against the shelf as walked. |
 | Domain | [`tags.py`](../backend/tags.py) | Deciding a tag from a name, how many one Book may carry, and who may be told one exists. |
 | Domain | [`tallies.py`](../backend/tallies.py) | The library statistics' event counts: the only writer of the tally tables. |
@@ -401,12 +405,12 @@ one. Generated from the import statements, function local imports included.
 ```mermaid
 flowchart TB
   app["App, 3 modules"]
-  routers["Routers, 39 modules"]
+  routers["Routers, 40 modules"]
   request["Request support, 2 modules"]
   identity["Identity, 5 modules"]
   protocols["Protocols and notifications, 17 modules"]
-  files["Imports and files, 10 modules"]
-  domain["Domain, 43 modules"]
+  files["Imports and files, 12 modules"]
+  domain["Domain, 44 modules"]
   settings["Settings, 2 modules"]
   catalogue["Catalogue, 20 modules"]
   contracts["Contracts, 1 module"]
@@ -428,7 +432,7 @@ flowchart TB
   catalogue -.->|"2"| files
   catalogue -.->|"1"| domain
   contracts -.->|"2"| protocols
-  contracts -.->|"2"| files
+  contracts -.->|"3"| files
   contracts -.->|"2"| domain
   contracts -.->|"5"| catalogue
   foundations -.->|"1"| files
@@ -463,6 +467,7 @@ flowchart TB
 | `schemas/` | `mail_text.py` |
 | `schemas/` | `mailer.py` |
 | `schemas/` | `open_access.py` |
+| `schemas/` | `patron_import.py` |
 | `schemas/` | `patrons.py` |
 | `schemas/` | `stocktaking.py` |
 | `schemas/` | `targets.py` |

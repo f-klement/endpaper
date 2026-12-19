@@ -18,7 +18,15 @@ import lending
 import notifications
 import settings_store
 from database import Base
-from enums import BookFormat, LoanDoor, LoanRequestStatus, OwnershipStatus, PickupState, SettingKey
+from enums import (
+    BookFormat,
+    LoanDoor,
+    LoanRequestStatus,
+    OwnershipStatus,
+    PickupState,
+    SettingKey,
+    StaffAction,
+)
 from models import (
     Book,
     BorrowerYear,
@@ -28,6 +36,7 @@ from models import (
     LoanRequest,
     Patron,
     Pickup,
+    StaffActionEntry,
     TallyHour,
     TallyMonth,
 )
@@ -1575,7 +1584,9 @@ class TestTheCountedVerbs:
     def test_extend_counts_a_renewal_at_its_door(self, db, admin):
         row = _book_with_a_loan(db, admin["user"]["id"], title="Out", due=now() + timedelta(days=2))
 
-        lending.extend(db, row, now(), 14, 2, as_is, wanted=False, wait=None, door=LoanDoor.SELF_SERVICE)
+        lending.extend(
+            db, row, now(), 14, 2, as_is, wanted=False, wait=None, door=LoanDoor.SELF_SERVICE, by_user_id=None
+        )
 
         counted = db.query(TallyMonth).one()
         assert (counted.measure, counted.door, counted.value) == ("renewed", "self_service", 1)
@@ -1584,7 +1595,9 @@ class TestTheCountedVerbs:
         row = _book_with_a_loan(db, admin["user"]["id"], title="Out", due=now())
 
         with pytest.raises(lending.RenewalRefused):
-            lending.extend(db, row, now(), None, 2, as_is, wanted=False, wait=None, door=LoanDoor.DESK)
+            lending.extend(
+                db, row, now(), None, 2, as_is, wanted=False, wait=None, door=LoanDoor.DESK, by_user_id=None
+            )
 
         assert self._counted(db) == {}
 
@@ -1596,7 +1609,18 @@ class TestTheCountedVerbs:
         earlier = due - timedelta(days=2)
         row = _book_with_a_loan(db, admin["user"]["id"], title="Out", due=due)
 
-        lending.extend(db, row, now(), 14, 2, lambda _: earlier, wanted=False, wait=None, door=LoanDoor.DESK)
+        lending.extend(
+            db,
+            row,
+            now(),
+            14,
+            2,
+            lambda _: earlier,
+            wanted=False,
+            wait=None,
+            door=LoanDoor.DESK,
+            by_user_id=None,
+        )
 
         assert (row.due_at, row.renewals, row.renewed_at, self._counted(db)) == (due, 0, None, {})
 
@@ -1610,14 +1634,14 @@ class TestTheCountedVerbs:
     def test_give_back_counts_the_return_and_its_days_out(self, db, admin):
         row = _book_with_a_loan(db, admin["user"]["id"], title="Out", due=now() + timedelta(days=4))
 
-        lending.give_back(db, row, now(), LoanDoor.DESK)
+        lending.give_back(db, row, now(), LoanDoor.DESK, by_user_id=admin["user"]["id"])
 
         assert (row.returned_at is not None, self._counted(db)) == (True, {"returned": 1, "loan_days": 10})
 
     def test_give_back_counts_every_part_of_a_late_return_at_its_door(self, db, admin):
         row = _book_with_a_loan(db, admin["user"]["id"], title="Out", due=now() - timedelta(days=1))
 
-        lending.give_back(db, row, now(), LoanDoor.STOCKTAKE)
+        lending.give_back(db, row, now(), LoanDoor.STOCKTAKE, by_user_id=admin["user"]["id"])
 
         doors = {row.measure: row.door for row in db.query(TallyMonth)}
         assert doors == {"returned": "stocktake", "loan_days": "stocktake", "returned_late": "stocktake"}
@@ -1628,21 +1652,21 @@ class TestTheCountedVerbs:
         row = _book_with_a_loan(db, admin["user"]["id"], title="Out", due=now() + timedelta(days=4))
         join_station(db, 7)
 
-        lending.give_back(db, row, now(), LoanDoor.STATION)
+        lending.give_back(db, row, now(), LoanDoor.STATION, by_user_id=admin["user"]["id"])
 
         assert {row.station_id for row in db.query(TallyMonth)} == {7}
 
     def test_a_return_on_a_members_own_session_counts_at_no_station(self, db, admin):
         row = _book_with_a_loan(db, admin["user"]["id"], title="Out", due=now() + timedelta(days=4))
 
-        lending.give_back(db, row, now(), LoanDoor.DESK)
+        lending.give_back(db, row, now(), LoanDoor.DESK, by_user_id=admin["user"]["id"])
 
         assert {row.station_id for row in db.query(TallyMonth)} == {0}
 
     def test_give_back_after_the_due_date_counts_a_late_return(self, db, admin):
         row = _book_with_a_loan(db, admin["user"]["id"], title="Out", due=now() - timedelta(days=1))
 
-        lending.give_back(db, row, now(), LoanDoor.DESK)
+        lending.give_back(db, row, now(), LoanDoor.DESK, by_user_id=admin["user"]["id"])
 
         assert self._counted(db)["returned_late"] == 1
 
@@ -1656,10 +1680,63 @@ class TestTheCountedVerbs:
         row = _book_with_a_loan(db, admin["user"]["id"], title="Out", due=monday + timedelta(hours=18))
         row.loaned_at = monday - timedelta(days=7)
 
-        lending.give_back(db, row, wednesday_morning, LoanDoor.DESK, back=monday)
+        lending.give_back(
+            db, row, wednesday_morning, LoanDoor.DESK, back=monday, by_user_id=admin["user"]["id"]
+        )
 
         hours = {(row.measure, row.weekday, row.hour) for row in db.query(TallyHour)}
         assert (self._counted(db), hours) == ({"returned": 1, "loan_days": 7}, {("returned", 3, 10)})
+
+    def test_a_renewal_by_staff_is_logged_with_its_due_dates_and_no_patron(self, db, admin):
+        due = datetime(2026, 3, 2, 12, 0)
+        row = _book_with_a_loan(db, admin["user"]["id"], title="Out", due=due)
+        row.loaned_to_name, row.loaned_to_patron_id = None, _a_patron(db)
+
+        lending.extend(
+            db,
+            row,
+            due,
+            14,
+            2,
+            as_is,
+            wanted=False,
+            wait=None,
+            door=LoanDoor.DESK,
+            by_user_id=admin["user"]["id"],
+        )
+
+        got = db.query(StaffActionEntry).one()
+        assert (got.action, got.loan_id, got.patron_id, got.by_user_id, got.before, got.after) == (
+            StaffAction.LOAN_RENEWED,
+            row.id,
+            None,
+            admin["user"]["id"],
+            "2026-03-02T12:00:00Z",
+            "2026-03-16T12:00:00Z",
+        )
+
+    def test_a_patrons_own_renewal_is_not_in_the_staff_log(self, db, admin):
+        row = _book_with_a_loan(db, admin["user"]["id"], title="Out", due=now() + timedelta(days=2))
+
+        lending.extend(
+            db, row, now(), 14, 2, as_is, wanted=False, wait=None, door=LoanDoor.SELF_SERVICE, by_user_id=None
+        )
+
+        assert (row.renewals, db.query(StaffActionEntry).count()) == (1, 0)
+
+    def test_a_return_is_logged_by_who_took_it_back_naming_the_loan_and_no_patron(self, db, admin):
+        row = _book_with_a_loan(db, admin["user"]["id"], title="Out", due=now() + timedelta(days=4))
+        row.loaned_to_name, row.loaned_to_patron_id = None, _a_patron(db)
+
+        lending.give_back(db, row, now(), LoanDoor.DESK, by_user_id=admin["user"]["id"])
+
+        logged = db.query(StaffActionEntry).one()
+        assert (logged.action, logged.loan_id, logged.patron_id, logged.by_user_id) == (
+            StaffAction.LOAN_RETURNED,
+            row.id,
+            None,
+            admin["user"]["id"],
+        )
 
     def test_close_alone_counts_nothing(self, db, admin):
         """`close_as_lost` closes a loan through it, and that is no return."""
@@ -1761,7 +1838,7 @@ class TestTheLossesCounted:
         row = _book_with_a_loan(db, admin["user"]["id"], title="Out", due=now() + timedelta(days=4))
         lending.claim(db, row, now(), admin["user"]["id"])
 
-        lending.give_back(db, row, now(), LoanDoor.DESK)
+        lending.give_back(db, row, now(), LoanDoor.DESK, by_user_id=admin["user"]["id"])
 
         assert _measures(db)["claim_returned"] == 1
 

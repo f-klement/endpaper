@@ -25,9 +25,10 @@ import registry
 import roster_log
 import settings_store
 import sources
+import staff_log
 import targets
 import vocabulary_copy
-from auth import request_is_https, require_admin
+from auth import SettingsAdmin, request_is_https, require_admin
 from dependencies import CurrentUser, DbSession
 from enums import CatalogueSource, CredentialKind, RegisteredCatalogue, RosterAction, SettingKey
 from models import CatalogueRosterEvent, ClassificationSchemeRow, User
@@ -603,23 +604,25 @@ def _write_table[T](
     payload: SettingsUpdate,
     table: dict[str, SettingKey],
     encode: Callable[[T], str],
-    *,
-    refuse_pinned: bool,
 ) -> None:
-    """Write every field of one write table the payload carries, in table order.
-
-    **The pinned check runs per field, before that field's write**, as it did
-    when each table had its loop inline: a 409 on the second field still
-    leaves the first written, and moving the check ahead of the loop would
-    change which rows a refused request leaves behind.
-    """
+    """Write every field of one write table the payload carries, in table order."""
     for field, key in table.items():
         value = getattr(payload, field)
-        if value is None:
-            continue
-        if refuse_pinned:
-            _refuse_if_pinned(key)
-        _store(db, key, encode(value))
+        if value is not None:
+            _store(db, key, encode(value))
+
+
+def _refuse_the_pinned(payload: SettingsUpdate) -> None:
+    """409 for a sender field the payload carries that the environment pins.
+
+    **Before any field is written**, as the other refusals are, so a pinned
+    field refuses the request whole: each write commits its own row, and a
+    check at the field's own write left the fields before it written.
+    """
+    for table in (_SENDER_TEXT, _SENDER_BOOL):
+        for field, key in table.items():
+            if getattr(payload, field) is not None:
+                _refuse_if_pinned(key)
 
 
 #: Why the OAI-PMH switch was refused. Named in the UI's hint as well.
@@ -839,54 +842,101 @@ def _asks_other_catalogues(payload: SettingsUpdate) -> bool:
 def update_settings(
     payload: SettingsUpdate,
     db: DbSession,
-    current_user: Annotated[User, Depends(require_admin)],
+    current_user: SettingsAdmin,
 ) -> SettingsOut:
     """Apply a partial update.
 
     Only fields actually present are written. That is what lets the admin form
     submit without the API key: the browser never received the real value, so
-    sending the field back would blank it.
+    sending the field back would blank it. Each field it moves is kept in the
+    staff action log by its name and never its value, which may be a secret
+    (`_log_the_settings`).
 
     **Switching the patron lifecycle on, or shortening a stage while it is
     on, is refused with a 409 carrying `code: lifecycle_unconfirmed`, the
     `count` of patrons it would change now and each stage's in `counts`**,
     until it is sent again with that count as `patron_lifecycle_confirm_count`.
     """
+    before = _read_settings(db).model_dump()
     _refuse_oai_without_an_address(db, payload)
     _refuse_an_unharvestable_repository(payload)
     _refuse_harvest_without_a_repository(db, payload)
     _refuse_lifecycle_out_of_order(db, payload)
     # Read here and never stored: the count the admin was shown.
     _refuse_an_unconfirmed_lifecycle(db, payload, payload.patron_lifecycle_confirm_count)
-    _write_lookup_settings(db, payload)
-    _write_reminder_settings(db, payload)
-    # An empty string is a deliberate clear, like the Google key and the
-    # webhook secret. `None` never reaches here.
-    _write_table(db, payload, _SENDER_TEXT, str.strip, refuse_pinned=True)
+    _refuse_the_pinned(payload)
+    try:
+        _write_lookup_settings(db, payload)
+        _write_reminder_settings(db, payload)
+        # An empty string is a deliberate clear, like the Google key and the
+        # webhook secret. `None` never reaches here.
+        _write_table(db, payload, _SENDER_TEXT, str.strip)
 
-    if payload.catalogue_sources is not None:
-        _write_catalogue_sources(db, payload.catalogue_sources, current_user)
+        if payload.catalogue_sources is not None:
+            _write_catalogue_sources(db, payload.catalogue_sources, current_user)
 
-    if payload.oai_admin_email is not None:
-        # Already checked as an address, or "", by `SettingsUpdate`.
-        _store(db, SettingKey.OAI_ADMIN_EMAIL, payload.oai_admin_email)
-    if payload.oai_harvest_base_url is not None:
-        # Trimmed by `SettingsUpdate`, checked by `harvester.is_harvestable`
-        # above unless "", and refused empty while the switch is on.
-        _store(db, SettingKey.OAI_HARVEST_BASE_URL, payload.oai_harvest_base_url)
-    if payload.library_web_address is not None:
-        # Checked as an https address, or "", by `SettingsUpdate`.
-        _store(db, SettingKey.LIBRARY_WEB_ADDRESS, payload.library_web_address)
-    _default_notices_on(db, payload)
-    _write_table(db, payload, _STORED_BOOL, _flag, refuse_pinned=False)
-    _write_table(db, payload, _STORED_DAYS, str, refuse_pinned=False)
-    _write_table(db, payload, _STORED_ADDRESSES, str, refuse_pinned=False)
-    _write_table(db, payload, _SENDER_BOOL, _flag, refuse_pinned=True)
+        if payload.oai_admin_email is not None:
+            # Already checked as an address, or "", by `SettingsUpdate`.
+            _store(db, SettingKey.OAI_ADMIN_EMAIL, payload.oai_admin_email)
+        if payload.oai_harvest_base_url is not None:
+            # Trimmed by `SettingsUpdate`, checked by `harvester.is_harvestable`
+            # above unless "", and refused empty while the switch is on.
+            _store(db, SettingKey.OAI_HARVEST_BASE_URL, payload.oai_harvest_base_url)
+        if payload.library_web_address is not None:
+            # Checked as an https address, or "", by `SettingsUpdate`.
+            _store(db, SettingKey.LIBRARY_WEB_ADDRESS, payload.library_web_address)
+        _default_notices_on(db, payload)
+        _write_table(db, payload, _STORED_BOOL, _flag)
+        _write_table(db, payload, _STORED_DAYS, str)
+        _write_table(db, payload, _STORED_ADDRESSES, str)
+        _write_table(db, payload, _SENDER_BOOL, _flag)
+    except HTTPException:
+        # Each write above committed its own row, so a refusal met part way
+        # (the Google key pinned, a secret with no key to seal it) leaves the
+        # rows before it written: they are logged before the refusal leaves.
+        _log_the_settings(db, payload, before, current_user.id, refused=True)
+        raise
 
     if _asks_other_catalogues(payload):
         metadata.clear_cache()
 
-    return _read_settings(db)
+    return _log_the_settings(db, payload, before, current_user.id, refused=False)
+
+
+#: What a field sent reads as before the write where the admin view shows no
+#: value for it, a secret: never equal to what it reads after, so it is logged.
+_UNSHOWN: Final = object()
+
+
+def _log_the_settings(
+    db: DbSession, payload: SettingsUpdate, before: dict[str, Any], by_user_id: int, *, refused: bool
+) -> SettingsOut:
+    """Keep each field `payload` sent and moved in the staff action log, by its
+    name alone, commit, and answer the settings as they now stand.
+
+    A field the admin view does not show, a secret, is logged whenever it is
+    sent, since what it held cannot be compared, **unless the request was
+    `refused`**: every refusal that can follow a secret's write runs before the
+    first write (`_refuse_the_pinned`), and a secret refused for want of a key
+    is the first one with a value, so a refused request sealed none. A secret
+    cleared ahead of that refusal is the one write it leaves unlogged. Commits here
+    because every write before it committed its own row
+    (`settings_store.set_value`).
+    """
+    out = _read_settings(db)
+    after = out.model_dump()
+    sent = payload.model_fields_set
+    unshown = None if refused else _UNSHOWN
+    staff_log.settings_changed(
+        db,
+        {field: before.get(field, unshown) for field in sent},
+        {field: after.get(field) for field in sent},
+        by_user_id,
+        datetime.now(UTC).replace(tzinfo=None),
+        with_values=False,
+    )
+    db.commit()
+    return out
 
 
 # ── The encryption key, and the credentials it protects ───────────────────────
@@ -898,6 +948,11 @@ def update_settings(
 # configured, where it came from, and how many stored credentials it cannot
 # open. Reporting where a value comes from is not reporting the value, which is
 # the rule the mail and Telegram fields already run on.
+#
+# **Every write here is in the staff action log by its request** (Q406,
+# `SettingsAdmin`), never by the phrase or a login. The key is kept outside the
+# database, so the three key routes tell the seam a write it cannot see happened
+# (`staff_log.moved_outside`).
 #
 # Not rate limited, deliberately, unlike `/auth/login` beside them. Every route
 # here is admin only, and the one that takes a secret takes a 24 word phrase:
@@ -964,7 +1019,7 @@ def get_credential_key(
 @router.post("/credential-key", response_model=RecoveryPhraseOut)
 def create_credential_key(
     db: DbSession,
-    current_user: Annotated[User, Depends(require_admin)],
+    current_user: SettingsAdmin,
 ) -> RecoveryPhraseOut:
     """Make an encryption key, store it, and return the phrase **once**.
 
@@ -985,6 +1040,7 @@ def create_credential_key(
     # A secret written before there was a key is sealed now there is one.
     settings_store.seal_plaintext_secrets(db)
     logger.info("Made an encryption key", extra=logs.event("credential_key.created"))
+    staff_log.moved_outside(db)
     return RecoveryPhraseOut(phrase=phrase)
 
 
@@ -992,7 +1048,7 @@ def create_credential_key(
 def restore_credential_key(
     payload: RecoveryPhraseIn,
     db: DbSession,
-    current_user: Annotated[User, Depends(require_admin)],
+    current_user: SettingsAdmin,
 ) -> CredentialKeyOut:
     """Take a recovery phrase back in, on a new machine or after one was lost.
 
@@ -1018,13 +1074,14 @@ def restore_credential_key(
     # As `POST` does: a secret written before there was a key is sealed now.
     settings_store.seal_plaintext_secrets(db)
     logger.info("Restored the encryption key", extra=logs.event("credential_key.restored"))
+    staff_log.moved_outside(db)
     return _read_credential_key(db)
 
 
 @router.delete("/credential-key", response_model=CredentialKeyOut)
 def forget_credential_key(
     db: DbSession,
-    current_user: Annotated[User, Depends(require_admin)],
+    current_user: SettingsAdmin,
 ) -> CredentialKeyOut:
     """Drop the key this machine holds, so a new one can be made.
 
@@ -1051,6 +1108,7 @@ def forget_credential_key(
     except credentials.KeyConfigurationError as refusal:
         raise HTTPException(status_code=409, detail=str(refusal)) from None
     logger.info("Forgot the encryption key", extra=logs.event("credential_key.forgotten"))
+    staff_log.moved_outside(db)
     return _read_credential_key(db)
 
 
@@ -1060,7 +1118,7 @@ def set_source_credential(
     source: str,
     payload: SourceCredentialIn,
     db: DbSession,
-    current_user: Annotated[User, Depends(require_admin)],
+    current_user: SettingsAdmin,
 ) -> SettingsOut:
     """Store a login for one catalogue, sealed.
 
@@ -1119,7 +1177,7 @@ def set_source_credential(
 def forget_source_credential(
     source: str,
     db: DbSession,
-    current_user: Annotated[User, Depends(require_admin)],
+    current_user: SettingsAdmin,
 ) -> SettingsOut:
     """Drop a stored login for one catalogue.
 
@@ -1226,9 +1284,7 @@ def revert_catalogue_source(
 
 @router.post("/catalogue-sources/reset", response_model=SettingsOut)
 @refuses(404)
-def reset_catalogue_sources(
-    db: DbSession, current_user: Annotated[User, Depends(require_admin)]
-) -> SettingsOut:
+def reset_catalogue_sources(db: DbSession, current_user: SettingsAdmin) -> SettingsOut:
     """Go back to the measured default: the shipped order and switches, and no forks.
 
     Registry picks and typed catalogues are left as they are: they are
@@ -1333,9 +1389,7 @@ def get_catalogue_registry(
 
 @router.put("/catalogue-registry/{source}", response_model=CatalogueRegistryOut)
 @refuses(404)
-def pick_registry_catalogue(
-    source: str, db: DbSession, current_user: Annotated[User, Depends(require_admin)]
-) -> CatalogueRegistryOut:
+def pick_registry_catalogue(source: str, db: DbSession, current_user: SettingsAdmin) -> CatalogueRegistryOut:
     """Pick one registry catalogue. Picking it again changes nothing.
 
     A picked catalogue is asked when a book is added by its ISBN, after every
@@ -1351,9 +1405,7 @@ def pick_registry_catalogue(
 
 @router.delete("/catalogue-registry/{source}", response_model=CatalogueRegistryOut)
 @refuses(404)
-def drop_registry_catalogue(
-    source: str, db: DbSession, current_user: Annotated[User, Depends(require_admin)]
-) -> CatalogueRegistryOut:
+def drop_registry_catalogue(source: str, db: DbSession, current_user: SettingsAdmin) -> CatalogueRegistryOut:
     """Forget a pick. Dropping one never picked changes nothing."""
     which = _registered(source)
     if which in registry.picked(db):

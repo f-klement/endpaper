@@ -287,3 +287,56 @@ class TestTheFeedIsTheParserItFeeds:
         with pytest.raises(type(whole.value)) as chunked:
             _tree(content)
         assert str(chunked.value) == str(whole.value)
+
+
+class _Ends(xml_parse.DepthBoundedTree):
+    """A bounded builder that records each tag as it ends."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.ended: list[str] = []
+
+    def end(self, tag: str, /) -> ElementTree.Element:
+        self.ended.append(tag)
+        return super().end(tag)
+
+
+def _streamed(parts: list[bytes]) -> tuple[_Ends, list[list[str]]]:
+    """The builder after `fed_parts` ran over `parts`, and what had ended at each yield."""
+    target = _Ends()
+    seen = [list(target.ended) for _ in xml_parse.fed_parts(ElementTree.XMLParser(target=target), parts)]
+    return target, seen
+
+
+class TestAStreamedDocument:
+    def test_each_part_is_parsed_before_the_next_is_asked_for(self):
+        """The caller takes what ended in a part before the next part grows the tree."""
+        _, seen = _streamed([b"<r><a/>", b"<b/>", b"</r>"])
+        assert seen == [["a"], ["a", "b"], ["a", "b", "r"], ["a", "b", "r"]]
+
+    def test_a_long_namespace_cut_by_a_part_boundary_is_refused_before_its_part_is_fed(self):
+        """The prescan reads the previous part's tail again, so a declaration two parts
+        share is refused before the parser expands the tag that declares it."""
+        content = _declared_and_used_in_one_tag("u" * 10_000, 2_000).encode()
+        cut = content.index(b"u") + xml_parse.MAX_NAMESPACE // 2
+        target = _Ends()
+        parsing = xml_parse.fed_parts(ElementTree.XMLParser(target=target), [content[:cut], content[cut:]])
+        next(parsing)
+        with pytest.raises(ElementTree.ParseError, match="namespace is longer"):
+            next(parsing)
+        assert target.ended == []
+
+    def test_a_crowded_tag_cut_by_a_part_boundary_is_refused(self):
+        content = _one_tag_of(xml_parse.MAX_ATTRIBUTES + 1).encode()
+        cut = len(content) // 2
+        with pytest.raises(ElementTree.ParseError, match="attributes"):
+            _streamed([content[:cut], content[cut:]])
+
+    def test_a_document_left_open_is_refused_at_its_close(self):
+        with pytest.raises(ElementTree.ParseError):
+            _streamed([b"<r><a/>"])
+
+    def test_a_target_that_counts_nothing_is_refused(self):
+        """Any other builder would be fed with the density bound silently off."""
+        with pytest.raises(TypeError, match="DepthBoundedTree"):
+            next(xml_parse.fed_parts(ElementTree.XMLParser(target=ElementTree.TreeBuilder()), [b"<r/>"]))

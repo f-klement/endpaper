@@ -35,7 +35,7 @@ import lcp_licences
 import logs
 import patron_access
 import settings_store
-from auth import require_admin, verify_password
+from auth import SettingsAdmin, require_admin, verify_password
 from dependencies import BookForAdmin, CurrentUser, DbSession, RowId
 from digital_copies import Refusal
 from enums import LcpServerVersion, SettingKey
@@ -163,7 +163,7 @@ def get_lcp_settings(db: DbSession, current_user: Admin) -> LcpSettingsOut:
 
 
 @router.put("/settings", response_model=LcpSettingsOut)
-def set_lcp_settings(payload: LcpSettingsIn, db: DbSession, current_user: Admin) -> LcpSettingsOut:
+def set_lcp_settings(payload: LcpSettingsIn, db: DbSession, current_user: SettingsAdmin) -> LcpSettingsOut:
     """Replace the LCP settings, the password only when sent, and answer them as stored.
 
     Experimental: verified against the test profile only. **422** for an

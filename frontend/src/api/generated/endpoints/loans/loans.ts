@@ -2251,7 +2251,8 @@ export const getPutRetentionUrl = () => {
  * with a 409 carrying `code: retention_unconfirmed` and the `count` it would
  * delete**, until it is sent again with that count as `confirm_count`:
  * `circulation.set_retention`. Setting a period deletes nothing by itself;
- * the ticker or `POST /circulation/prune` does.
+ * the ticker or `POST /circulation/prune` does. A period moved is kept in
+ * the staff action log, null for ever (`staff_log.settings_changed`).
  * @summary Put Retention
  */
 export const putRetention = async (
@@ -2323,7 +2324,8 @@ export type PutRetentionMutationVariables = { data: RetentionIn };
  * with a 409 carrying `code: retention_unconfirmed` and the `count` it would
  * delete**, until it is sent again with that count as `confirm_count`:
  * `circulation.set_retention`. Setting a period deletes nothing by itself;
- * the ticker or `POST /circulation/prune` does.
+ * the ticker or `POST /circulation/prune` does. A period moved is kept in
+ * the staff action log, null for ever (`staff_log.settings_changed`).
  * @summary Put Retention
  */
 export const usePutRetention = <
@@ -2355,7 +2357,8 @@ export const getPutLoanRuleUrl = () => {
 /**
  * Replace the default loan terms, which every borrower whose category has
  * no terms of its own borrows under. Loans already out keep the due date
- * they were issued with.
+ * they were issued with. Each term moved is kept in the staff action log
+ * with its values, all numbers and dates (`staff_log.settings_changed`).
  * @summary Put Loan Rule
  */
 export const putLoanRule = async (
@@ -2423,7 +2426,8 @@ export type PutLoanRuleMutationVariables = { data: LoanRuleIn };
 /**
  * Replace the default loan terms, which every borrower whose category has
  * no terms of its own borrows under. Loans already out keep the due date
- * they were issued with.
+ * they were issued with. Each term moved is kept in the staff action log
+ * with its values, all numbers and dates (`staff_log.settings_changed`).
  * @summary Put Loan Rule
  */
 export const usePutLoanRule = <
@@ -5685,7 +5689,8 @@ export const getEditDueDateUrl = (loanId: number) => {
  * and one a patron waits for, 409 `wanted`, as a renewal is (Q388). The
  * renewal count and the too soon window do not apply. The late days owed
  * so far are frozen first, as before a renewal, so a later date forgives
- * none of them. Every edit is kept (`lending.redate`).
+ * none of them, and under suspending terms they suspend the patron, as a
+ * late renewal does. Every edit is kept (`lending.redate`).
  * @summary Edit Due Date
  */
 export const editDueDate = async (
@@ -5766,7 +5771,8 @@ export type EditDueDateMutationVariables = { loanId: number; data: DueDateIn };
  * and one a patron waits for, 409 `wanted`, as a renewal is (Q388). The
  * renewal count and the too soon window do not apply. The late days owed
  * so far are frozen first, as before a renewal, so a later date forgives
- * none of them. Every edit is kept (`lending.redate`).
+ * none of them, and under suspending terms they suspend the patron, as a
+ * late renewal does. Every edit is kept (`lending.redate`).
  * @summary Edit Due Date
  */
 export const useEditDueDate = <

@@ -14,6 +14,7 @@ import OpenAthensSection from "./components/OpenAthensSection";
 import OverdueSection from "./components/OverdueSection";
 import ReminderSendersSection from "./components/ReminderSendersSection";
 import ShelfTermsSection from "./components/ShelfTermsSection";
+import StaffLogSection from "./components/StaffLogSection";
 import {
   useCirculation,
   useCirculationStatistics,
@@ -23,6 +24,7 @@ import {
   useOverdueDigest,
   useSenderHealth,
   useShelfTerms,
+  useStaffLog,
 } from "./hooks";
 
 /**
@@ -35,7 +37,8 @@ import {
  * The circulation desk's loan rule and retention follow, as the policy behind
  * the loans those cards chase, then in library mode the terms each patron
  * category borrows under and each collection lends under, then what the loans
- * retention deleted left behind as monthly counts. In library mode, the Readium
+ * retention deleted left behind as monthly counts, and in library mode the
+ * staff action log. In library mode, the Readium
  * LCP servers follow, since a lent ebook's licence is issued through them, and
  * the OpenAthens connector closes the page, which signs patrons in to what the
  * library licenses online.
@@ -104,6 +107,8 @@ export default function LendingSettingsPage() {
             <ShelfTermsSetting />
 
             <CirculationStatisticsSection statistics={statistics} />
+
+            <StaffLogSetting />
 
             <LcpSection lcp={lcp} />
 
@@ -210,4 +215,15 @@ function ShelfTermsSetting() {
   const terms = useShelfTerms(libraryMode);
   if (!libraryMode) return null;
   return <ShelfTermsSection terms={terms} />;
+}
+
+/**
+ * The staff action log, under the terms' gate: it logs patrons and desk due
+ * dates, which a household has none of.
+ */
+function StaffLogSetting() {
+  const libraryMode = useLibraryMode();
+  const log = useStaffLog(libraryMode);
+  if (!libraryMode) return null;
+  return <StaffLogSection log={log} />;
 }

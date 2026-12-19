@@ -6089,7 +6089,7 @@ export const getTrashImportBatchUrl = (batchId: number) => {
  * was here before it and stays.
  *
  * `updated` counts the Books trashed and `unchanged` a copy that is out,
- * which stays for `_trash`'s reason. A Book of the batch already in the trash
+ * which stays for `digital_loans.trash`'s reason. A Book of the batch already in the trash
  * or purged is not counted, nor one another member has made private, which
  * the admin's own shelf leaves out: `skipped` is always 0, since the batch
  * names no ids the caller chose. Repeating the call trashes nothing more.
@@ -6162,7 +6162,7 @@ export type TrashImportBatchMutationVariables = { batchId: number };
  * was here before it and stays.
  *
  * `updated` counts the Books trashed and `unchanged` a copy that is out,
- * which stays for `_trash`'s reason. A Book of the batch already in the trash
+ * which stays for `digital_loans.trash`'s reason. A Book of the batch already in the trash
  * or purged is not counted, nor one another member has made private, which
  * the admin's own shelf leaves out: `skipped` is always 0, since the batch
  * names no ids the caller chose. Repeating the call trashes nothing more.

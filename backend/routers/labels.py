@@ -29,7 +29,7 @@ from sqlalchemy.orm import Session
 import downloads
 import labels
 import settings_store
-from auth import require_admin
+from auth import SettingsAdmin, require_admin
 from dependencies import CurrentUser, DbSession
 from enums import LabelKind, OwnershipStatus, SettingKey
 from models import LABEL_PRINTED_AT, Book, ClassificationSchemeRow, User
@@ -187,7 +187,9 @@ def list_label_stocks(db: DbSession, current_user: CurrentUser) -> list[LabelSto
 
 
 @router.put("/stocks", response_model=list[LabelStockOut])
-def set_label_stocks(payload: LabelStocksIn, db: DbSession, current_user: AdminUser) -> list[LabelStockOut]:
+def set_label_stocks(
+    payload: LabelStocksIn, db: DbSession, current_user: SettingsAdmin
+) -> list[LabelStockOut]:
     """Replace the library's own stocks with these, and answer every stock.
 
     **400**, writing nothing, for a stock `labels.stock_refusals` refuses,
@@ -212,7 +214,7 @@ def list_printer_profiles(db: DbSession, current_user: CurrentUser) -> list[Prin
 
 @router.put("/profiles", response_model=list[PrinterProfileOut])
 def set_printer_profiles(
-    payload: PrinterProfilesIn, db: DbSession, current_user: AdminUser
+    payload: PrinterProfilesIn, db: DbSession, current_user: SettingsAdmin
 ) -> list[PrinterProfileOut]:
     """Replace the library's printer profiles with these, and answer them.
 

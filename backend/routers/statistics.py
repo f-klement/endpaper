@@ -21,7 +21,7 @@ import settings_store
 import snapshots
 import visits
 import yearly_return
-from auth import get_current_user, get_visit_importer, require_admin
+from auth import SettingsAdmin, get_current_user, get_visit_importer, require_admin
 from config import auth_mode
 from dependencies import CurrentUser, DbSession, RowId, library_mode_only
 from enums import AuthMode, StatisticsComparison, StatisticsPeriod, StatisticsTab, Ticker
@@ -618,7 +618,7 @@ def read_counter(db: DbSession) -> StatisticsCounterOut:
 
 
 @router.post("/visits/counter", response_model=StatisticsCounterIssuedOut)
-def issue_counter(db: DbSession, admin: Admin) -> StatisticsCounterIssuedOut:
+def issue_counter(db: DbSession, admin: SettingsAdmin) -> StatisticsCounterIssuedOut:
     """Issue the door counter's token, ending any before it, and answer it **once**.
 
     The counter sends it as a bearer token to `POST /api/statistics/visits/import`,
@@ -639,7 +639,7 @@ def issue_counter(db: DbSession, admin: Admin) -> StatisticsCounterIssuedOut:
 
 
 @router.delete("/visits/counter", response_model=StatisticsCounterOut)
-def revoke_counter(db: DbSession, admin: Admin) -> StatisticsCounterOut:
+def revoke_counter(db: DbSession, admin: SettingsAdmin) -> StatisticsCounterOut:
     """End the door counter's token at once. None in force is no change."""
     auth.revoke_counter_token(db, admin.id)
     return _counter_out(None)

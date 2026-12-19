@@ -20,7 +20,7 @@ import printing
 import slips
 import stations
 from accounts import now
-from auth import get_current_user, require_admin
+from auth import SettingsAdmin, get_current_user, require_admin
 from dependencies import CurrentUser, DbSession, RowId, library_mode_only
 from enums import PaperSize, PrintRole, SlipFormat, SlipLayout
 from models import Printer, PrintRoleLayout, RoleHolder, Station, User
@@ -201,7 +201,7 @@ def set_print_layout(
 
 @router.put("/roles/{role}/timing", response_model=list[PrintRoleOut])
 def set_print_timing(
-    role: PrintRole, payload: PrintTiming, db: DbSession, admin: Admin
+    role: PrintRole, payload: PrintTiming, db: DbSession, admin: SettingsAdmin
 ) -> list[PrintRoleOut]:
     """Time a role's jobs: at once, or in batches with the batch size and the two waits. Admin only.
 

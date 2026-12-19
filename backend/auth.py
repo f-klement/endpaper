@@ -5,7 +5,7 @@ tokens, and the dependencies that resolve the signed in member.
 import hashlib
 import hmac
 import logging
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any, Final, cast
@@ -19,11 +19,12 @@ from sqlalchemy.orm import Session
 
 import logs
 import settings_store
+import staff_log
 import tallies
 from config import auth_mode, secret_key
 from database import get_db
 from enums import AuthMode, SettingKey, StationKind
-from models import Station, User, is_switch_target
+from models import STAFF_FIELD_MAX, Station, User, is_switch_target
 from refusals import refuses
 from shelf import join_station, joined_station
 
@@ -848,3 +849,32 @@ def require_admin(current_user: Annotated[User, Depends(get_current_user)]) -> U
     if not current_user.is_admin:
         raise HTTPException(status_code=403, detail="Admin access required")
     return current_user
+
+
+def settings_admin(
+    request: Request,
+    db: Annotated[Session, Depends(get_db)],
+    admin: Annotated[User, Depends(require_admin)],
+) -> Iterator[User]:
+    """`require_admin` for a route that writes a setting, which the staff action
+    log then keeps (Q406, `staff_log.settings_route`).
+
+    **Taken as `SettingsAdmin`, function scoped**, so the entry is written and
+    committed before the response leaves: a request scoped exit would run after
+    it, and a failed commit there would meet a client already told 200.
+    `tests/test_auth.py::TestEverySettingsRouteIsLogged` refuses a route that
+    writes a setting without it.
+
+    A setting here is a library wide rule: the settings store, the credential
+    key and the catalogue and OPDS server logins it seals, and the loan and
+    fee terms. Patron categories, collections, custom field definitions,
+    vocabularies and an OPDS server itself stay out: they are catalogue and
+    membership configuration, the things a rule names rather than a rule, so a
+    change to them is not logged.
+    """
+    route = f"{request.method} {request.url.path}"[:STAFF_FIELD_MAX]
+    with staff_log.settings_route(db, admin.id, route):
+        yield admin
+
+
+SettingsAdmin = Annotated[User, Depends(settings_admin, scope="function")]
