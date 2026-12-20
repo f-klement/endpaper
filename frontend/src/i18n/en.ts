@@ -2632,7 +2632,9 @@ export const en = {
   "patrons.import.refused.noSurname":
     "That file has no surname column, so no patron in it can be registered.",
   "patrons.import.refused.tooManyRows":
-    "That file holds more patrons than one import takes. Split it and import each part.",
+    "One import takes at most {count} patrons, and that file holds more. Split it and import each part.",
+  "patrons.import.refused.tooLarge":
+    "That file is too large to import. Split it and import each part.",
   // A member at the desk (Q138): the name, the whole card or its last four,
   // never an email or a card prefix, and a row shows the card's tail alone.
   "patrons.desk.explain":
@@ -5911,6 +5913,72 @@ export const en = {
   "mailTexts.refusal.tooLong":
     "It is too long: 200 characters for a subject, 2,000 otherwise.",
   "mailTexts.refusal.other": "This sentence cannot be sent as written.",
+  // A vendor record set's ebook (ticket 896): the book page's notice and the
+  // public record's way in, in place of availability.
+  "book.vendorRecord":
+    "This record is the vendor's: it came with a record set, and the vendor's next load overwrites any edit made here. Readers reach the ebook through its links.",
+  "public.online.badge": "Online",
+  "public.online.read": "Read online",
+  // The vendor record sets page (ticket 896), under the library settings.
+  "recordSets.title": "Vendor record sets",
+  "recordSets.linkHint":
+    "Ebook packages a vendor supplies as MARC records, each loaded, published and withdrawn as one set.",
+  "recordSets.libraryModeOnly":
+    "Record sets are part of library mode. Turn library mode on to load a vendor's records.",
+  "recordSets.couldNotLoad": "The record sets could not be loaded.",
+  "recordSets.homeTitle": "Home",
+  "recordSets.homeLabel": "List the sets' ebooks on Home",
+  "recordSets.homeHint":
+    "Off, Home's unfiltered list leaves them out. The Licensed ebook ownership filter always shows them.",
+  "recordSets.empty": "No record sets yet.",
+  "recordSets.createTitle": "New record set",
+  "recordSets.name": "Name",
+  "recordSets.vendor": "Vendor",
+  "recordSets.create": "Make the set",
+  "recordSets.counts": "On the shelf: {books}. Withdrawn: {withdrawn}.",
+  "recordSets.showBooks": "Show the licensed ebooks",
+  "recordSets.published": "In the public catalogue",
+  "recordSets.publishedHint":
+    "Readers find these ebooks in the published catalogue, with their links and the note below.",
+  "recordSets.sru": "Over SRU",
+  "recordSets.oai": "Over OAI",
+  "recordSets.doorsHint":
+    "SRU and OAI open only while the set is in the public catalogue.",
+  "recordSets.note": "Public note",
+  "recordSets.noteHint":
+    "Shown on each record of the set, such as who may read the ebooks.",
+  "recordSets.loadTitle": "Load records",
+  "recordSets.kind": "What the file holds",
+  "recordSets.kind.full":
+    "The whole set: a record missing from the file is withdrawn",
+  "recordSets.kind.delta":
+    "Changes: new and changed records, and records marked deleted",
+  "recordSets.kind.deletes": "Deletions: every record listed is withdrawn",
+  "recordSets.pickFile": "Choose a MARC file",
+  "recordSets.reading": "Reading the file...",
+  "recordSets.folderFile": "Or a file in the record set folder",
+  "recordSets.folderNone": "Choose a file",
+  "recordSets.preview":
+    "Records: {total}. To add: {add}. To update: {update}. To withdraw: {withdraw}. Refused: {refused}.",
+  "recordSets.load": "Load",
+  "recordSets.loading": "Loading...",
+  "recordSets.progress": "Records applied: {done} of {total}.",
+  "recordSets.progressUncounted": "Records applied: {done}.",
+  "recordSets.unfinished":
+    "The load of {file} stopped after record {position}.",
+  "recordSets.resume": "Carry on loading",
+  "recordSets.lastLoad":
+    "Last load, {file}. Added: {added}. Updated: {updated}. Withdrawn: {withdrawn}. Refused: {refused}.",
+  "recordSets.withdraw": "Withdraw every ebook",
+  "recordSets.withdrawConfirm":
+    "Every ebook of {name} goes to the trash and leaves the catalogue. Loading the same records again brings them back.",
+  "recordSets.withdrawn": "Ebooks withdrawn: {count}.",
+  "recordSets.purge": "Purge the withdrawn ebooks",
+  "recordSets.purgeConfirm":
+    "The withdrawn ebooks of {name} are deleted for good. This cannot be undone.",
+  "recordSets.purged": "Ebooks purged: {count}.",
+  "recordSets.delete": "Delete the set",
+  "recordSets.deleteConfirm": "{name} and its load history are deleted.",
 } as const;
 
 /** Every message key. Adding one here requires a German translation. */

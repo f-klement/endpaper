@@ -22,6 +22,7 @@ import {
   useUpdateSettings,
 } from "../../api/generated/endpoints/settings/settings";
 import type { SettingsOut, SettingsUpdate } from "../../api/generated/model";
+import { useInvalidate } from "../../api/invalidate";
 import { ApiError } from "../../api/mutator";
 import { EVERY_CARD_PLAN } from "../hooks";
 
@@ -40,11 +41,12 @@ export interface UseSettingsResult {
 /** The admin-only settings record, plus a saver that refreshes the flags. */
 export function useSettings(): UseSettingsResult {
   const queryClient = useQueryClient();
+  const invalidate = useInvalidate();
   const query = useGetSettings({ query: { retry: false } });
 
   const mutation = useUpdateSettings({
     mutation: {
-      onSuccess: (updated: SettingsOut) => {
+      onSuccess: (updated: SettingsOut, { data }) => {
         queryClient.setQueryData(getGetSettingsQueryKey(), updated);
         // The flags drive rendering across the whole app (the enrichment
         // button, the Goodreads links), and they are a different endpoint
@@ -55,6 +57,9 @@ export function useSettings(): UseSettingsResult {
         // The valid until switch is here, and turning it on can make a card
         // that fitted too wide, so a cached card plan goes too.
         void queryClient.invalidateQueries({ queryKey: EVERY_CARD_PLAN });
+        // Whether Home lists the vendor record sets decides which Books the
+        // unfiltered list returns, so the cached lists answer the old way.
+        if (data.home_lists_record_sets != null) invalidate.listings();
       },
     },
   });

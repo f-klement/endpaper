@@ -839,17 +839,20 @@ class TestAPatronIsNeverPublic:
 
 #: What a vendor's licensed record carries that a door could leak: a title, an
 #: `856` URL and the vendor's `001`, and the set's name and vendor, which design
-#: section 3 keeps off every door. Nine characters each, for `MARKER`'s reason.
+#: section 3 keeps off every door, and the set's note to readers, which only
+#: the public catalogue's record shows. Nine characters each, for `MARKER`'s
+#: reason.
 VENDOR_TITLE = "ZQVENDRTQ"
 VENDOR_URL = "https://ebooks.example/ZQVENDURQ"
 VENDOR_KEY = "ZQVENDKYQ"
 VENDOR_SET = "ZQVENDSTQ"
 VENDOR_NAME = "ZQVENDNMQ"
+VENDOR_NOTE = "ZQVENDNTQ"
 
 
 def _vendored(db) -> dict[str, int]:
     """A vendor's set, every switch off, holding one licensed ebook record."""
-    record_set = RecordSet(name=VENDOR_SET, vendor=VENDOR_NAME)
+    record_set = RecordSet(name=VENDOR_SET, vendor=VENDOR_NAME, public_note=VENDOR_NOTE)
     db.add(record_set)
     db.flush()
     book = Book(
@@ -883,6 +886,11 @@ SET_DOORS: Final = {
         "oai",
     ),
 }
+
+#: The doors that show a published set's note: the public catalogue's, where
+#: it says how to sign in at the vendor beside the links. The Lectern, SRU and
+#: OAI carry the record without it.
+NOTE_DOORS: Final = frozenset({"catalogue search", "catalogue record"})
 
 #: `(published, sru, oai)`, every combination `ck_record_sets_doors_nested` admits.
 SET_SWITCHES: Final = [
@@ -920,7 +928,7 @@ class TestARecordSetsBookLeavesExactlyWhereItsSwitchesAre:
 
     @pytest.mark.parametrize("switches", SET_SWITCHES)
     @pytest.mark.parametrize("door", SET_DOORS)
-    def test_the_title_and_link_leave_where_the_switch_is_on_and_the_key_never(
+    def test_the_title_link_and_note_leave_where_the_switch_is_on_and_the_key_never(
         self, client, db, member, switches, door
     ):
         vendored = _vendored_behind(db, switches)
@@ -932,6 +940,7 @@ class TestARecordSetsBookLeavesExactlyWhereItsSwitchesAre:
         sent = response.text
         assert (VENDOR_TITLE in sent, VENDOR_URL in sent) == (open_, open_), response.text
         assert (VENDOR_KEY in sent, VENDOR_SET in sent, VENDOR_NAME in sent) == (False, False, False)
+        assert (VENDOR_NOTE in sent) == (open_ and door in NOTE_DOORS), response.text
 
     @pytest.mark.parametrize("switches", SET_SWITCHES)
     def test_list_identifiers_names_the_book_only_where_oai_is_open(self, client, db, member, switches):

@@ -638,6 +638,9 @@ class SettingsOut(BaseModel):
     #: Whether the public catalogue lists its newest titles, as stored. On until
     #: an admin turns it off (owner, Q385); it also needs the catalogue published.
     public_new_arrivals_enabled: bool = True
+    #: Whether Home lists a record set's licensed Books without the `licensed`
+    #: ownership filter. Off until an admin turns it on (owner, Q383).
+    home_lists_record_sets: bool = False
     #: Whether a library card prints the patron's registration end date, when
     #: their record has one. Off until an admin turns it on (owner, Q57).
     card_shows_valid_until: bool = False
@@ -926,6 +929,8 @@ class SettingsUpdate(BaseModel):
     #: Whether the public catalogue lists its newest titles. Stored whatever
     #: the publish state.
     public_new_arrivals_enabled: bool | None = None
+    #: Whether Home lists a record set's Books without the licensed filter.
+    home_lists_record_sets: bool | None = None
     #: Whether a library card prints the patron's registration end date.
     card_shows_valid_until: bool | None = None
     #: The automatic print jobs. See `SettingsOut`.

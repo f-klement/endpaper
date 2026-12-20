@@ -573,6 +573,10 @@ class BookFilters:
     #: Owned copies nobody has confirmed a label of this kind printed for:
     #: the selection that ends a cataloguing session in one print job.
     no_label: LabelKind | None = None
+    #: Leave out a vendor record set's licensed Books: Home's default listing
+    #: while the admin keeps them off it (owner Q383). `routers/books.list_books`
+    #: sets it, and never beside an ownership filter, which asks for itself.
+    without_record_sets: bool = False
     #: Only the titles with a copy in now: see `Shelf._with_a_copy_in`.
     copy_in: bool = False
 
@@ -1225,7 +1229,7 @@ class Shelf:
             shelf = shelf.where(Book.language.in_(filters.language))
         if filters.unfiled:
             shelf = shelf.where(Book.collection_id.is_(None))
-        shelf = shelf._narrowed_by_origin(filters.origin)
+        shelf = shelf._narrowed_by_origin(filters)
         if filters.no_label is not None:
             # Owned only: the label doors refuse every other copy (`labels.layout`),
             # so a wanted book listed here could never leave the list. An owned copy
@@ -1274,13 +1278,15 @@ class Shelf:
                 shelf = shelf.where(column == value)
         return shelf
 
-    def _narrowed_by_origin(self, origin: BookOrigin | None) -> Shelf:
-        """Narrowed to the harvested or the hand added Books, or not at all."""
-        if origin is BookOrigin.HARVESTED:
-            return self.where(Book.harvest_id.is_not(None))
-        if origin is BookOrigin.ADDED:
-            return self.where(Book.harvest_id.is_(None))
-        return self
+    def _narrowed_by_origin(self, filters: BookFilters) -> Shelf:
+        """Narrowed to the harvested or the hand added Books, or not at all, and
+        without a record set's Books where asked."""
+        shelf = self.where(Book.record_set_id.is_(None)) if filters.without_record_sets else self
+        if filters.origin is BookOrigin.HARVESTED:
+            return shelf.where(Book.harvest_id.is_not(None))
+        if filters.origin is BookOrigin.ADDED:
+            return shelf.where(Book.harvest_id.is_(None))
+        return shelf
 
     def _searching(self, text: str) -> Shelf:
         """Narrowed to the Books whose title, author, ISBN or contents note

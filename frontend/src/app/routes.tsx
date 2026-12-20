@@ -107,6 +107,9 @@ const MailTextsSettingsPage = settingsScreen(
 const PublicCatalogueSettingsPage = settingsScreen(
   (screens) => screens.PublicCatalogueSettingsPage,
 );
+const RecordSetsSettingsPage = settingsScreen(
+  (screens) => screens.RecordSetsSettingsPage,
+);
 const WelcomeSettingsPage = settingsScreen(
   (screens) => screens.WelcomeSettingsPage,
 );
@@ -293,6 +296,10 @@ export default function AppRoutes({ user, mode, onSignIn }: AppRoutesProps) {
         />
         <Route path="/settings/catalogue" element={<CatalogueSettingsPage />} />
         <Route path="/settings/library" element={<LibrarySettingsPage />} />
+        <Route
+          path="/settings/library/record-sets"
+          element={<RecordSetsSettingsPage />}
+        />
         <Route
           path="/settings/public"
           element={<PublicCatalogueSettingsPage />}

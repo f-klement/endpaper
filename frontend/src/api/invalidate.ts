@@ -71,6 +71,7 @@ import {
   getCountPickupsQueryKey,
   getListPickupsQueryKey,
 } from "./generated/endpoints/pickups/pickups";
+import { getListRecordSetsQueryKey } from "./generated/endpoints/record-sets/record-sets";
 import { getGetStatsQueryKey } from "./generated/endpoints/stats/stats";
 import { getReadWeedingQueryKey } from "./generated/endpoints/statistics/statistics";
 
@@ -183,6 +184,9 @@ const LIBRARY_WIDE: ReadonlySet<unknown> = new Set([
   // still on the shelf, so trashing or restoring a book moves it, and an
   // import adds a row.
   getImportBatchesQueryKey()[0],
+  // The vendor record sets. Each row counts its Books and its withdrawn ones,
+  // so a load, a withdraw, a trash or a restore of a set Book moves it.
+  getListRecordSetsQueryKey()[0],
 ]);
 
 /**

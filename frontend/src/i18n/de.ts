@@ -2515,7 +2515,9 @@ export const de: Messages = {
   "patrons.import.refused.noSurname":
     "Die Datei hat keine Spalte für den Nachnamen, daher kann niemand daraus angemeldet werden.",
   "patrons.import.refused.tooManyRows":
-    "Die Datei enthält mehr Benutzer:innen, als ein Import aufnimmt. Bitte teilen und jeden Teil einzeln importieren.",
+    "Ein Import nimmt höchstens {count} Benutzer:innen auf, und die Datei enthält mehr. Bitte teilen und jeden Teil einzeln importieren.",
+  "patrons.import.refused.tooLarge":
+    "Die Datei ist zu groß für einen Import. Bitte teilen und jeden Teil einzeln importieren.",
   "patrons.desk.explain":
     "Benutzer:innen am Schalter finden: über den Namen, die ganze Ausweisnummer oder deren letzte vier Zeichen.",
   "patrons.desk.searchPlaceholder": "Name oder Ausweisnummer",
@@ -5705,4 +5707,69 @@ export const de: Messages = {
   "mailTexts.refusal.tooLong":
     "Der Satz ist zu lang: 200 Zeichen für einen Betreff, sonst 2.000.",
   "mailTexts.refusal.other": "Dieser Satz kann so nicht versendet werden.",
+  "book.vendorRecord":
+    "Dieser Datensatz gehört dem Anbieter: Er kam mit einem Datensatzpaket, und die nächste Lieferung des Anbieters überschreibt jede Änderung hier. Leser erreichen das E-Book über seine Links.",
+  "public.online.badge": "Online",
+  "public.online.read": "Online lesen",
+  "recordSets.title": "Datensatzpakete von Anbietern",
+  "recordSets.linkHint":
+    "E-Book-Pakete, die ein Anbieter als MARC-Datensätze liefert, jedes als ein Paket geladen, veröffentlicht und zurückgezogen.",
+  "recordSets.libraryModeOnly":
+    "Datensatzpakete gehören zum Bibliotheksmodus. Erst im Bibliotheksmodus lassen sich die Datensätze eines Anbieters laden.",
+  "recordSets.couldNotLoad":
+    "Die Datensatzpakete konnten nicht geladen werden.",
+  "recordSets.homeTitle": "Startseite",
+  "recordSets.homeLabel": "E-Books der Pakete auf der Startseite zeigen",
+  "recordSets.homeHint":
+    "Ausgeschaltet lässt die ungefilterte Liste der Startseite sie weg. Der Besitzfilter „Lizenziertes E-Book“ zeigt sie immer.",
+  "recordSets.empty": "Noch keine Datensatzpakete.",
+  "recordSets.createTitle": "Neues Datensatzpaket",
+  "recordSets.name": "Name",
+  "recordSets.vendor": "Anbieter",
+  "recordSets.create": "Paket anlegen",
+  "recordSets.counts": "Im Bestand: {books}. Zurückgezogen: {withdrawn}.",
+  "recordSets.showBooks": "Lizenzierte E-Books zeigen",
+  "recordSets.published": "Im öffentlichen Katalog",
+  "recordSets.publishedHint":
+    "Leser finden diese E-Books samt Links und dem Hinweis unten im veröffentlichten Katalog.",
+  "recordSets.sru": "Über SRU",
+  "recordSets.oai": "Über OAI",
+  "recordSets.doorsHint":
+    "SRU und OAI sind nur offen, solange das Paket im öffentlichen Katalog steht.",
+  "recordSets.note": "Öffentlicher Hinweis",
+  "recordSets.noteHint":
+    "Steht bei jedem Datensatz des Pakets, etwa wer die E-Books lesen darf.",
+  "recordSets.loadTitle": "Datensätze laden",
+  "recordSets.kind": "Was die Datei enthält",
+  "recordSets.kind.full":
+    "Das ganze Paket: Ein Datensatz, der in der Datei fehlt, wird zurückgezogen",
+  "recordSets.kind.delta":
+    "Änderungen: neue und geänderte Datensätze sowie als gelöscht markierte",
+  "recordSets.kind.deletes":
+    "Löschungen: Jeder aufgeführte Datensatz wird zurückgezogen",
+  "recordSets.pickFile": "MARC-Datei wählen",
+  "recordSets.reading": "Datei wird gelesen...",
+  "recordSets.folderFile": "Oder eine Datei im Paketordner",
+  "recordSets.folderNone": "Datei wählen",
+  "recordSets.preview":
+    "Datensätze: {total}. Neu: {add}. Zu aktualisieren: {update}. Zurückzuziehen: {withdraw}. Abgelehnt: {refused}.",
+  "recordSets.load": "Laden",
+  "recordSets.loading": "Wird geladen...",
+  "recordSets.progress": "Übernommene Datensätze: {done} von {total}.",
+  "recordSets.progressUncounted": "Übernommene Datensätze: {done}.",
+  "recordSets.unfinished":
+    "Das Laden von {file} hat nach Datensatz {position} angehalten.",
+  "recordSets.resume": "Weiterladen",
+  "recordSets.lastLoad":
+    "Zuletzt geladen, {file}. Neu: {added}. Aktualisiert: {updated}. Zurückgezogen: {withdrawn}. Abgelehnt: {refused}.",
+  "recordSets.withdraw": "Alle E-Books zurückziehen",
+  "recordSets.withdrawConfirm":
+    "Alle E-Books von {name} kommen in den Papierkorb und verlassen den Katalog. Dieselben Datensätze erneut geladen holen sie zurück.",
+  "recordSets.withdrawn": "Zurückgezogene E-Books: {count}.",
+  "recordSets.purge": "Zurückgezogene E-Books endgültig löschen",
+  "recordSets.purgeConfirm":
+    "Die zurückgezogenen E-Books von {name} werden endgültig gelöscht. Das lässt sich nicht rückgängig machen.",
+  "recordSets.purged": "Endgültig gelöschte E-Books: {count}.",
+  "recordSets.delete": "Paket löschen",
+  "recordSets.deleteConfirm": "{name} und sein Ladeverlauf werden gelöscht.",
 };

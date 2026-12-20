@@ -36,6 +36,7 @@ from models import (
     Patron,
     ReadingProgress,
     Receipt,
+    RecordSet,
     RefusedRequest,
     Tag,
     User,
@@ -708,7 +709,8 @@ def books_to_catalogue_out(books: Outbound, db: Session, *, shows_location: bool
     so the internet and the building name the same places for one row. Which
     copies are held is `shelf.held_copies_of`, so a private, withdrawn or not
     owned copy keeps its shelf mark off the internet as it does off the
-    station. One statement for the page.
+    station. One statement for the page, and one more for a page holding a
+    record set's Book, for its set's note.
     """
     records = [public.model_dump() for public in books_to_public_out(books)]
     if not shows_location:
@@ -716,16 +718,31 @@ def books_to_catalogue_out(books: Outbound, db: Session, *, shows_location: bool
     copies = held_copies_of(db, {book.instance_id for book in books})
     places = _places_by_title(copies)
     marks = _call_numbers_by_title(copies)
+    notes = _record_set_notes(db, {book.record_set_id for book in books} - {None})
     return [
         LibraryBookOut.model_validate(
             {
                 **record,
                 "locations": places.get(book.instance_id, []),
                 "call_numbers": marks.get(book.instance_id, []),
+                "online_only": book.record_set_id is not None,
+                "online_note": notes.get(book.record_set_id),
             }
         )
         for book, record in zip(books, records, strict=True)
     ]
+
+
+def _record_set_notes(db: Session, record_set_ids: set[int | None]) -> dict[int | None, str | None]:
+    """Each of these record sets' note to readers, by id: none asked, no statement.
+
+    The Books came through the public shelf, which holds a set's Book only while
+    its set is published, so no unpublished set's note is read here.
+    """
+    if not record_set_ids:
+        return {}
+    rows = db.execute(select(RecordSet.id, RecordSet.public_note).where(RecordSet.id.in_(record_set_ids)))
+    return {row.id: row.public_note for row in rows}
 
 
 def books_to_visit_out(books: Outbound, db: Session) -> list[VisitBookOut]:

@@ -2030,6 +2030,16 @@ class TestASetFileIsReadFromAMark:
 
         assert (marks.total, read, len(converter.charsets)) == (4, [4, 2, 0], 6)
 
+    def test_a_carriage_return_in_a_field_reads_from_the_spool_as_from_the_file(self):
+        stream = a_set_file(a_set_record("1", title="Line&#13;Break"))
+        spool = io.BytesIO()
+        marks = marc.mark_set_records(stream, spool, 3)
+
+        (record,) = self._from(spool, marks, marks.offsets[0])
+
+        assert record is not None
+        assert [node.text for node in record.iter(f"{{{MARCXML}}}subfield")] == ["Line\rBreak"]
+
     def test_a_marked_file_is_refused_as_its_count_refuses_it(self):
         with pytest.raises(marc.MarcError, match="no MARC records"):
             marc.mark_set_records(io.BytesIO(b"<collection><record/></collection>"), io.BytesIO(), 3)
@@ -2083,6 +2093,15 @@ class TestAMarcxmlSetFileIsRefusedAsAnUploadIs:
     def test_a_file_in_utf16_is_refused(self):
         content = f'<collection xmlns="{MARCXML}">{a_set_record("1")}</collection>'.encode("utf-16")
         with pytest.raises(marc.MarcError, match="UTF-8"):
+            marc.count_set_records(io.BytesIO(content))
+
+    def test_a_doctype_in_an_encoding_the_byte_scan_cannot_read_is_refused(self):
+        """The scan is exact only for encodings that write markup as ASCII does; an EBCDIC
+        doctype passes it, so the parser must refuse the encoding before it reads one."""
+        doctype = '<!DOCTYPE collection [<!ENTITY e "x">]>'
+        body = f'{doctype}<collection xmlns="{MARCXML}">{a_set_record("&e;")}</collection>'
+        content = b'<?xml version="1.0" encoding="cp037"?>' + body.encode("cp037")
+        with pytest.raises(marc.MarcError, match="not XML this reader can take"):
             marc.count_set_records(io.BytesIO(content))
 
     def test_a_file_that_is_neither_format_is_refused_naming_both(self):

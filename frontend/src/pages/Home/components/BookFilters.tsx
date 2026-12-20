@@ -16,6 +16,7 @@ import ClassificationPicker from "./ClassificationPicker";
 import type { BookFilters as Filters } from "../types";
 import {
   FORMAT_FILTERS,
+  LICENSED_FILTER,
   LENDING_FILTERS,
   NO_LABEL_FILTERS,
   ORIGIN_FILTERS,
@@ -41,7 +42,10 @@ interface BookFiltersProps {
    * file before it is one anywhere else.
    */
   onFilterChange: (patch: Partial<Filters>) => void;
-  /** Whether to draw the origin select: library mode, where harvests exist. */
+  /**
+   * Whether to draw the origin select and the licensed pill: library mode,
+   * where harvests and record sets exist.
+   */
   offersOrigin: boolean;
   locations: LocationOut[];
   collections: CollectionOut[];
@@ -243,8 +247,15 @@ function StatusStrip({
  * status are independent, and mixing them into one strip would suggest
  * picking one clears the other.
  */
-function OwnershipStrip({ filters, onFilterChange }: FilterControlProps) {
+function OwnershipStrip({
+  filters,
+  onFilterChange,
+  offersLicensed,
+}: FilterControlProps & { offersLicensed: boolean }) {
   const { t } = useTranslation();
+  const options = offersLicensed
+    ? [...OWNERSHIP_FILTERS, LICENSED_FILTER]
+    : OWNERSHIP_FILTERS;
   return (
     <div
       className="flex items-center gap-2 mt-2 overflow-x-auto pb-1"
@@ -254,7 +265,7 @@ function OwnershipStrip({ filters, onFilterChange }: FilterControlProps) {
       <span className="shrink-0 text-xs text-paper-600 dark:text-paper-400">
         {t("ownership.label")}
       </span>
-      {OWNERSHIP_FILTERS.map((option) => (
+      {options.map((option) => (
         <button
           key={option.label}
           onClick={() => onFilterChange({ ownership: option.value })}
@@ -490,7 +501,11 @@ export default function BookFilters({
         onFilterChange={onFilterChange}
         view={view}
       />
-      <OwnershipStrip filters={filters} onFilterChange={onFilterChange} />
+      <OwnershipStrip
+        filters={filters}
+        onFilterChange={onFilterChange}
+        offersLicensed={offersOrigin}
+      />
       <CopyFilters filters={filters} onFilterChange={onFilterChange} />
       <CollectionFilter
         filters={filters}

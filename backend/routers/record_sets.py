@@ -201,6 +201,17 @@ def update_record_set(
     return _one_out(db, current_user.id, record_set)
 
 
+@router.delete(
+    "/{record_set_id}", status_code=status.HTTP_204_NO_CONTENT, summary="Delete an emptied record set"
+)
+def delete_record_set(record_set: TheRecordSet, db: DbSession, current_user: CurrentUser) -> None:
+    """The set and its loads go. 409 `set_has_books` while a Book of it is on the shelf or
+    in the trash: withdraw the set and purge its withdrawn first. 409 `load_running` while
+    a load of it runs."""
+    with _answered():
+        record_sets.delete(db, current_user.id, record_set)
+
+
 @router.get("/{record_set_id}/loads", response_model=list[RecordSetLoadOut], summary="A record set's loads")
 def list_record_set_loads(record_set: TheRecordSet, db: DbSession) -> list[RecordSetLoad]:
     """Newest first: the first is the one `continue` may carry on, when it is unfinished."""
@@ -258,8 +269,10 @@ def start_record_set_load(
     An upload up to 256 MiB, or a file in the folder; at most 250,000 records, counted
     before anything is written, so a file past either cap is refused, never cut short
     (owner Q329). 409 `load_running` while a step of the set runs, and 409 `file_changed`
-    where the file changes under the first step after it was counted. Starting a load closes
-    one of the set left cut short; a full one so closed withdraws nothing it left out.
+    where the file changes under the first step after it was counted. Where that step was the
+    last of a full load from the folder, the load is closed and the file must be loaded again.
+    Starting a load closes one of the set left cut short; a full one so closed withdraws
+    nothing it left out.
     """
     import_limiter.check(current_user.username)
     source = _source(file, folder_file)
@@ -279,7 +292,9 @@ def continue_record_set_load(
     """The load's next step, from where the last stopped, after a restart too (owner Q382).
 
     409 `not_resumable` for a finished load or one another load has followed, and 409
-    `file_changed` where the file is not the one the load started on.
+    `file_changed` where the file is not the one the load started on: the load stays
+    resumable once the file is restored, unless it changed under the last step of a full load
+    from the folder, which closes it.
     """
     load = db.get(RecordSetLoad, load_id)
     if load is None or load.record_set_id != record_set.id:

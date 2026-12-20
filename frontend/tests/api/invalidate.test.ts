@@ -597,9 +597,9 @@ const KEYS: Record<string, readonly unknown[]> = {
   listPurchaseSuggestions:
     purchaseSuggestions.getListPurchaseSuggestionsQueryKey(),
   // A library's vendor record sets, one set's loads, and the files in the
-  // record set folder, admin only. Under `/api/record-sets`, so a catalogue
-  // write leaves them; no page reads them yet, and the screen that will is
-  // where their writes are placed.
+  // record set folder, admin only. The set list is catalogue, since each row
+  // counts Books; the loads and the folder are under `/api/record-sets` and a
+  // book write leaves them, as the record sets page drops its own loads.
   listRecordSets: recordSets.getListRecordSetsQueryKey(),
   listRecordSetLoads: recordSets.getListRecordSetLoadsQueryKey(1),
   recordSetFolder: recordSets.getRecordSetFolderQueryKey(),
@@ -714,6 +714,8 @@ describe("the catalogue is everything derived from the books table", () => {
       // The overdue page's list (#102), beside the count it is the detail of.
       "listOverdue",
       "listQuotes",
+      // Each set counts its Books and its withdrawn ones.
+      "listRecordSets",
       "listSeries",
       "listTags",
       "listTrash",

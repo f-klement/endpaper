@@ -2057,10 +2057,14 @@ class BulkResult(BaseModel):
 
 
 class PurgeResult(BaseModel):
-    """How many Books emptying the trash destroyed: those in it the caller
-    added. Another member's trashed Book is left in place and not counted."""
+    """How many Books one step of emptying the trash, or of purging a set's withdrawn,
+    destroyed: those in it the caller added, and for an admin those nobody added. Another
+    member's trashed Book is left in place and not counted. Stepped, as a set load is,
+    since a withdrawn set can fill the trash with up to 250,000 Books."""
 
     purged: int = Field(ge=0)
+    #: True where the step stopped at its time budget with Books it may destroy left: call it again.
+    truncated: bool
 
 
 class PrivacyUpdate(BaseModel):

@@ -226,13 +226,20 @@ _TERMS_WRITERS: Final = frozenset(
 #: The routes that reach a writer above and write no setting: an OPDS server
 #: is catalogue configuration, not logged (`staff_log`), and editing its
 #: address or removing it forgets its login with it. Its login routes are not
-#: here: a login is a credential, logged by its request.
+#: here: a login is a credential, logged by its request. **Let off only for
+#: that forget**: a route here is still held to the rule when it reaches a
+#: writer by any other path.
 _CATALOGUE_CONFIGURATION: Final = frozenset(
     {
         ("routers.opds", "edit_server"),
         ("routers.opds", "remove_server"),
     }
 )
+
+#: The one writer the routes above may reach unlogged. It is taken out of the
+#: call graph whole, so a setting write placed in its own body would leave both
+#: routes above let off too.
+_FORGETS_A_LOGIN: Final = ("credentials", "forget")
 
 #: The methods that write nothing.
 _READS: Final = frozenset({"GET", "HEAD"})
@@ -294,16 +301,17 @@ def _references(
     return named
 
 
-def _settings_writers() -> set[tuple[str, str]]:
+def _settings_writers(without: tuple[str, str] | None = None) -> set[tuple[str, str]]:
     """Every backend function that writes a setting, directly or through
     another: a call graph over the modules, by the names they import.
 
     **`settings_store` is left out of the graph**: its own writers of a
     record (`record_beat`, `bump_token_epoch`) are the app keeping books, and
     its public `set_` and `swap_` writers are the roots, by the key they write.
+    `without` is a writer taken out of the graph, so what reaches only it is not one.
     """
     graph: dict[tuple[str, str], set[tuple[str, str]]] = {}
-    writers = set(_TERMS_WRITERS)
+    writers = {writer for writer in _TERMS_WRITERS if writer != without}
     for path in [*_BACKEND.glob("*.py"), *_BACKEND.glob("routers/*.py")]:
         module = _module_name(path)
         if module == "settings_store":
@@ -311,7 +319,7 @@ def _settings_writers() -> set[tuple[str, str]]:
         tree = ast.parse(path.read_text())
         modules, functions = _imports(tree)
         for node in tree.body:
-            if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+            if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef) and (module, node.name) != without:
                 graph[(module, node.name)] = _references(node, module, modules, functions)
                 calls = (call for call in ast.walk(node) if isinstance(call, ast.Call))
                 if any(_settings_write(call, modules) for call in calls):
@@ -335,14 +343,15 @@ class TestEverySettingsRouteIsLogged:
         a new route is refused the day it is added. Measured: with
         `SettingsAdmin` taken off `set_fee_settings`, this
         names it."""
-        writers = _settings_writers()
+        let_off = _CATALOGUE_CONFIGURATION - _settings_writers(without=_FORGETS_A_LOGIN)
+        held = _settings_writers() - let_off
         unlogged = set()
         for context in iter_route_contexts(main.app.routes):
             route = context.original_route
             if not isinstance(route, APIRoute) or set(context.methods or route.methods or ()) <= _READS:
                 continue
             handler = (route.endpoint.__module__, route.endpoint.__name__)
-            if handler in writers - _CATALOGUE_CONFIGURATION and not _takes_settings_admin(context.dependant):
+            if handler in held and not _takes_settings_admin(context.dependant):
                 unlogged.add(route.endpoint.__name__)
         left = sorted(unlogged)
         assert not left, f"Settings routes the staff action log misses: {', '.join(left)}"
@@ -354,3 +363,7 @@ class TestEverySettingsRouteIsLogged:
         assert {("routers.loans", "put_cell_terms"), ("routers.fees", "remove_card_rule")} <= writers
         keyed = {("routers.settings", "forget_credential_key"), ("routers.settings", "set_source_credential")}
         assert keyed | {("routers.opds", "forget_server_credential")} <= writers
+
+    def test_the_catalogue_routes_let_off_still_forget_a_login(self):
+        """A let off that no longer reaches its forget is a stale exception."""
+        assert _settings_writers() >= _CATALOGUE_CONFIGURATION

@@ -39,6 +39,7 @@ export interface SettingsOut {
    * @maximum 365
    */
   hold_pause_max_days?: number;
+  home_lists_record_sets?: boolean;
   lcp_password_preview?: string;
   library_mode?: boolean;
   library_web_address?: string;

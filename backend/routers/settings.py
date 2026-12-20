@@ -131,6 +131,9 @@ _STORED_BOOL: Final[dict[str, SettingKey]] = {
     "public_new_arrivals_enabled": SettingKey.PUBLIC_NEW_ARRIVALS_ENABLED,
     # The library page's vocabulary offer, put away for the installation.
     "vocabulary_offer_dismissed": SettingKey.VOCABULARY_OFFER_DISMISSED,
+    # Whether Home lists set Books without the licensed filter. Library mode or
+    # not: no set Book exists outside it, so the switch is inert there.
+    "home_lists_record_sets": SettingKey.HOME_LISTS_RECORD_SETS,
     # Whether a book's heading field offers headings from the local vocabulary
     # copies. Stored whatever library mode says: `settings_store.headings_from_vocabulary`
     # reads both.
@@ -200,6 +203,12 @@ _SENDER_BOOL: Final[dict[str, SettingKey]] = {
 #: patron's own, and the service digest to `overdue_mail_to`. An archive that
 #: switches the mode on is otherwise chasing nobody without being told.
 _LIBRARY_MODE_NOTICES: Final = (SettingKey.OVERDUE_PATRON_MAIL_ENABLED, SettingKey.OVERDUE_MAIL_ENABLED)
+
+#: Their fields, which a request sending `library_mode` can move unsent, so the
+#: staff action log compares them too (`_log_the_settings`).
+_LIBRARY_MODE_NOTICE_FIELDS: Final = frozenset(
+    field for field, key in _SENDER_BOOL.items() if key in _LIBRARY_MODE_NOTICES
+)
 
 
 def _store(db: DbSession, key: SettingKey, value: str | dict[str, Any]) -> None:
@@ -427,6 +436,7 @@ def _read_settings(db: DbSession) -> SettingsOut:
         print_overdue_notices=settings_store.get_bool(db, SettingKey.PRINT_OVERDUE_NOTICES),
         accounts_open_to_outsiders=settings_store.accounts_are_open_to_outsiders(db),
         vocabulary_offer_dismissed=settings_store.get_bool(db, SettingKey.VOCABULARY_OFFER_DISMISSED),
+        home_lists_record_sets=settings_store.get_bool(db, SettingKey.HOME_LISTS_RECORD_SETS),
         headings_from_vocabulary=settings_store.get_bool(db, SettingKey.HEADINGS_FROM_VOCABULARY),
         purchase_suggestions_enabled=settings_store.get_bool(db, SettingKey.PURCHASE_SUGGESTIONS_ENABLED),
         patron_lifecycle_enabled=settings_store.get_bool(db, SettingKey.PATRON_LIFECYCLE_ENABLED),
@@ -890,22 +900,35 @@ def update_settings(
         _write_table(db, payload, _STORED_DAYS, str)
         _write_table(db, payload, _STORED_ADDRESSES, str)
         _write_table(db, payload, _SENDER_BOOL, _flag)
-    except HTTPException:
+    except Exception:
         # Each write above committed its own row, so a refusal met part way
-        # (the Google key pinned, a secret with no key to seal it) leaves the
-        # rows before it written: they are logged before the refusal leaves.
-        _log_the_settings(db, payload, before, current_user.id, refused=True)
+        # (the Google key pinned, a secret with no key to seal it) or any other
+        # raise (two key sources disagreeing) leaves the rows before it written:
+        # they are logged, and the lookup cache they may stale dropped, before
+        # it leaves. The rollback drops only the write that raised.
+        db.rollback()
+        _settle(db, payload, before, current_user.id, refused=True)
         raise
 
+    return _settle(db, payload, before, current_user.id, refused=False)
+
+
+def _settle(
+    db: DbSession, payload: SettingsUpdate, before: dict[str, Any], by_user_id: int, *, refused: bool
+) -> SettingsOut:
+    """Drop the lookup cache if the save could change what is asked, then log it."""
     if _asks_other_catalogues(payload):
         metadata.clear_cache()
-
-    return _log_the_settings(db, payload, before, current_user.id, refused=False)
+    return _log_the_settings(db, payload, before, by_user_id, refused=refused)
 
 
 #: What a field sent reads as before the write where the admin view shows no
 #: value for it, a secret: never equal to what it reads after, so it is logged.
 _UNSHOWN: Final = object()
+
+#: The fields `SettingsUpdate` carries that are not settings, so never logged:
+#: the count a lifecycle change was confirmed with is read once, never stored.
+_NOT_A_SETTING: Final = frozenset({"patron_lifecycle_confirm_count"})
 
 
 def _log_the_settings(
@@ -918,25 +941,48 @@ def _log_the_settings(
     sent, since what it held cannot be compared, **unless the request was
     `refused`**: every refusal that can follow a secret's write runs before the
     first write (`_refuse_the_pinned`), and a secret refused for want of a key
-    is the first one with a value, so a refused request sealed none. A secret
-    cleared ahead of that refusal is the one write it leaves unlogged. Commits here
-    because every write before it committed its own row
-    (`settings_store.set_value`).
+    is the first one with a value, so a refused request sealed none. There a
+    secret is compared by whether one is stored (`has_<field>`), which a clear
+    met ahead of the refusal moves. A request sending `library_mode` also
+    compares the notices its first switch on turns on unsent
+    (`_default_notices_on`). Commits here because every write before it
+    committed its own row (`settings_store.set_value`).
     """
     out = _read_settings(db)
     after = out.model_dump()
-    sent = payload.model_fields_set
-    unshown = None if refused else _UNSHOWN
+    fields = set(payload.model_fields_set)
+    if "library_mode" in fields:
+        fields |= _LIBRARY_MODE_NOTICE_FIELDS
     staff_log.settings_changed(
         db,
-        {field: before.get(field, unshown) for field in sent},
-        {field: after.get(field) for field in sent},
+        {field: _as_logged(before, field, unshown=None if refused else _UNSHOWN) for field in fields},
+        {field: _as_logged(after, field) for field in fields},
         by_user_id,
         datetime.now(UTC).replace(tzinfo=None),
         with_values=False,
     )
     db.commit()
     return out
+
+
+def _as_logged(view: dict[str, Any], field: str, *, unshown: object = None) -> object:
+    """What `field` reads as in the admin `view`, for the log to compare.
+
+    A secret is not in the view, but whether one is stored is (`has_<field>`):
+    it reads as that, or as `unshown` where one is given. A field in
+    `_NOT_A_SETTING` reads as None on both sides, so it is never logged. Any
+    other field the view names neither way, a rename or a field shown nowhere,
+    reads as a new object, equal to nothing, so it is logged whenever sent:
+    reading it as None would drop it from the log with every test green.
+    """
+    if field in view:
+        return view[field]
+    if field in _NOT_A_SETTING:
+        return None
+    stored = f"has_{field}"
+    if stored not in view:
+        return object()
+    return view[stored] if unshown is None else unshown
 
 
 # ── The encryption key, and the credentials it protects ───────────────────────
@@ -952,7 +998,8 @@ def _log_the_settings(
 # **Every write here is in the staff action log by its request** (Q406,
 # `SettingsAdmin`), never by the phrase or a login. The key is kept outside the
 # database, so the three key routes tell the seam a write it cannot see happened
-# (`staff_log.moved_outside`).
+# (`staff_log.moved_outside`), the moment the key moves: a raise after it still
+# leaves the key moved, and the seam logs it then too.
 #
 # Not rate limited, deliberately, unlike `/auth/login` beside them. Every route
 # here is admin only, and the one that takes a secret takes a 24 word phrase:
@@ -1037,10 +1084,10 @@ def create_credential_key(
         phrase, _ = credentials.generate_key(db)
     except credentials.KeyConfigurationError as refusal:
         raise HTTPException(status_code=409, detail=str(refusal)) from None
+    staff_log.moved_outside(db)
     # A secret written before there was a key is sealed now there is one.
     settings_store.seal_plaintext_secrets(db)
     logger.info("Made an encryption key", extra=logs.event("credential_key.created"))
-    staff_log.moved_outside(db)
     return RecoveryPhraseOut(phrase=phrase)
 
 
@@ -1071,10 +1118,10 @@ def restore_credential_key(
         raise HTTPException(status_code=400, detail=str(refusal)) from None
     except credentials.KeyConfigurationError as refusal:
         raise HTTPException(status_code=409, detail=str(refusal)) from None
+    staff_log.moved_outside(db)
     # As `POST` does: a secret written before there was a key is sealed now.
     settings_store.seal_plaintext_secrets(db)
     logger.info("Restored the encryption key", extra=logs.event("credential_key.restored"))
-    staff_log.moved_outside(db)
     return _read_credential_key(db)
 
 
@@ -1107,8 +1154,8 @@ def forget_credential_key(
         credentials.forget_key()
     except credentials.KeyConfigurationError as refusal:
         raise HTTPException(status_code=409, detail=str(refusal)) from None
-    logger.info("Forgot the encryption key", extra=logs.event("credential_key.forgotten"))
     staff_log.moved_outside(db)
+    logger.info("Forgot the encryption key", extra=logs.event("credential_key.forgotten"))
     return _read_credential_key(db)
 
 

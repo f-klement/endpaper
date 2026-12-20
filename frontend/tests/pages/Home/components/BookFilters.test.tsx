@@ -508,3 +508,36 @@ describe("the view group", () => {
     );
   });
 });
+
+describe("the licensed ebook pill", () => {
+  it("is absent outside library mode, where no record set exists", () => {
+    renderFilters();
+
+    expect(
+      screen.queryByRole("button", { name: "Licensed ebook" }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("reports the licensed ebooks when pressed", async () => {
+    const props = renderFilters({ offersOrigin: true });
+
+    await userEvent
+      .setup()
+      .click(screen.getByRole("button", { name: "Licensed ebook" }));
+
+    expect(props.onFilterChange).toHaveBeenCalledWith({
+      ownership: "licensed",
+    });
+  });
+
+  it("shows pressed when a link asked for the licensed ebooks", () => {
+    renderFilters({
+      offersOrigin: true,
+      filters: { ...DEFAULT_FILTERS, ownership: "licensed" },
+    });
+
+    expect(
+      screen.getByRole("button", { name: "Licensed ebook" }),
+    ).toHaveAttribute("aria-pressed", "true");
+  });
+});

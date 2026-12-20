@@ -970,7 +970,11 @@ Two consequences worth knowing:
 * **The trash does not empty itself.** This app has no scheduler, and a sweep
   at startup would delete on restart timing rather than on any schedule anybody
   chose. `DELETE /api/books/trash` is the manual version, and it is scoped by
-  `in_trash_for`, so it never reaches a book the caller could not see in it.
+  `in_trash_for`, so it never reaches a book the caller could not see in it, and
+  it destroys only the ones the caller added (an admin also those nobody added).
+  It steps as a record set load does, since a withdrawn set can fill the trash
+  with thousands: it answers `truncated` while Books it may destroy are left,
+  and never for the rest.
 
 Merge is the exception: its losing rows are destroyed rather than trashed,
 because their notes, quotes, loans and statuses have already been repointed

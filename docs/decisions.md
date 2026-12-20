@@ -23817,8 +23817,15 @@ own", above).
 and the add door ask it, so the rule has one spelling. It takes a required `deliberate`
 keyword: true on the two purge routes, false on the add door, where it drops the admin's case
 for a Book with no adder. Required, so a new caller has to say which it is. `empty_trash`
-filters `Shelf.trashed_by` through it in Python rather than spelling it again in SQL: the
-trash is small, and `_purge` loads every row it deletes anyway.
+narrows `Shelf.trashed_by` in SQL to the Books the caller may destroy
+(`_deliberately_purgeable_by`), and `_purgeable_by` still judges each one, so the rule keeps
+one authoritative spelling and a drift can only leave a Book. **It steps as a record set's
+purge does** (ticket 896), answering `truncated` while Books are left, because a withdrawn
+set can fill the trash with 250,000 Books, and the trash page repeats it, so one press still
+empties the trash. Stepping needs the narrowing: each step starts at the lowest id, so a walk
+over a withdrawn set's Books, which a member may not destroy, could stop every step before
+reaching the member's own. Set Books stay in its reach (lead's call): Q328 kept the trash's
+own rules over them.
 
 **`DELETE /api/books/{id}/permanent` answers 409 for a Book the rule refuses**, and destroys
 nothing. Not 404: the Book is in the caller's trash view, listed with its title, so hiding it
@@ -32357,7 +32364,7 @@ the loading phase.
 - **Read only** (owner, Q210): the sets' ISO 2709 files are read through libyaz, as phase 1
   records. A load runs stepped, in chunks under a time budget and resumable, as a truncated
   harvest does (owner, Q382), and set Books are hidden from Home's default listing behind an
-  admin switch (owner, Q383); both arrive with their phases.
+  admin switch (owner, Q383), phase 6 below.
 
 **Phase 3, privacy** (ticket 896 phase 3a). Each public door reads its own shelf,
 `Shelf.seen_over(door)`: an unpublished set's Books are left out of the public catalogue, the
@@ -32418,6 +32425,53 @@ overwrites the vendor's records (Q327), withdraws by trashing (Q328) and runs in
 - **Refusals are 400, 409 or 413, never 422**, whose detail the schema types as a list. The
   routes answer `record_sets.Refused` through `_refusal`, one literal status per arm, so the
   refusal walk reads them; a status the module gains is a 500 until a route answers it.
+- **A full ISO 2709 load from the folder rehashes its file before its sweep.** A file written
+  in place while the last step read it closes the load unswept with 409 `file_changed`, since
+  a resume would sweep with the keys of the mixed read. A file deleted or made unreadable
+  then closes it too, because the load can no longer prove what it read; any other read
+  error stays a 500, and a resume whose rehash succeeds sweeps. Only the last step is
+  covered: a file written in place under an earlier step is refused by the next resume's
+  hash and the load stays resumable, so a byte identical restore resumes and sweeps with
+  that step's keys. Accepted, since the hole needs a change and an exact restore within one
+  load, where closing on any resume mismatch would refuse a legitimate change and restore
+  between steps, and rehashing after every cut short step would double each step's hash.
+  MARCXML loads and uploads are not rehashed: their steps read a spool the server wrote.
+- **A folder file resolving under the record set spool**, the spool's own links resolved, is
+  not in the folder, so a mount over the spool cannot load or list a spooled file.
+- **A MARCXML upload keeps its original beside the normalised spool until the load closes**,
+  so its hash still proves what was sent: up to one set file's size of disk per open load,
+  the latest cut short load of each set included, against proof of the file.
+- **`importing._replace_links` takes no ceiling lock.** An open access accept racing a chunk
+  on the same Book can leave one link past the display bound; the next load of the set heals
+  it, since held then differs from wanted. A lock would hold up to 500 Books per chunk until
+  its commit against every edit and widen the deadlock surface.
+
+**Phase 5, emptying a set** (ticket 896 phase 5, owner Q328 and Q382). A set is emptied in two
+deliberate steps before it can be deleted: withdrawing it trashes every live Book (restorable,
+and a later load restores by key), and purging its withdrawn deletes only the set's trashed
+Books. **Both step as a load does** (lead's call on Q382): slices of 500 Books by ascending id,
+a commit each, answering `truncated` at the load's time budget, so no request outlasts a
+proxy, no slice binds more ids than a statement takes, and the caller repeats the request
+until the set is walked. Deleting the set is refused 409 `set_has_books` while any Book of it
+is left, on the shelf or in the trash, and 409 `load_running` while a load of it runs, rather
+than cascading, so no single action destroys a set's records. Empty trash steps the same way
+and keeps set Books in its reach ("Deleting for good reaches only the trashed Books the caller
+added"). Accepted as residue: two admins purging one set at once can meet a row the other
+deleted, as two empty trashes can, within one slice, and a restore can race a slice's delete;
+withdraw and purge answer with library mode off where delete is 403; and a long admin empty
+trash shows no progress beyond its final count.
+
+**Phase 6, the screens** (ticket 896 phase 6, owner Q383). An admin works a set from Settings,
+Library, Record sets, in library mode only. **Home leaves set Books out of its unfiltered
+list until an admin turns on `home_lists_record_sets`**, off by default; the Licensed ebook
+ownership filter always shows them, since `ownership=licensed` overrides the switch. Reading
+the switch costs every unfiltered listing one settings read, which `settings_store` does not
+cache, so `TestTheCostOfAListing` pins 15 statements, measured at 5 and at 25 Books. Accepted:
+set Books loaded in library mode stay in the table when an admin later turns library mode
+off, and Home then hides them and offers no filter, so only `/?ownership=licensed` reaches
+them; it is rare and discloses nothing. The public record marks a set Book online only and
+shows the set's public note, the one field of a set a reader sees, never its name, vendor or
+key.
 
 ### "New on the shelf" lists the newest public titles by id, and `newest` stays out of the sort subset (2026-12-17)
 
@@ -32910,6 +32964,11 @@ Ticket 890, owner Q404 and Q406.
   value, which may be a secret; a pinned field refuses the save before any write. The
   credential key and a stored login, a catalogue's or an OPDS server's, are logged by their
   request and never the login (lead ruling).
+- **The seam logs a request by what it kept** (lead ruling). A settings body that commits and
+  then raises is logged, since its write was kept; one that raises having kept nothing logs
+  nothing. What was kept is decided per transaction, savepoints included: a savepoint released
+  hands its write to the transaction around it, a rollback of either discards it, and only an
+  outer commit keeps it.
 - **Not logged**: patron categories, collections, custom field definitions, vocabularies and an
   OPDS server itself, which are catalogue and membership configuration (lead ruling), and a
   server's login goes with it unlogged when it is moved or removed; a patron note, whose text

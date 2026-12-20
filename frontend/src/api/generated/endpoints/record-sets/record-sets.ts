@@ -512,6 +512,101 @@ export function useRecordSetFolder<
   return withQueryKey(query, queryOptions.queryKey);
 }
 
+export const getDeleteRecordSetUrl = (recordSetId: number) => {
+  return `/api/record-sets/${recordSetId}`;
+};
+
+/**
+ * The set and its loads go. 409 `set_has_books` while a Book of it is on the shelf or
+ * in the trash: withdraw the set and purge its withdrawn first. 409 `load_running` while
+ * a load of it runs.
+ * @summary Delete an emptied record set
+ */
+export const deleteRecordSet = async (
+  recordSetId: number,
+  options?: Parameters<typeof customFetch>[1],
+): Promise<void> => {
+  return customFetch<void>(getDeleteRecordSetUrl(recordSetId), {
+    ...options,
+    method: "DELETE",
+  });
+};
+
+export const getDeleteRecordSetMutationKey = () => ["deleteRecordSet"] as const;
+
+export const getDeleteRecordSetMutationOptions = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof deleteRecordSet>>,
+    TError,
+    DeleteRecordSetMutationVariables,
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof deleteRecordSet>>,
+  TError,
+  DeleteRecordSetMutationVariables,
+  TContext
+> => {
+  const mutationKey = getDeleteRecordSetMutationKey();
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof deleteRecordSet>>,
+    DeleteRecordSetMutationVariables
+  > = (props) => {
+    const { recordSetId } = props ?? {};
+
+    return deleteRecordSet(recordSetId, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type DeleteRecordSetMutationResult = NonNullable<
+  Awaited<ReturnType<typeof deleteRecordSet>>
+>;
+
+export type DeleteRecordSetMutationError = Refusal | HTTPValidationError;
+export type DeleteRecordSetMutationVariables = { recordSetId: number };
+
+/**
+ * The set and its loads go. 409 `set_has_books` while a Book of it is on the shelf or
+ * in the trash: withdraw the set and purge its withdrawn first. 409 `load_running` while
+ * a load of it runs.
+ * @summary Delete an emptied record set
+ */
+export const useDeleteRecordSet = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(
+  options?: {
+    mutation?: UseMutationOptions<
+      Awaited<ReturnType<typeof deleteRecordSet>>,
+      TError,
+      DeleteRecordSetMutationVariables,
+      TContext
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseMutationResult<
+  Awaited<ReturnType<typeof deleteRecordSet>>,
+  TError,
+  DeleteRecordSetMutationVariables,
+  TContext
+> => {
+  return useMutation(getDeleteRecordSetMutationOptions(options), queryClient);
+};
 export const getUpdateRecordSetUrl = (recordSetId: number) => {
   return `/api/record-sets/${recordSetId}`;
 };
@@ -823,8 +918,10 @@ export const getStartRecordSetLoadUrl = (
  * An upload up to 256 MiB, or a file in the folder; at most 250,000 records, counted
  * before anything is written, so a file past either cap is refused, never cut short
  * (owner Q329). 409 `load_running` while a step of the set runs, and 409 `file_changed`
- * where the file changes under the first step after it was counted. Starting a load closes
- * one of the set left cut short; a full one so closed withdraws nothing it left out.
+ * where the file changes under the first step after it was counted. Where that step was the
+ * last of a full load from the folder, the load is closed and the file must be loaded again.
+ * Starting a load closes one of the set left cut short; a full one so closed withdraws
+ * nothing it left out.
  * @summary Load a file into a record set
  */
 export const startRecordSetLoad = async (
@@ -922,8 +1019,10 @@ export type StartRecordSetLoadMutationVariables = {
  * An upload up to 256 MiB, or a file in the folder; at most 250,000 records, counted
  * before anything is written, so a file past either cap is refused, never cut short
  * (owner Q329). 409 `load_running` while a step of the set runs, and 409 `file_changed`
- * where the file changes under the first step after it was counted. Starting a load closes
- * one of the set left cut short; a full one so closed withdraws nothing it left out.
+ * where the file changes under the first step after it was counted. Where that step was the
+ * last of a full load from the folder, the load is closed and the file must be loaded again.
+ * Starting a load closes one of the set left cut short; a full one so closed withdraws
+ * nothing it left out.
  * @summary Load a file into a record set
  */
 export const useStartRecordSetLoad = <
@@ -962,7 +1061,9 @@ export const getContinueRecordSetLoadUrl = (
  * The load's next step, from where the last stopped, after a restart too (owner Q382).
  *
  * 409 `not_resumable` for a finished load or one another load has followed, and 409
- * `file_changed` where the file is not the one the load started on.
+ * `file_changed` where the file is not the one the load started on: the load stays
+ * resumable once the file is restored, unless it changed under the last step of a full load
+ * from the folder, which closes it.
  * @summary Continue a load cut short
  */
 export const continueRecordSetLoad = async (
@@ -1034,7 +1135,9 @@ export type ContinueRecordSetLoadMutationVariables = {
  * The load's next step, from where the last stopped, after a restart too (owner Q382).
  *
  * 409 `not_resumable` for a finished load or one another load has followed, and 409
- * `file_changed` where the file is not the one the load started on.
+ * `file_changed` where the file is not the one the load started on: the load stays
+ * resumable once the file is restored, unless it changed under the last step of a full load
+ * from the folder, which closes it.
  * @summary Continue a load cut short
  */
 export const useContinueRecordSetLoad = <

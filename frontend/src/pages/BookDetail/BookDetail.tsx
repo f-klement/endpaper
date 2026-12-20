@@ -53,6 +53,9 @@ import EnrichPicker from "./components/EnrichPicker";
 import ShelfPanel from "./components/ShelfPanel";
 import StatusPicker from "./components/StatusPicker";
 import TagEditor from "./components/TagEditor";
+import VendorRecordNotice, {
+  isVendorRecord,
+} from "./components/VendorRecordNotice";
 import { Icon } from "../../components";
 import { useGoBack } from "../hooks";
 import {
@@ -210,21 +213,8 @@ export default function BookDetail({ currentUser }: BookDetailProps) {
 
       <div className="px-4 py-5 space-y-4">
         <LargeAccessionNumber book={book} libraryMode={libraryMode} />
-        {maintaining && (
-          <>
-            <Link to="/maintain" className="text-sm underline">
-              {t("maintain.backToScanning")}
-            </Link>
-            <MaintenancePanel
-              book={book}
-              isSaving={actions.isSavingDetails || actions.isSavingOwnership}
-              onMarkDamaged={() =>
-                actions.updateDetails({ condition: BookCondition.damaged })
-              }
-              onSetOwnership={actions.setOwnership}
-            />
-          </>
-        )}
+        <VendorRecordNotice book={book} />
+        <Maintenance book={book} actions={actions} maintaining={maintaining} />
 
         <PageError
           errors={[
@@ -290,32 +280,41 @@ export default function BookDetail({ currentUser }: BookDetailProps) {
               onSave={actions.updateDetails}
             />
 
-            {/* After the details of this copy, because it only means anything
-                once the reader has seen that those details are per object. */}
-            <CopiesPanel
-              book={book}
-              copies={copies.copies}
-              isAdding={copies.isAdding}
-              error={copies.error}
-              listError={copies.listError}
-              onAdd={copies.add}
-              canAdd={copies.canAdd}
-              preset={copies.preset}
-              isPresetSet={copies.isPresetSet}
-              collections={fileable}
-              onSetPreset={copies.setPreset}
-            />
+            {/* Neither for a vendor's ebook: the server refuses it a copy
+                (409 `record_set_book`), and it is read through its links,
+                never from a file held here. */}
+            {!isVendorRecord(book) && (
+              <>
+                {/* After the details of this copy, because it only means
+                    anything once the reader has seen that those details are
+                    per object. */}
+                <CopiesPanel
+                  book={book}
+                  copies={copies.copies}
+                  isAdding={copies.isAdding}
+                  error={copies.error}
+                  listError={copies.listError}
+                  onAdd={copies.add}
+                  canAdd={copies.canAdd}
+                  preset={copies.preset}
+                  isPresetSet={copies.isPresetSet}
+                  collections={fileable}
+                  onSetPreset={copies.setPreset}
+                />
 
-            {/* In this group because a file location is a fact about this
-                row, the object, which is what `books.format` beside it says:
-                an ebook copy's files are not its hardcover sibling's. */}
-            <DigitalReferencesPanel
-              references={files.references}
-              forgetting={files.forgetting}
-              listError={files.listError}
-              error={files.error}
-              onForget={files.forget}
-            />
+                {/* In this group because a file location is a fact about
+                    this row, the object, which is what `books.format` beside
+                    it says: an ebook copy's files are not its hardcover
+                    sibling's. */}
+                <DigitalReferencesPanel
+                  references={files.references}
+                  forgetting={files.forgetting}
+                  listError={files.listError}
+                  error={files.error}
+                  onForget={files.forget}
+                />
+              </>
+            )}
 
             {/* Here for the files' reason: an image of the back or the jacket
                 is evidence of which object this row is. */}
@@ -412,6 +411,39 @@ export default function BookDetail({ currentUser }: BookDetailProps) {
         </button>
       </div>
     </div>
+  );
+}
+
+/**
+ * A maintenance scan's tools: the link back to the scan field and the panel
+ * marking the copy. Nothing on an ordinary visit. Its own component so that
+ * this branching stays out of `BookDetail`, which is at its complexity ceiling.
+ */
+function Maintenance({
+  book,
+  actions,
+  maintaining,
+}: {
+  book: BookOut;
+  actions: UseBookActionsResult;
+  maintaining: boolean;
+}) {
+  const { t } = useTranslation();
+  if (!maintaining) return null;
+  return (
+    <>
+      <Link to="/maintain" className="text-sm underline">
+        {t("maintain.backToScanning")}
+      </Link>
+      <MaintenancePanel
+        book={book}
+        isSaving={actions.isSavingDetails || actions.isSavingOwnership}
+        onMarkDamaged={() =>
+          actions.updateDetails({ condition: BookCondition.damaged })
+        }
+        onSetOwnership={actions.setOwnership}
+      />
+    </>
   );
 }
 
@@ -616,10 +648,14 @@ function FilingSection({
         onDelete={canDeleteTags ? actions.deleteTag : undefined}
       />
 
-      <OwnershipPicker
-        value={book.ownership ?? OwnershipStatus.owned}
-        onChange={actions.setOwnership}
-      />
+      {/* Not for a vendor's ebook: `licensed` comes with its set, and an
+          edit to or from it is refused. */}
+      {!isVendorRecord(book) && (
+        <OwnershipPicker
+          value={book.ownership ?? OwnershipStatus.owned}
+          onChange={actions.setOwnership}
+        />
+      )}
       {copyLoss && <CopyLossPanel book={book} loss={copyLoss} />}
 
       <ShelfPanel
@@ -751,6 +787,10 @@ function LendingSection({
 }: LendingSectionProps) {
   const { t } = useTranslation();
   const libraryMode = useLibraryMode();
+
+  // No section for a vendor's ebook: every lending door answers it 409
+  // `licensed`, so a control here could only be refused.
+  if (isVendorRecord(book)) return null;
 
   return (
     <CollapsibleSection

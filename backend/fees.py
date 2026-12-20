@@ -91,6 +91,7 @@ from sqlalchemy import (
     Integer,
     Select,
     String,
+    and_,
     case,
     exists,
     func,
@@ -334,15 +335,32 @@ def collection_gone(db: Session, collection_id: int, now: datetime) -> None:
 def category_named(db: Session, name: str, other_than: int | None = None) -> int | None:
     """The id of the category not retired carrying this name, case folded as
     `fold_category_name` folds it, other than `other_than`; None for none.
-    What a new name is checked against, and the category the patron import's
-    dialog preselects for a code (`patron_import.preview`)."""
-    return db.scalar(
-        select(PatronCategory.id).where(
-            PatronCategory.name_folded == fold_category_name(name),
-            PatronCategory.retired_at.is_(None),
-            PatronCategory.id != (other_than or 0),
-        )
-    )
+    What a new name is checked against."""
+    other = PatronCategory.id != (other_than or 0)
+    return db.scalar(select(PatronCategory.id).where(_named(fold_category_name(name)), other))
+
+
+def categories_named(db: Session, names: Collection[str]) -> dict[str, int]:
+    """Each of `names` that `category_named` would find, by that name, with the
+    id it would find, in one read: what the patron import's dialog preselects
+    for each code of a file (`patron_import.preview`).
+
+    Each distinct name is one bound parameter of a single IN, so the import's
+    `MAX_ROWS` bounds the count; raised past the engine's limit (SQLite's
+    32,766, Postgres's 65,535) a file of distinct codes would fail the read."""
+    folded = {fold_category_name(name) for name in names}
+    if not folded:
+        return {}
+    found = select(PatronCategory.name_folded, PatronCategory.id).where(_named(*folded))
+    ids = {row.name_folded: row.id for row in db.execute(found)}
+    return {name: ids[fold_category_name(name)] for name in names if fold_category_name(name) in ids}
+
+
+def _named(*folded: str) -> ColumnElement[bool]:
+    """A current category carrying one of these folded names: the one rule a
+    name finds a category by. Both readers above take it, so a condition added
+    here reaches the name check and the import's preselection alike."""
+    return and_(PatronCategory.name_folded.in_(folded), PatronCategory.retired_at.is_(None))
 
 
 def patrons_in(db: Session, category_id: int) -> int:

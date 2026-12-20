@@ -1,5 +1,6 @@
 """The staff action log: what an entry keeps of a change, and how long."""
 
+import contextlib
 from datetime import date, datetime
 
 import pytest
@@ -182,7 +183,7 @@ class TestSettingsRoute:
 
         assert _entries(db) == [("library_name", None, None)]
 
-    def test_a_body_that_raises_logs_nothing(self, db, actor):
+    def test_a_body_that_commits_and_then_raises_is_logged(self, db, actor):
         def a_failing_body():
             with staff_log.settings_route(db, actor.id, self.ROUTE):
                 settings_store.set_value(db, SettingKey.LIBRARY_NAME, "Stadtbibliothek")
@@ -191,4 +192,104 @@ class TestSettingsRoute:
         with pytest.raises(RuntimeError, match="the body failed"):
             a_failing_body()
 
+        assert _entries(db) == [(self.ROUTE, None, None)]
+
+    def test_a_body_that_raises_having_kept_nothing_logs_nothing(self, db, actor):
+        def a_failing_body():
+            with staff_log.settings_route(db, actor.id, self.ROUTE):
+                db.add(Setting(key=SettingKey.LIBRARY_NAME.value, value="Stadtbibliothek"))
+                db.flush()
+                raise RuntimeError("the body failed")
+
+        with pytest.raises(RuntimeError, match="the body failed"):
+            a_failing_body()
+        db.rollback()
+
         assert _entries(db) == []
+
+    @pytest.mark.parametrize(
+        "ending", [RuntimeError("the body failed"), None], ids=["then raises", "then returns"]
+    )
+    def test_a_write_rolled_back_before_a_later_commit_is_not_logged(self, db, actor, ending):
+        with contextlib.suppress(RuntimeError), staff_log.settings_route(db, actor.id, self.ROUTE):
+            db.add(Setting(key=SettingKey.LIBRARY_NAME.value, value="Stadtbibliothek"))
+            db.flush()
+            db.rollback()
+            db.scalar(select(Setting))
+            db.commit()
+            if ending is not None:
+                raise ending
+
+        assert _entries(db) == []
+
+    def test_a_kept_setting_whose_naming_entry_was_rolled_back_is_logged(self, db, actor):
+        def a_body_whose_naming_commit_fails():
+            with staff_log.settings_route(db, actor.id, self.ROUTE):
+                settings_store.set_value(db, SettingKey.LIBRARY_NAME, "Stadtbibliothek")
+                named = ({"library_name": ""}, {"library_name": "Stadtbibliothek"})
+                staff_log.settings_changed(db, *named, actor.id, NOW, with_values=False)
+                db.flush()
+                db.rollback()
+                raise RuntimeError("the commit failed")
+
+        with pytest.raises(RuntimeError, match="the commit failed"):
+            a_body_whose_naming_commit_fails()
+
+        assert _entries(db) == [(self.ROUTE, None, None)]
+
+    @pytest.mark.parametrize(
+        ("savepoint_ends", "outer_commits", "logged"),
+        [("released", True, True), ("rolled back", True, False), ("released", False, False)],
+        ids=["released then committed", "rolled back then committed", "released then raised"],
+    )
+    def test_a_write_in_a_savepoint_counts_once_an_outer_commit_carries_it(
+        self, db, actor, savepoint_ends, outer_commits, logged
+    ):
+        with contextlib.suppress(RuntimeError), staff_log.settings_route(db, actor.id, self.ROUTE):
+            savepoint = db.begin_nested()
+            db.add(Setting(key=SettingKey.LIBRARY_NAME.value, value="Stadtbibliothek"))
+            db.flush()
+            if savepoint_ends == "released":
+                savepoint.commit()
+            else:
+                savepoint.rollback()
+            if not outer_commits:
+                raise RuntimeError("the body failed")
+            db.commit()
+        db.rollback()
+
+        assert _entries(db) == ([(self.ROUTE, None, None)] if logged else [])
+
+    def test_a_write_in_a_savepoint_released_inside_one_rolled_back_is_discarded(self, db, actor):
+        with staff_log.settings_route(db, actor.id, self.ROUTE):
+            middle = db.begin_nested()
+            inner = db.begin_nested()
+            db.add(Setting(key=SettingKey.LIBRARY_NAME.value, value="Stadtbibliothek"))
+            db.flush()
+            inner.commit()
+            middle.rollback()
+            db.commit()
+
+        assert _entries(db) == []
+
+    def test_a_savepoint_released_does_not_make_a_rolled_back_outer_transaction_kept(self, db, actor):
+        with staff_log.settings_route(db, actor.id, self.ROUTE):
+            savepoint = db.begin_nested()
+            db.add(Setting(key=SettingKey.LIBRARY_NAME.value, value="Stadtbibliothek"))
+            db.flush()
+            savepoint.commit()
+            db.rollback()
+
+        assert _entries(db) == []
+
+    def test_a_write_before_a_savepoint_rolled_back_is_logged_once_committed(self, db, actor):
+        with staff_log.settings_route(db, actor.id, self.ROUTE):
+            db.add(Setting(key=SettingKey.LIBRARY_NAME.value, value="Stadtbibliothek"))
+            db.flush()
+            savepoint = db.begin_nested()
+            db.add(Setting(key=SettingKey.LIBRARY_TIME_ZONE.value, value="Europe/Vienna"))
+            db.flush()
+            savepoint.rollback()
+            db.commit()
+
+        assert _entries(db) == [(self.ROUTE, None, None)]

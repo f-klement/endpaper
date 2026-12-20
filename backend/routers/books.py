@@ -31,7 +31,7 @@ from fastapi import (
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import StreamingResponse
 from pydantic import TypeAdapter, ValidationError
-from sqlalchemy import func, nullslast, or_, select
+from sqlalchemy import ColumnElement, func, nullslast, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Query as RowQuery
 from sqlalchemy.orm import Session, joinedload
@@ -68,6 +68,7 @@ import openurl
 import pending_headings
 import printing
 import recognition
+import record_sets
 import settings_store
 import tallies
 import vocabularies
@@ -123,6 +124,7 @@ from enums import (
     Locale,
     OwnershipStatus,
     ReadStatus,
+    SettingKey,
     TagCategory,
     WithdrawalReason,
 )
@@ -163,6 +165,7 @@ from models import (
     PendingHeading,
     Quote,
     ReadingProgress,
+    RecordSet,
     Tag,
     User,
     book_tags,
@@ -271,6 +274,7 @@ from schemas import (
 from schemas.common import one_line
 from schemas.desk import SCAN_MAX
 from schemas.open_access import LibraryLinkOut, OpenAccessAcceptIn, OpenAccessOfferOut, OpenCopyOut
+from schemas.record_set import RecordSetWithdrawStepOut
 from serialisation import book_to_out, books_to_out, desk_copies, suggested_tag_ids
 from shelf import (
     BookFilters,
@@ -1958,6 +1962,16 @@ def _price_column(minor: int | None) -> str:
 # ── Listing ───────────────────────────────────────────────────────────────────
 
 
+def _record_sets_left_off(db: Session, ownership: OwnershipStatus | None) -> bool:
+    """Whether this listing leaves a vendor record set's Books out (owner Q383).
+
+    Off Home's listing unless the admin lists them there, and on it under any
+    ownership filter, so `licensed` finds them and every other filter already
+    leaves them out. A settings read only for a listing with no ownership filter.
+    """
+    return ownership is None and not settings_store.get_bool(db, SettingKey.HOME_LISTS_RECORD_SETS)
+
+
 @router.get("", response_model=Page[BookOut])
 @refuses(403)
 def list_books(
@@ -2071,6 +2085,7 @@ def list_books(
         headings=parse_headings(classification),
         ddc_divisions=parse_divisions(ddc_division),
         no_label=no_label,
+        without_record_sets=_record_sets_left_off(db, ownership),
     )
 
     books, total = (
@@ -5257,6 +5272,21 @@ def _purgeable_by(book: Book, user: User, *, deliberate: bool) -> bool:
     return book.added_by_user_id == user.id
 
 
+def _deliberately_purgeable_by(user: User) -> ColumnElement[bool]:
+    """`_purgeable_by(..., deliberate=True)` as a narrowing of a shelf, so an empty
+    trash walks only the Books it may destroy.
+
+    **Not a second home of the rule**: `_purging` still asks `_purgeable_by` of every
+    Book, so a drift here can only leave a Book in the trash, never destroy one the
+    rule refuses. Without it a step walks the Books it refuses: a withdrawn set puts
+    its Books, which no member may destroy, in every member's trash, and a step that
+    spends its budget on them answers `truncated` having purged nothing, and every
+    repeat restarts on the same ones.
+    """
+    own = Book.added_by_user_id == user.id
+    return or_(own, Book.added_by_user_id.is_(None)) if user.is_admin else own
+
+
 def _purge(book: Book, db: Session) -> None:
     """Delete a trashed book for good, and its further images' files once the
     caller's transaction commits.
@@ -5397,24 +5427,22 @@ def list_quotes(
 
 @router.delete("/trash", response_model=PurgeResult)
 def empty_trash(db: DbSession, current_user: CurrentUser) -> PurgeResult:
-    """Delete for good every Book in the caller's trash that `_purgeable_by`
-    lets them destroy.
+    """Delete for good every Book in the caller's trash that they may destroy:
+    the ones they added, and for an admin also those nobody added.
 
-    The rest of the listing is left where it is and not counted. Filtered in
-    Python rather than SQL so the rule has one spelling: the trash is small,
-    and `_purge` loads every row it deletes anyway. There is no automatic
-    expiry: this app has no scheduler, and a sweep at startup would delete on
-    restart timing rather than on any schedule anybody chose.
+    The rest of the listing is left where it is, not walked and not counted.
+    There is no automatic expiry: this
+    app has no scheduler, and a sweep at startup would delete on restart timing
+    rather than on any schedule anybody chose.
+
+    **Stepped as a set's purge is** (`_in_steps`): while `truncated`, call it
+    again. A withdrawn vendor set puts up to 250,000 Books in an admin's trash,
+    and purging them in one request outlasts any proxy (`_SLICE` says by how
+    much). The trash page repeats the call, so one press still empties it.
     """
-    books = [
-        book
-        for book in Shelf.trashed_by(db, current_user.id).all()
-        if _purgeable_by(book, current_user, deliberate=True)
-    ]
-    for book in books:
-        _purge(book, db)
-    db.commit()
-    return PurgeResult(purged=len(books))
+    mine = Shelf.trashed_by(db, current_user.id).where(_deliberately_purgeable_by(current_user))
+    step = _in_steps(db, mine, _purging(db, current_user))
+    return PurgeResult(purged=step.counted, truncated=step.truncated)
 
 
 @router.delete("/import-batches/{batch_id}", response_model=BulkResult)
@@ -5444,6 +5472,132 @@ def trash_import_batch(
     stayed = len(digital_loans.trash(db, books))
     db.commit()
     return BulkResult(updated=len(books) - stayed, unchanged=stayed, skipped=0)
+
+
+def _record_set_or_404(db: Session, record_set_id: int) -> None:
+    if db.get(RecordSet, record_set_id) is None:
+        raise HTTPException(status_code=404, detail="No record set has that id.")
+
+
+#: How many Books one transaction of a set's withdraw, its purge or an empty trash writes.
+#: **Never the whole set**: a withdraw hands a slice's ids to `hold_instances`,
+#: `lending.unavailable_on` (twice) and `end_every` as one bound parameter each, and a set of
+#: up to 250,000 Books (owner Q329) in one list is past pg8000's 65,535 parameters a
+#: statement, a 500 that leaves the set unemptiable. A purge is stepped for its length,
+#: 39 minutes for 33,000 Books in one request on a two core test node, past any proxy, with
+#: its locks held throughout.
+_SLICE: Final = 500
+
+
+class _Stepped(NamedTuple):
+    """What `_in_steps` did: the Books it met, what `act` counted of them, and whether the
+    time budget cut it short with Books left."""
+
+    met: int
+    counted: int
+    truncated: bool
+
+
+def _in_steps(db: Session, shelf: Shelf, act: Callable[[list[Book]], int]) -> _Stepped:
+    """Hand `shelf` to `act` a slice at a time in ascending id, committing each, until
+    the shelf is walked or `record_sets.STEP_SECONDS` is spent (owner Q382: stepped as a
+    load is, so no request outlasts a proxy and no write lock is held for the whole set).
+
+    Each slice commits, so a step cut anywhere leaves every slice before it done and
+    the rest untouched. The caller repeats the request to carry on, and each request
+    starts again at the lowest id, so **`shelf` must hold only Books `act` takes off
+    it**: a Book `act` leaves is walked again by every repeat, and enough of them
+    below the rest stop each step before it reaches anything it can do. A slice reads one
+    Book more than it acts on, so `truncated` is never true with nothing left.
+    """
+    until = deadline.in_(record_sets.STEP_SECONDS)
+    met = counted = 0
+    after = 0
+    while True:
+        read = shelf.where(Book.id > after).limited(_SLICE + 1, Book.id.asc())
+        books = read[:_SLICE]
+        if not books:
+            return _Stepped(met, counted, truncated=False)
+        after = books[-1].id
+        counted += act(books)
+        met += len(books)
+        db.commit()
+        if len(read) <= _SLICE:
+            return _Stepped(met, counted, truncated=False)
+        if deadline.left(until) <= 0:
+            return _Stepped(met, counted, truncated=True)
+
+
+def _purging(db: Session, user: User) -> Callable[[list[Book]], int]:
+    """The act an empty trash and a set's purge hand `_in_steps`: purge each Book of a
+    slice `_purgeable_by` gives `user` on purpose, and count them. Both hand it a shelf
+    narrowed by `_deliberately_purgeable_by`, so it refuses none unless the two drift; a
+    Book it refused would stay on the shelf for every repeat (`_in_steps`)."""
+
+    def purge(books: list[Book]) -> int:
+        purgeable = [book for book in books if _purgeable_by(book, user, deliberate=True)]
+        for book in purgeable:
+            _purge(book, db)
+        return len(purgeable)
+
+    return purge
+
+
+@router.delete("/record-sets/{record_set_id}", response_model=RecordSetWithdrawStepOut)
+@refuses(404)
+def withdraw_record_set(
+    record_set_id: RowId,
+    db: DbSession,
+    current_user: Annotated[User, Depends(require_admin)],
+) -> RecordSetWithdrawStepOut:
+    """Withdraw every Book of a vendor record set to the trash, as a load withdraws a record.
+
+    Admin only. Each Book stays in the trash with its key, so the next load of the set
+    restores the ones its file still names, and the set's purge deletes the rest for good.
+    A Book a harvester could see leaves a deleted header, as any trashed Book does.
+
+    **Stepped as a load is** (owner Q382): while `truncated`, call it again. Counted as
+    `DELETE /import-batches/{id}` counts: `updated` the Books this step trashed,
+    `unchanged` a copy that is out, `skipped` always 0. A repeat trashes nothing already
+    trashed.
+    """
+    _record_set_or_404(db, record_set_id)
+
+    def withdraw(books: list[Book]) -> int:
+        hold_instances(db, book_ids=[book.id for book in books])
+        return len(digital_loans.trash(db, books))
+
+    of_the_set = Shelf.seen_by(db, current_user.id).where(Book.record_set_id == record_set_id)
+    step = _in_steps(db, of_the_set, withdraw)
+    return RecordSetWithdrawStepOut(
+        updated=step.met - step.counted, unchanged=step.counted, skipped=0, truncated=step.truncated
+    )
+
+
+@router.delete("/record-sets/{record_set_id}/trash", response_model=PurgeResult)
+@refuses(404)
+def purge_withdrawn_of_record_set(
+    record_set_id: RowId,
+    db: DbSession,
+    current_user: Annotated[User, Depends(require_admin)],
+) -> PurgeResult:
+    """Delete for good every withdrawn Book of a vendor record set (owner Q328).
+
+    Admin only, and only the set's Books in the trash: a Book of it on the shelf, and every
+    other Book in the trash, stays. A set Book has no adder, so `_purgeable_by` gives it to
+    an admin's deliberate purge. A Book purged here is gone with its key, so a later load
+    naming the record adds it as new. Its instance goes with it, since a set Book never
+    shares one with the library's own copy (owner Q330).
+
+    **Stepped as a load is** (owner Q382): while `truncated`, call it again. `purged`
+    counts this step's.
+    """
+    _record_set_or_404(db, record_set_id)
+    of_the_set = Shelf.trashed_by(db, current_user.id).where(
+        Book.record_set_id == record_set_id, _deliberately_purgeable_by(current_user)
+    )
+    step = _in_steps(db, of_the_set, _purging(db, current_user))
+    return PurgeResult(purged=step.counted, truncated=step.truncated)
 
 
 # ── Files reported missing, across the shelf ──────────────────────────────────

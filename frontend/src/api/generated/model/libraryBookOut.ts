@@ -41,6 +41,8 @@ export interface LibraryBookOut {
   language?: string | null;
   locations?: string[];
   online_links?: PublicOnlineLinkOut[];
+  online_note?: string | null;
+  online_only?: boolean;
   page_count?: number | null;
   publisher?: string | null;
   record_origin?: RecordOrigin | null;

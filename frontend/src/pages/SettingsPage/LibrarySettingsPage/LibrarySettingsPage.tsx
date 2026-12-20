@@ -1,8 +1,9 @@
-import { useNavigate } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 
 import type { SettingsOut, SettingsUpdate } from "../../../api/generated/model";
 
 import { useLibraryMode } from "../../../app/hooks";
+import { Icon } from "../../../components";
 import { useTranslation } from "../../../i18n";
 import { FolderSweepNotice, SettingsSection } from "../../components";
 import { useFolderSweep } from "../../hooks";
@@ -214,6 +215,13 @@ export default function LibrarySettingsPage() {
           />
         </SettingsSection>
       )}
+
+      {/* Beside the MARC import, as the vendor's way in for a whole package
+          of MARC records. */}
+      <RecordSetsLink
+        libraryMode={libraryMode}
+        isAdmin={settings !== undefined}
+      />
 
       {/* After the imports it undoes. */}
       {settings !== undefined && (
@@ -531,4 +539,34 @@ function FeesSetting({
   const fees = useFees(libraryMode && isAdmin);
   if (!libraryMode || !isAdmin) return null;
   return <FeesSection fees={fees} />;
+}
+
+/**
+ * The way to the vendor record sets, which have a screen of their own. Admin
+ * and library mode only, as their routes are.
+ */
+function RecordSetsLink({
+  libraryMode,
+  isAdmin,
+}: {
+  libraryMode: boolean;
+  isAdmin: boolean;
+}) {
+  const { t } = useTranslation();
+  if (!libraryMode || !isAdmin) return null;
+  return (
+    <SettingsSection title={t("recordSets.title")} icon="library">
+      <Link
+        to="/settings/library/record-sets"
+        className="flex items-center gap-3 rounded-xl border border-paper-200 bg-paper-0 px-3 py-2.5 hover:bg-paper-50 dark:border-paper-700 dark:bg-paper-900 dark:hover:bg-paper-800"
+      >
+        <span className="min-w-0 flex-1 text-sm text-paper-700 dark:text-paper-200">
+          {t("recordSets.linkHint")}
+        </span>
+        <span aria-hidden="true" className="text-paper-600 dark:text-paper-400">
+          <Icon name="chevron" className="w-4 h-4" />
+        </span>
+      </Link>
+    </SettingsSection>
+  );
 }

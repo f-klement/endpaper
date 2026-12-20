@@ -835,18 +835,19 @@ def _refusals() -> list[tuple[str, int, set[int] | None]]:
 
 
 class TestTheDocumentDeclaresNoOtherRefusal:
-    """The fact two published docstrings rest on, asserted rather than described.
+    """The fact three published docstrings rest on, asserted rather than described.
 
     `routers/books.export_books` and `routers/backup.download_backup` both say,
     in prose the mirror publishes, that this document declares a 401, a 403 or
     a 404 wherever one can be answered and no other refusal anywhere, and give
     that as the reason the 429 they can answer is not declared on them alone.
-    **A described reason rots silently and an asserted one reddens**, so the
-    day somebody declares another refusal on any operation, those two
-    paragraphs stop being true and this says so by name.
+    `routers/patrons.import_patrons` gives it as the reason its 400s are not
+    declared. **A described reason rots silently and an asserted one
+    reddens**, so the day somebody declares another refusal on any operation,
+    those three paragraphs stop being true and this says so by name.
 
     **This is a pin, not a policy.** It does not say declaring other refusals
-    is wrong; it says the two routes above are arguing from a property of the
+    is wrong; it says the three routes above are arguing from a property of the
     whole document. The three it admits are held to their routes and to their
     one body by `tests/test_refusals.py`.
 
@@ -886,7 +887,7 @@ class TestTheDocumentDeclaresNoOtherRefusal:
         `default`, and whatever a later version of the specification adds. A
         ranged *success* such as `2XX` reddens it as well, so does `3XX`, and
         that is the direction a pin belongs on: the arm prints the key it
-        found, so the answer is to read the two paragraphs again rather than
+        found, so the answer is to read the three paragraphs again rather than
         to widen this.
 
         **Widening it is not local, and that is why the line is here rather
@@ -914,13 +915,14 @@ class TestTheDocumentDeclaresNoOtherRefusal:
         )
 
         assert others == [], (
-            f"This document now declares {others}, and two published route "
+            f"This document now declares {others}, and three published route "
             f"docstrings argue from it declaring no refusal but {sorted(admitted)}: "
             "`export_books` and `download_backup` each say their 429 is left "
             "undeclared because declaring one refusal on one operation would make "
-            "it look deliberate and the rest accidental. Rewrite both paragraphs, "
-            "or declare that refusal across the surface, which is what they say "
-            "the whole decision is."
+            "it look deliberate and the rest accidental, and `import_patrons` "
+            "leaves its 400s undeclared for the same reason. Rewrite the three "
+            "paragraphs, or declare that refusal across the surface, which is what "
+            "they say the whole decision is."
         )
 
 

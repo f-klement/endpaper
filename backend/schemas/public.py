@@ -394,6 +394,14 @@ class LibraryBookOut(PublicBookOut):
     #: each once, sorted (owner, Q356): what a reader needs to find the shelf
     #: the place names. Library mode only, as `locations` is.
     call_numbers: list[CopyCallNumberOut] = []
+    #: A vendor's licensed ebook, a record set's Book: read online through its
+    #: links, never on a shelf, so the record shows those in place of
+    #: availability, which answers 404 for it (ticket 896). Library mode only,
+    #: since no set exists outside it.
+    online_only: bool = False
+    #: The set's note to readers, such as how to sign in at the vendor: the one
+    #: field of the set a reader is shown. Never its name, vendor or key.
+    online_note: str | None = None
 
 
 class VisitBookOut(PublicBookOut):

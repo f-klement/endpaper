@@ -11015,6 +11015,22 @@
             "title": "Online Links",
             "type": "array"
           },
+          "online_note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Online Note"
+          },
+          "online_only": {
+            "default": false,
+            "title": "Online Only",
+            "type": "boolean"
+          },
           "page_count": {
             "anyOf": [
               {
@@ -19790,16 +19806,21 @@
         "type": "object"
       },
       "PurgeResult": {
-        "description": "How many Books emptying the trash destroyed: those in it the caller\nadded. Another member's trashed Book is left in place and not counted.",
+        "description": "How many Books one step of emptying the trash, or of purging a set's withdrawn,\ndestroyed: those in it the caller added, and for an admin those nobody added. Another\nmember's trashed Book is left in place and not counted. Stepped, as a set load is,\nsince a withdrawn set can fill the trash with up to 250,000 Books.",
         "properties": {
           "purged": {
             "minimum": 0.0,
             "title": "Purged",
             "type": "integer"
+          },
+          "truncated": {
+            "title": "Truncated",
+            "type": "boolean"
           }
         },
         "required": [
-          "purged"
+          "purged",
+          "truncated"
         ],
         "title": "PurgeResult",
         "type": "object"
@@ -21349,6 +21370,38 @@
           }
         },
         "title": "RecordSetUpdate",
+        "type": "object"
+      },
+      "RecordSetWithdrawStepOut": {
+        "description": "What one step of withdrawing a set did, counted as `BulkResult` counts: stepped as a\nload is (owner Q382), so `unchanged` counts again a Book a repeat meets still out.",
+        "properties": {
+          "skipped": {
+            "minimum": 0.0,
+            "title": "Skipped",
+            "type": "integer"
+          },
+          "truncated": {
+            "title": "Truncated",
+            "type": "boolean"
+          },
+          "unchanged": {
+            "minimum": 0.0,
+            "title": "Unchanged",
+            "type": "integer"
+          },
+          "updated": {
+            "minimum": 0.0,
+            "title": "Updated",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "updated",
+          "unchanged",
+          "skipped",
+          "truncated"
+        ],
+        "title": "RecordSetWithdrawStepOut",
         "type": "object"
       },
       "RecoveryPhraseIn": {
@@ -22902,6 +22955,11 @@
             "title": "Hold Pause Max Days",
             "type": "integer"
           },
+          "home_lists_record_sets": {
+            "default": false,
+            "title": "Home Lists Record Sets",
+            "type": "boolean"
+          },
           "lcp_password_preview": {
             "default": "",
             "title": "Lcp Password Preview",
@@ -23347,6 +23405,17 @@
               }
             ],
             "title": "Hold Pause Max Days"
+          },
+          "home_lists_record_sets": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Home Lists Record Sets"
           },
           "library_mode": {
             "anyOf": [
@@ -31460,6 +31529,166 @@
         ]
       }
     },
+    "/api/books/record-sets/{record_set_id}": {
+      "delete": {
+        "description": "Withdraw every Book of a vendor record set to the trash, as a load withdraws a record.\n\nAdmin only. Each Book stays in the trash with its key, so the next load of the set\nrestores the ones its file still names, and the set's purge deletes the rest for good.\nA Book a harvester could see leaves a deleted header, as any trashed Book does.\n\n**Stepped as a load is** (owner Q382): while `truncated`, call it again. Counted as\n`DELETE /import-batches/{id}` counts: `updated` the Books this step trashed,\n`unchanged` a copy that is out, `skipped` always 0. A repeat trashes nothing already\ntrashed.",
+        "operationId": "withdraw_record_set",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "record_set_id",
+            "required": true,
+            "schema": {
+              "maximum": 2147483647,
+              "minimum": 1,
+              "title": "Record Set Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecordSetWithdrawStepOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "Withdraw Record Set",
+        "tags": [
+          "books"
+        ]
+      }
+    },
+    "/api/books/record-sets/{record_set_id}/trash": {
+      "delete": {
+        "description": "Delete for good every withdrawn Book of a vendor record set (owner Q328).\n\nAdmin only, and only the set's Books in the trash: a Book of it on the shelf, and every\nother Book in the trash, stays. A set Book has no adder, so `_purgeable_by` gives it to\nan admin's deliberate purge. A Book purged here is gone with its key, so a later load\nnaming the record adds it as new. Its instance goes with it, since a set Book never\nshares one with the library's own copy (owner Q330).\n\n**Stepped as a load is** (owner Q382): while `truncated`, call it again. `purged`\ncounts this step's.",
+        "operationId": "purge_withdrawn_of_record_set",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "record_set_id",
+            "required": true,
+            "schema": {
+              "maximum": 2147483647,
+              "minimum": 1,
+              "title": "Record Set Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PurgeResult"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "Purge Withdrawn Of Record Set",
+        "tags": [
+          "books"
+        ]
+      }
+    },
     "/api/books/scan": {
       "post": {
         "description": "Confirm-add after an ISBN lookup. Same as POST /api/books, named for the\nscan flow so the client's intent is visible in logs and metrics.\n\n**On a joined station the Book is public whatever the body asks.** A\nprivate row is visible only to `added_by_user_id`, so one created at a\nshared shelf device is a record that has quietly disappeared (ticket 33).",
@@ -31944,7 +32173,7 @@
     },
     "/api/books/trash": {
       "delete": {
-        "description": "Delete for good every Book in the caller's trash that `_purgeable_by`\nlets them destroy.\n\nThe rest of the listing is left where it is and not counted. Filtered in\nPython rather than SQL so the rule has one spelling: the trash is small,\nand `_purge` loads every row it deletes anyway. There is no automatic\nexpiry: this app has no scheduler, and a sweep at startup would delete on\nrestart timing rather than on any schedule anybody chose.",
+        "description": "Delete for good every Book in the caller's trash that they may destroy:\nthe ones they added, and for an admin also those nobody added.\n\nThe rest of the listing is left where it is, not walked and not counted.\nThere is no automatic expiry: this\napp has no scheduler, and a sweep at startup would delete on restart timing\nrather than on any schedule anybody chose.\n\n**Stepped as a set's purge is** (`_in_steps`): while `truncated`, call it\nagain. A withdrawn vendor set puts up to 250,000 Books in an admin's trash,\nand purging them in one request outlasts any proxy (`_SLICE` says by how\nmuch). The trash page repeats the call, so one press still empties it.",
         "operationId": "empty_trash",
         "responses": {
           "200": {
@@ -55647,6 +55876,77 @@
       }
     },
     "/api/record-sets/{record_set_id}": {
+      "delete": {
+        "description": "The set and its loads go. 409 `set_has_books` while a Book of it is on the shelf or\nin the trash: withdraw the set and purge its withdrawn first. 409 `load_running` while\na load of it runs.",
+        "operationId": "delete_record_set",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "record_set_id",
+            "required": true,
+            "schema": {
+              "maximum": 2147483647,
+              "minimum": 1,
+              "title": "Record Set Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "Delete an emptied record set",
+        "tags": [
+          "record-sets"
+        ]
+      },
       "patch": {
         "description": "The fields sent change; the refusals are `create_record_set`'s.",
         "operationId": "update_record_set",
@@ -55820,7 +56120,7 @@
         ]
       },
       "post": {
-        "description": "Start a load and run its first step.\n\nAn upload up to 256 MiB, or a file in the folder; at most 250,000 records, counted\nbefore anything is written, so a file past either cap is refused, never cut short\n(owner Q329). 409 `load_running` while a step of the set runs, and 409 `file_changed`\nwhere the file changes under the first step after it was counted. Starting a load closes\none of the set left cut short; a full one so closed withdraws nothing it left out.",
+        "description": "Start a load and run its first step.\n\nAn upload up to 256 MiB, or a file in the folder; at most 250,000 records, counted\nbefore anything is written, so a file past either cap is refused, never cut short\n(owner Q329). 409 `load_running` while a step of the set runs, and 409 `file_changed`\nwhere the file changes under the first step after it was counted. Where that step was the\nlast of a full load from the folder, the load is closed and the file must be loaded again.\nStarting a load closes one of the set left cut short; a full one so closed withdraws\nnothing it left out.",
         "operationId": "start_record_set_load",
         "parameters": [
           {
@@ -55956,7 +56256,7 @@
     },
     "/api/record-sets/{record_set_id}/loads/{load_id}/continue": {
       "post": {
-        "description": "The load's next step, from where the last stopped, after a restart too (owner Q382).\n\n409 `not_resumable` for a finished load or one another load has followed, and 409\n`file_changed` where the file is not the one the load started on.",
+        "description": "The load's next step, from where the last stopped, after a restart too (owner Q382).\n\n409 `not_resumable` for a finished load or one another load has followed, and 409\n`file_changed` where the file is not the one the load started on: the load stays\nresumable once the file is restored, unless it changed under the last step of a full load\nfrom the folder, which closes it.",
         "operationId": "continue_record_set_load",
         "parameters": [
           {

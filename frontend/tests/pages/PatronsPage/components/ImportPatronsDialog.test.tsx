@@ -9,7 +9,12 @@ import type {
   PatronImportPreviewOut,
 } from "../../../../src/api/generated/model";
 import ImportPatronsDialog from "../../../../src/pages/PatronsPage/components/ImportPatronsDialog";
-import { mockApi, renderWithProviders, type MockApi } from "../../../utils";
+import {
+  heldOpen,
+  mockApi,
+  renderWithProviders,
+  type MockApi,
+} from "../../../utils";
 
 const IMPORT = /\/api\/patrons\/import$/;
 const PREVIEW = /\/api\/patrons\/import\/preview$/;
@@ -171,6 +176,25 @@ describe("ImportPatronsDialog", () => {
     expect(JSON.parse(String(sent.get("categories")))).toEqual({ PT: 3 });
   });
 
+  it("sends no category a code's select does not yet show, while the categories are loading", async () => {
+    const categories = heldOpen();
+    api
+      .on("/api/fees/categories", categories.respond)
+      .on(PREVIEW, { body: CODES }, "POST");
+    const user = await chooseAFile();
+    const child = await screen.findByRole("combobox", {
+      name: "Category for Child",
+    });
+    expect(child).toHaveDisplayValue("Not imported");
+
+    await user.click(screen.getByRole("button", { name: "Import" }));
+
+    await screen.findByRole("status");
+    const sent = api.lastCall(IMPORT, "POST")?.body as FormData;
+    expect(JSON.parse(String(sent.get("categories")))).toEqual({});
+    categories.release({ body: [] });
+  });
+
   it("says a row refused for a code left not imported was given no category, and what to do", async () => {
     api.on(
       IMPORT,
@@ -227,6 +251,57 @@ describe("ImportPatronsDialog", () => {
     expect(screen.getByRole("button", { name: "Import" })).toBeDisabled();
   });
 
+  it("names the most rows one import takes, in the reader's number format", async () => {
+    api.on(
+      PREVIEW,
+      {
+        status: 400,
+        body: {
+          detail: { message: "Too many.", code: "too_many_rows", count: 20000 },
+        },
+      },
+      "POST",
+    );
+    await chooseAFile();
+
+    expect(
+      await screen.findByText(
+        "One import takes at most 20,000 patrons, and that file holds more. Split it and import each part.",
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it("shows the server's words for too many rows when no count came with them, never a bound of 0", async () => {
+    api.on(
+      PREVIEW,
+      {
+        status: 400,
+        body: {
+          detail: { message: "Far too many.", code: "too_many_rows" },
+        },
+      },
+      "POST",
+    );
+    await chooseAFile();
+
+    expect(await screen.findByText("Far too many.")).toBeInTheDocument();
+  });
+
+  it("words a file too large to send by its status, as a proxy's refusal carries no code", async () => {
+    api.on(
+      PREVIEW,
+      { status: 413, body: { detail: "Request Entity Too Large" } },
+      "POST",
+    );
+    await chooseAFile();
+
+    expect(
+      await screen.findByText(
+        "That file is too large to import. Split it and import each part.",
+      ),
+    ).toBeInTheDocument();
+  });
+
   it("shows the server's words for a refusal it sends no known code for", async () => {
     api.on(
       IMPORT,
@@ -239,5 +314,19 @@ describe("ImportPatronsDialog", () => {
     await sendAFile();
 
     expect(await screen.findByText(RETIRED)).toBeInTheDocument();
+  });
+
+  it("shows the server's words for a code that names a member every object inherits", async () => {
+    api.on(
+      PREVIEW,
+      {
+        status: 400,
+        body: { detail: { message: "Not a table.", code: "constructor" } },
+      },
+      "POST",
+    );
+    await chooseAFile();
+
+    expect(await screen.findByText("Not a table.")).toBeInTheDocument();
   });
 });

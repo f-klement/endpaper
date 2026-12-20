@@ -1,5 +1,6 @@
 """A record set load, applied in steps: what each kind keeps, withdraws and refuses."""
 
+import errno
 import io
 import os
 from pathlib import Path
@@ -187,6 +188,28 @@ def _a_folder_load_cut_short_under_its_step(db, viewer, vendor, folder, monkeypa
     return path, content, first
 
 
+def _a_folder_load_rewritten_under_its_step(db, viewer, vendor, folder, monkeypatch) -> Refused:
+    """A full ISO 2709 load of `a`, `b` and `c` from the folder, over a set already holding
+    them, whose file is rewritten in place to `a`, `b` and `d` after its hash and count and
+    before its one step reads it: the refusal its start answers."""
+    monkeypatch.setattr(iso2709, "_default_converter", KeyConverter)
+    content = b"".join(an_iso_record(key) for key in (b"a", b"b", b"c"))
+    load(db, viewer, vendor, content)
+    path = folder / "full.mrc"
+    path.write_bytes(content)
+    kept = record_sets._keep
+
+    def rewritten_once_kept(*args):
+        answer = kept(*args)
+        path.write_bytes(content.replace(an_iso_record(b"c"), an_iso_record(b"d")))
+        return answer
+
+    monkeypatch.setattr(record_sets, "_keep", rewritten_once_kept)
+    with pytest.raises(Refused) as refused:
+        record_sets.start(db, viewer, vendor, RecordSetLoadKind.FULL, None, InFolder("full.mrc"))
+    return refused.value
+
+
 class TestAFullLoadThatCannotNameTheWholeSet:
     def test_an_iso2709_file_whose_framing_stops_midway_is_refused_and_withdraws_nothing(
         self, db, viewer, vendor, monkeypatch
@@ -240,6 +263,84 @@ class TestAFullLoadThatCannotNameTheWholeSet:
             set(),
             True,
         )
+
+    def test_an_iso2709_folder_file_written_in_place_under_its_last_step_withdraws_nothing(
+        self, db, viewer, vendor, folder, monkeypatch
+    ):
+        """The step reads `a`, `b` and `d` where the hash and the count saw `c`: swept, the
+        sidecar's keys would withdraw `c`, which the file the load started on still holds."""
+        refused = _a_folder_load_rewritten_under_its_step(db, viewer, vendor, folder, monkeypatch)
+
+        assert (refused.status, refused.code, trashed(db, vendor), "c" in live(db, vendor)) == (
+            409,
+            record_sets.FILE_CHANGED,
+            set(),
+            True,
+        )
+
+    def test_a_load_whose_file_changed_under_its_last_step_is_closed(
+        self, db, viewer, vendor, folder, monkeypatch
+    ):
+        """Resumed once the file is restored, it would sweep with the keys of the mixed read."""
+        _a_folder_load_rewritten_under_its_step(db, viewer, vendor, folder, monkeypatch)
+        closed = record_sets.loads_of(db, vendor.id)[0]
+
+        with pytest.raises(Refused) as refused:
+            record_sets.resume(db, viewer, closed)
+
+        assert refused.value.code == record_sets.NOT_RESUMABLE
+
+    def test_a_folder_file_deleted_under_its_last_step_is_refused_as_changed_and_withdraws_nothing(
+        self, db, viewer, vendor, folder, monkeypatch
+    ):
+        """The step's open handle reads the deleted file to its end; only the rehash cannot
+        open it again. The first load holds `d`, which a wrongful sweep would withdraw."""
+        monkeypatch.setattr(iso2709, "_default_converter", KeyConverter)
+        content = b"".join(an_iso_record(key) for key in (b"a", b"b", b"c"))
+        load(db, viewer, vendor, content + an_iso_record(b"d"))
+        path = folder / "full.mrc"
+        path.write_bytes(content)
+        remember = record_sets._remember
+
+        def deleted_once_read(*args):
+            path.unlink(missing_ok=True)
+            remember(*args)
+
+        monkeypatch.setattr(record_sets, "_remember", deleted_once_read)
+
+        with pytest.raises(Refused) as refused:
+            record_sets.start(db, viewer, vendor, RecordSetLoadKind.FULL, None, InFolder("full.mrc"))
+
+        assert (refused.value.status, refused.value.code, trashed(db, vendor)) == (
+            409,
+            record_sets.FILE_CHANGED,
+            set(),
+        )
+
+    def test_a_transient_error_rehashing_a_folder_file_leaves_the_load_for_a_resume_to_sweep(
+        self, db, viewer, vendor, folder, monkeypatch
+    ):
+        """An I/O error says nothing about the file, so it is no `file_changed`: the load stays
+        open at its end, and a resume rehashes and sweeps."""
+        monkeypatch.setattr(iso2709, "_default_converter", KeyConverter)
+        content = b"".join(an_iso_record(key) for key in (b"a", b"b", b"c"))
+        load(db, viewer, vendor, content + an_iso_record(b"d"))
+        (folder / "full.mrc").write_bytes(content)
+        digest, calls = record_sets._digest, []
+
+        def failing_at_the_rehash(path):
+            calls.append(path)
+            if len(calls) == 2:
+                raise OSError(errno.EIO, "Input/output error")
+            return digest(path)
+
+        monkeypatch.setattr(record_sets, "_digest", failing_at_the_rehash)
+        with pytest.raises(OSError, match="Input/output"):
+            record_sets.start(db, viewer, vendor, RecordSetLoadKind.FULL, None, InFolder("full.mrc"))
+
+        record_sets.resume(db, viewer, record_sets.loads_of(db, vendor.id)[0])
+
+        assert trashed(db, vendor) == {"d"}
 
     def test_a_file_whose_every_record_is_refused_withdraws_nothing(self, db, viewer, vendor):
         load(db, viewer, vendor, a_set_file(a_record("e1"), a_record("e2")))
@@ -350,6 +451,30 @@ class TestTheFolder:
 
         assert (refused.value.status, db.query(Book).count()) == (400, 0)
 
+    @pytest.mark.parametrize("linked", [False, True])
+    def test_a_folder_mounted_over_the_spool_neither_lists_nor_loads_a_spooled_file(
+        self, db, viewer, vendor, folder, monkeypatch, one_record_steps, tmp_path_factory, linked
+    ):
+        """Linked: the spool is a link into the folder's volume, as a data directory whose
+        spool an operator moved to a larger disk."""
+        spool = folder / "spool"
+        if linked:
+            spool.mkdir()
+            spool = tmp_path_factory.mktemp("data") / "record-set-spool"
+            spool.symlink_to(folder / "spool")
+        monkeypatch.setattr(record_sets, "SPOOL_DIR", spool)
+        cut_short = load(db, viewer, vendor, a_set_file(a_record("e1"), a_record("e2"))).load
+        spooled = f"spool/{cut_short.id}"
+
+        with pytest.raises(Refused) as refused:
+            record_sets.start(db, viewer, vendor, RecordSetLoadKind.FULL, None, InFolder(spooled))
+
+        assert ((folder / spooled).is_file(), record_sets.folder_files(), refused.value.status) == (
+            True,
+            [],
+            400,
+        )
+
     def test_a_changed_file_is_refused_by_its_hash(self, db, viewer, vendor, folder, one_record_steps):
         path = folder / "full.xml"
         path.write_bytes(a_set_file(a_record("e1"), a_record("e2")))
@@ -424,12 +549,26 @@ class TestResuming:
 
         assert [path.exists() for path in left] == [False, False]
 
-    @pytest.mark.parametrize("kept", [".marks", ".xml"])
+    def test_a_stray_file_named_by_a_digit_outside_ascii_leaves_a_load_working(self, db, viewer, vendor):
+        """`str.isdigit` holds for a superscript two, which `int` refuses."""
+        record_sets.SPOOL_DIR.mkdir(parents=True, exist_ok=True)
+        stray = record_sets.SPOOL_DIR / "\N{SUPERSCRIPT TWO}"
+        stray.write_bytes(b"not a load's")
+
+        step = load(db, viewer, vendor, a_set_file(a_record("e1")))
+
+        assert (live(db, vendor), step.load.finished_at is not None, stray.exists()) == (
+            {"e1": "A Title"},
+            True,
+            True,
+        )
+
+    @pytest.mark.parametrize("gone", [".marks", ".xml"])
     def test_a_load_whose_marks_or_spool_went_is_refused_as_changed(
-        self, db, viewer, vendor, one_record_steps, kept
+        self, db, viewer, vendor, one_record_steps, gone
     ):
         first = load(db, viewer, vendor, a_set_file(a_record("e1"), a_record("e2")))
-        (record_sets.SPOOL_DIR / f"{first.load.id}{kept}").unlink()
+        (record_sets.SPOOL_DIR / f"{first.load.id}{gone}").unlink()
 
         with pytest.raises(Refused) as refused:
             record_sets.resume(db, viewer, first.load)
@@ -494,3 +633,27 @@ class TestBookCounts:
         load(db, viewer, vendor, a_set_file(a_record("e1")))
 
         assert record_sets.book_counts(db, viewer, [vendor.id]) == {vendor.id: (1, 1)}
+
+
+class TestNaming:
+    def test_a_name_taken_between_the_check_and_the_commit_is_still_name_taken(
+        self, db, viewer, vendor, monkeypatch
+    ):
+        checked = record_sets._name_taken
+        asked: list[tuple[object, ...]] = []
+
+        def blind_first(*args):
+            """The race: the first check runs before the other set was written."""
+            asked.append(args)
+            return False if len(asked) == 1 else checked(*args)
+
+        monkeypatch.setattr(record_sets, "_name_taken", blind_first)
+
+        with pytest.raises(Refused) as refused:
+            record_sets.create(db, viewer, {"name": "ebook central"})
+
+        assert (refused.value.status, refused.value.code, db.query(RecordSet).count()) == (
+            409,
+            record_sets.NAME_TAKEN,
+            1,
+        )

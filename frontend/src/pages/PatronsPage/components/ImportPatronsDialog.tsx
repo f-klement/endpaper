@@ -45,21 +45,37 @@ const FIELDS: Readonly<Partial<Record<string, MessageKey>>> = {
   expires_on: "patrons.expiresOn",
 };
 
-/** The refusals of a whole file, worded by the `code` the server sent. */
-const FILE_REFUSALS: Readonly<Partial<Record<string, MessageKey>>> = {
-  empty: "patrons.import.refused.empty",
-  no_table: "patrons.import.refused.noTable",
-  no_surname: "patrons.import.refused.noSurname",
-  too_many_rows: "patrons.import.refused.tooManyRows",
+/**
+ * The refusals of a whole file, worded by the `code` the server sent;
+ * `counted` where the wording names the `count` sent beside the code, so a
+ * refusal added here says whether it takes one.
+ */
+const FILE_REFUSALS: Readonly<
+  Partial<Record<string, { key: MessageKey; counted: boolean }>>
+> = {
+  empty: { key: "patrons.import.refused.empty", counted: false },
+  no_table: { key: "patrons.import.refused.noTable", counted: false },
+  no_surname: { key: "patrons.import.refused.noSurname", counted: false },
+  too_many_rows: { key: "patrons.import.refused.tooManyRows", counted: true },
 };
 
-/** A refused file in the reader's language, or the error as thrown. */
+/**
+ * A refused file in the reader's language, or the error as thrown. A 413 is
+ * worded by its status, since a proxy's own 413 carries no code; the row
+ * bound arrives as the `count` of `too_many_rows`, and a body without it (an
+ * older server, a rewriting proxy) keeps the server's words rather than
+ * naming a bound of 0.
+ */
 function worded(error: unknown, t: Translate): unknown {
-  const key =
-    error instanceof ApiError && error.code !== undefined
-      ? FILE_REFUSALS[error.code]
-      : undefined;
-  return key === undefined ? error : t(key);
+  if (!(error instanceof ApiError)) return error;
+  if (error.status === 413) return t("patrons.import.refused.tooLarge");
+  const code = error.code ?? "";
+  const refusal = Object.hasOwn(FILE_REFUSALS, code)
+    ? FILE_REFUSALS[code]
+    : undefined;
+  if (refusal === undefined) return error;
+  if (error.count !== undefined) return t(refusal.key, { count: error.count });
+  return refusal.counted ? error : t(refusal.key);
 }
 
 /** Each category code to the category id picked for it, as a select holds it: "" for none. */
@@ -75,11 +91,20 @@ function preselected(read: PatronImportPreviewOut): Choices {
   );
 }
 
-/** The mapping the import is sent: each code given a category, and no other. */
-function mapping(choices: Choices): Record<string, number> {
+/**
+ * The mapping the import is sent: each code given a category the select
+ * offers, and no other. A preselected id is held before the categories have
+ * loaded, while its select still shows "Not imported", so it is sent only
+ * once it is offered: what is sent is what the librarian saw.
+ */
+function mapping(
+  choices: Choices,
+  offered: readonly PatronCategoryOut[] | undefined,
+): Record<string, number> {
+  const ids = new Set((offered ?? []).map((one) => String(one.id)));
   return Object.fromEntries(
     Object.entries(choices)
-      .filter(([, id]) => id !== "")
+      .filter(([, id]) => ids.has(id))
       .map(([code, id]) => [code, Number(id)]),
   );
 }
@@ -133,7 +158,7 @@ function ImportForm({ onClose, onDone }: ImportFormProps) {
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (file === null || read === null || upload.isImporting) return;
-    upload.send(file, mapping(choices), onDone);
+    upload.send(file, mapping(choices, categories), onDone);
   }
 
   const error = upload.error ?? upload.readError;

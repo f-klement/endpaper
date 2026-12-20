@@ -538,6 +538,7 @@ export * from "./recordSetSerialisation.ts";
 export * from "./recordSetSource.ts";
 export * from "./recordSetStepOut.ts";
 export * from "./recordSetUpdate.ts";
+export * from "./recordSetWithdrawStepOut.ts";
 export * from "./recoveryPhraseIn.ts";
 export * from "./recoveryPhraseOut.ts";
 export * from "./refundIn.ts";

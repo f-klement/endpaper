@@ -1396,6 +1396,12 @@ class SettingKey(StrEnum):
     # of terms covers every member. `circulation.member_category` reads it, and
     # retiring the category it names is refused (`routers/fees.py`).
     MEMBER_LOAN_CATEGORY = "member_loan_category"
+    # Whether a vendor record set's licensed Books are listed on Home without the
+    # `licensed` ownership filter (ticket 896, owner Q383). Off by default: a
+    # package of tens of thousands of ebooks would bury the physical stock staff
+    # work with. `routers/books.list_books` reads it. No migration: the row
+    # defaults off.
+    HOME_LISTS_RECORD_SETS = "home_lists_record_sets"
 
     # The last outcome of each reminder sender, as one JSON object keyed by
     # sender. A settings row rather than a table because a table would need a

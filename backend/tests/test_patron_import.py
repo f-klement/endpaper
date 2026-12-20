@@ -7,7 +7,7 @@ from dataclasses import replace
 from datetime import UTC, date, datetime
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import event, select
 
 import circulation
 import fees
@@ -220,6 +220,26 @@ class TestTheLibrarianMapsEachCategoryCode:
             ("STRASSE KINDER", 1, child),
         ]
         assert _patrons(db) == {}
+
+    def test_the_preview_reads_the_categories_once_however_many_codes_the_file_carries(self, db):
+        _category(db, "C1")
+
+        def statements(text: str) -> list[str]:
+            seen: list[str] = []
+
+            def record(conn, cursor, statement, *rest):
+                seen.append(statement)
+
+            engine = db.get_bind()
+            event.listen(engine, "before_cursor_execute", record)
+            try:
+                patron_import.preview(db, text.encode())
+            finally:
+                event.remove(engine, "before_cursor_execute", record)
+            return seen
+
+        six_codes = "surname,categorycode\n" + "".join(f"Roe,C{n}\n" for n in range(6))
+        assert len(statements(six_codes)) == len(statements("surname,categorycode\nRoe,C1\n"))
 
     def test_the_preview_refuses_a_file_the_import_would_refuse_whole(self, db):
         with pytest.raises(patron_import.UnreadableFile) as refused:

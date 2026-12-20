@@ -10,6 +10,7 @@ from pydantic import AfterValidator, BaseModel, Field
 
 from enums import RecordCharset, RecordSetLoadKind, RecordSetSerialisation, RecordSetSource
 from models import RECORD_SET_NAME_MAX, RECORD_SET_NOTE_MAX, RECORD_SET_VENDOR_MAX
+from schemas.book import BulkResult
 from schemas.common import (
     UtcDateTime,
     lines_without_invisible_characters,
@@ -156,3 +157,11 @@ class RecordSetPreviewOut(BaseModel):
     #: Records with no usable `001`, or none a load can read.
     refused: int
     rows: list[RecordSetPreviewRow]
+
+
+class RecordSetWithdrawStepOut(BulkResult):
+    """What one step of withdrawing a set did, counted as `BulkResult` counts: stepped as a
+    load is (owner Q382), so `unchanged` counts again a Book a repeat meets still out."""
+
+    #: True where the step stopped at its time budget with Books left: call it again.
+    truncated: bool

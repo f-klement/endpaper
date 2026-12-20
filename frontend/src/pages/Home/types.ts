@@ -103,6 +103,17 @@ export const OWNERSHIP_FILTERS: {
 ];
 
 /**
+ * The pill for a vendor record set's Books, after the others and in library
+ * mode only, where sets exist. Home leaves those Books out unless the admin
+ * lists them (owner Q383), so this pill is the member's one way to them, and
+ * the record sets page's hint promises it.
+ */
+export const LICENSED_FILTER = {
+  label: "ownership.licensed",
+  value: OwnershipStatus.licensed,
+} as const satisfies { label: MessageKey; value: OwnershipStatus };
+
+/**
  * **Built from `pages/types.ts` rather than written out again.** The filter
  * offering a different set of formats from the editor is a library a member
  * can file a book into and then not find, and a hand written copy is how that

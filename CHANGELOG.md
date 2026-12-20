@@ -60,6 +60,14 @@
 - A staff action log on the lending settings page: who registered, changed or closed a patron's record, who took back, renewed or redated a loan, and who changed a setting, and when, kept for twelve months.
 - In library mode, an admin can load a vendor's record set file, ISO 2709 or MARCXML up to 256 MiB and 250,000 records, uploaded or read from a mounted folder, through the API in steps a client continues; the screen is to come.
 - An admin imports patrons from a CSV exported by another library system, Koha's included, picking in the dialog, in library mode, the category each category code in the file stands for; a row whose card number is taken, withdrawn or repeated, whose code was given no category, or which the registration form would refuse, is listed by row in the report and the rest imports. The import sends no mail and opens no account.
+- An admin can withdraw a vendor record set's ebooks to the trash and purge what it withdrew, both in steps a large set repeats, and delete an emptied set.
+- An admin decides whether a vendor record set's ebooks appear in the shelf listing without the licensed filter; they are left out by default.
+- The book page says when a record is a vendor's licensed ebook, and the public catalogue shows such an ebook as online with its links and the set's note.
+- A vendor record sets page under the library settings, to load, publish and withdraw a vendor's ebook package of MARC records.
+- Home's ownership filter offers licensed ebooks in library mode.
+- The patron import names the most rows one file may hold, says a file too large to send in the reader's language, and sends no category the dialog did not show as picked.
+- The staff action log records a secret cleared by a refused settings save, the overdue notices library mode turns on, and a key change whose request later failed; a refused save that wrote the Google switch now clears the lookup cache, and the count a lifecycle change was confirmed with is no longer logged as a setting.
+- The staff action log records a settings request whose change was kept, even where the request then failed or its own entries were lost to a failed commit, and none whose only write was rolled back, to a savepoint or whole.
 
 ## v0.23.0
 

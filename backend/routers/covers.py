@@ -162,9 +162,9 @@ _MULTIPART_BYTERANGES: Final = "multipart/byteranges"
 #: **The 400 and the 416 a `Range` header can also produce are left undeclared,
 #: and that is a refusal rather than an omission.**
 #: `tests/test_errors.py::TestTheDocumentDeclaresNoOtherRefusal` holds that this
-#: document declares no refusal but a 401, a 403 or a 404, which two published
-#: route docstrings argue from by name. Declaring another here would make both of
-#: them false through a decorator edit, and which refusals to declare is a
+#: document declares no refusal but a 401, a 403 or a 404, which the published
+#: route docstrings it names argue from. Declaring another here would make each
+#: of them false through a decorator edit, and which refusals to declare is a
 #: decision about the whole surface rather than about these two routes.
 #:
 #: **A conditional request is not a third key either.** `FileResponse` does no

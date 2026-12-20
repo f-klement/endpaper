@@ -1526,7 +1526,10 @@ def _standing_alone(
     """Each record, once written to `spool` declaring its own namespace, with nothing after it."""
     for record in records:
         record.tail = None
-        spool.write(ElementTree.tostring(record, encoding="unicode").encode())
+        # `tostring` writes a carriage return in text raw, which the step's parse reads back
+        # as a line feed; escaped, a field holding `&#13;` reads as the file holds it.
+        written = ElementTree.tostring(record, encoding="unicode").replace("\r", "&#13;")
+        spool.write(written.encode())
         yield record
 
 

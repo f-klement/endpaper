@@ -336,11 +336,16 @@ class TestEveryFieldOnVisitBookOutIsClassified:
         assert set(VISIT_ADDS) & set(WITHHELD) == set()
 
 
-class TestLibraryModeAddsTheLocationAndCallNumbersAndNothingElse:
-    def test_the_library_record_adds_exactly_the_titles_locations_and_call_numbers(self):
+class TestLibraryModeAddsTheShelfAndTheWayOnlineAndNothingElse:
+    def test_the_library_record_adds_exactly_the_locations_call_numbers_and_online_access(self):
+        """The online pair is a set Book's way in, in place of a shelf: the
+        set's note is the one field of a set a reader is shown, never its name,
+        vendor or key (ticket 896)."""
         assert set(LibraryBookOut.model_fields) - set(PublicBookOut.model_fields) == {
             "locations",
             "call_numbers",
+            "online_only",
+            "online_note",
         }
 
     def test_the_household_record_still_withholds_it(self):

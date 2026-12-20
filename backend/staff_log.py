@@ -41,13 +41,13 @@ retention job runs (`circulation.prune`) whatever loan period it applies.
 entry belongs to the change it describes, so both land or neither does.
 """
 
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from datetime import UTC, date, datetime, timedelta
 from typing import Any, Final, cast
 
 from sqlalchemy import CursorResult, delete, event, func, or_, select, update
-from sqlalchemy.orm import ORMExecuteState, Session
+from sqlalchemy.orm import ORMExecuteState, Session, SessionTransaction
 
 from enums import StaffAction
 from models import Loan, Patron, PatronFieldValue, StaffActionEntry
@@ -213,32 +213,60 @@ def settings_changed(
 @contextmanager
 def settings_route(db: Session, by_user_id: int, route: str) -> Iterator[None]:
     """**The seam every settings write route shares** (Q406, through
-    `auth.SettingsAdmin`): run the route's body, then, where it moved a row and
-    logged no setting of its own, add one entry naming the request by its method
-    and path, ids included, and commit.
+    `auth.SettingsAdmin`): run the route's body, then, where it kept a write
+    and kept no entry naming its settings, add one entry naming the request by
+    its method and path, ids included, and commit.
 
-    A row moved is one added, deleted or changed in a flush, or a bulk insert,
-    update or delete, except a row of this log the route added; or a write kept
-    outside the database the route reports (`moved_outside`). A setting written
-    back with the value it held changes nothing and is not logged. A route that
-    names its settings itself (`settings_changed`) keeps its own, finer entries
-    alone. A body that raises logs nothing, and its write is the route's to roll
-    back.
+    A write is a row added, deleted or changed in a flush, or a bulk insert,
+    update or delete, except a row of this log the route added to the session;
+    a naming entry is one added by `settings_changed`. Each counts for the
+    transaction it was made in: a savepoint released hands what it carried to
+    the transaction around it, a rollback, of a savepoint or of the outer
+    transaction, discards what that transaction carried, and only an outer
+    commit keeps it. A write kept outside the database the route reports
+    (`moved_outside`) counts as kept and unnamed. A setting written back with
+    the value it held changes nothing and is not logged.
+
+    **A body that returns**: what its open transaction carries counts as kept,
+    since the seam's commit carries it when the seam logs; when the seam does
+    not log, the open transaction is left to the route. **A body that raises**:
+    its open transaction counts for nothing; where it kept a write and no
+    naming entry, its open transaction is rolled back and its request is
+    logged before the raise leaves.
     """
     watch = _Watch()
     db.info.pop(_MOVED_OUTSIDE, None)
-    event.listen(db, "before_flush", watch.flushing)
-    event.listen(db, "do_orm_execute", watch.executing)
+    _listen(db, watch, event.listen)
     try:
         yield
-    finally:
-        event.remove(db, "before_flush", watch.flushing)
-        event.remove(db, "do_orm_execute", watch.executing)
-        outside = db.info.pop(_MOVED_OUTSIDE, False)
-    if (watch.moved or outside) and not watch.named:
-        at = datetime.now(UTC).replace(tzinfo=None)
-        db.add(_entry(StaffAction.SETTING_CHANGED, by_user_id, at, patron_id=None, field=route))
-        db.commit()
+    except BaseException:
+        if watch.unnamed(_stop_watching(db, watch), open_too=False):
+            db.rollback()
+            _log_the_request(db, by_user_id, route)
+        raise
+    if watch.unnamed(_stop_watching(db, watch), open_too=True):
+        _log_the_request(db, by_user_id, route)
+
+
+def _listen(db: Session, watch: _Watch, how: Callable[..., None]) -> None:
+    """Add `watch`'s listeners to `db` (`event.listen`), or take them off (`event.remove`)."""
+    how(db, "before_flush", watch.flushing)
+    how(db, "do_orm_execute", watch.executing)
+    how(db, "after_transaction_create", watch.beginning)
+    how(db, "after_commit", watch.committing)
+    how(db, "after_transaction_end", watch.ending)
+
+
+def _stop_watching(db: Session, watch: _Watch) -> bool:
+    """Stop `watch`, and answer whether the route reported a write outside."""
+    _listen(db, watch, event.remove)
+    return bool(db.info.pop(_MOVED_OUTSIDE, False))
+
+
+def _log_the_request(db: Session, by_user_id: int, route: str) -> None:
+    at = datetime.now(UTC).replace(tzinfo=None)
+    db.add(_entry(StaffAction.SETTING_CHANGED, by_user_id, at, patron_id=None, field=route))
+    db.commit()
 
 
 #: The key `moved_outside` marks the session with, for `settings_route` to read.
@@ -251,25 +279,86 @@ def moved_outside(db: Session) -> None:
     db.info[_MOVED_OUTSIDE] = True
 
 
-class _Watch:
-    """What a settings route's flushes and statements did: whether a row
-    moved, and whether the route logged a setting by name."""
+class _Carried:
+    """What one transaction carries: a write, a naming entry, and whether its
+    commit ran. `transaction` is the savepoint, or None for the outer one."""
 
-    def __init__(self) -> None:
+    def __init__(self, transaction: SessionTransaction | None) -> None:
+        self.transaction = transaction
         self.moved = False
         self.named = False
+        self.committed = False
+
+
+class _Watch:
+    """What a settings route kept: a write (`kept`) and a naming entry
+    (`named`), each counted once an outer commit carried it, from a stack of
+    the transactions still open, the outer one at the bottom.
+
+    The outer frame stands for whichever outer transaction runs next, so a
+    write seen before the session begins one is carried by it. A savepoint
+    begun before the watch has no frame: its writes count for the frame below.
+    """
+
+    def __init__(self) -> None:
+        self.kept = False
+        self.named = False
+        self._open = [_Carried(None)]
+
+    def unnamed(self, outside: bool, *, open_too: bool) -> bool:
+        """Whether a write was kept and no naming entry was: a write outside or
+        one an outer commit carried, and with `open_too`, one a transaction
+        still open carries, which the seam's own commit would keep."""
+        frames = self._open if open_too else []
+        moved = outside or self.kept or any(t.moved for t in frames)
+        return moved and not (self.named or any(t.named for t in frames))
+
+    def beginning(self, _session: Session, transaction: SessionTransaction) -> None:
+        if transaction.nested:
+            self._open.append(_Carried(transaction))
+
+    def committing(self, session: Session) -> None:
+        # Fires for a savepoint released and an outer commit alike, before the
+        # transaction ends; the savepoint is still the session's nested one.
+        committed = session.get_nested_transaction()
+        for carried in self._open:
+            if carried.transaction is committed:
+                carried.committed = True
+
+    def ending(self, _session: Session, transaction: SessionTransaction) -> None:
+        # Fires on every end, a commit, a rollback, a rollback whose database
+        # call raised and `Session.close()`; only a commit marked it kept. A
+        # flush's own subtransaction is neither nested nor outer and is skipped.
+        if transaction.nested and self._open[-1].transaction is transaction:
+            _hand_on(self._open.pop(), self._open[-1])
+        elif transaction.parent is None:
+            outer = self._open[0]
+            if outer.committed:
+                self.kept = self.kept or outer.moved
+                self.named = self.named or outer.named
+            self._open = [_Carried(None)]
 
     def flushing(self, session: Session, _context: object, _instances: object) -> None:
+        top = self._open[-1]
         for row in session.new:
             if isinstance(row, StaffActionEntry):
-                self.named = self.named or row.action == StaffAction.SETTING_CHANGED
+                top.named = top.named or row.action == StaffAction.SETTING_CHANGED
             else:
-                self.moved = True
+                top.moved = True
         changed = (row for row in session.dirty if session.is_modified(row))
-        self.moved = self.moved or bool(session.deleted) or any(changed)
+        top.moved = top.moved or bool(session.deleted) or any(changed)
 
     def executing(self, state: ORMExecuteState) -> None:
-        self.moved = self.moved or state.is_insert or state.is_update or state.is_delete
+        top = self._open[-1]
+        top.moved = top.moved or state.is_insert or state.is_update or state.is_delete
+
+
+def _hand_on(savepoint: _Carried, around: _Carried) -> None:
+    """A savepoint ended: if it was released, the transaction around it now
+    carries what it carried."""
+    if savepoint.committed:
+        around.moved = around.moved or savepoint.moved
+        around.named = around.named or savepoint.named
 
 
 def patron_erased(db: Session, patron_id: int, by_user_id: int, at: datetime) -> None:

@@ -1662,6 +1662,58 @@ describe("BookDetail ownership", () => {
   });
 });
 
+function stubVendorRecord() {
+  stubLoad({
+    book: makeBook({
+      id: 1,
+      added_by: null,
+      ownership: OwnershipStatus.licensed,
+    }),
+  });
+}
+
+describe("BookDetail of a vendor's ebook", () => {
+  it("says the record is the vendor's", async () => {
+    stubVendorRecord();
+    renderDetail();
+
+    expect(await screen.findByRole("note")).toHaveTextContent(
+      "the vendor's next load",
+    );
+  });
+
+  it("offers no ownership, copy, file or lending control", async () => {
+    stubVendorRecord();
+    renderDetail();
+    await openSection("Filing this copy");
+    await openSection("Your copies");
+
+    expect(screen.queryByRole("button", { name: "On the shelf" })).toBeNull();
+    expect(screen.queryByText("Copies")).toBeNull();
+    expect(screen.queryByText("Book files")).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "Lending this copy" }),
+    ).toBeNull();
+  });
+
+  it("says nothing of a vendor on a book the library owns", async () => {
+    stubLoad({
+      book: makeBook({
+        id: 1,
+        added_by: OWNER,
+        ownership: OwnershipStatus.owned,
+      }),
+    });
+    renderDetail();
+    await openSection("Filing this copy");
+
+    expect(
+      await screen.findByRole("button", { name: "On the shelf" }),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("note")).toBeNull();
+  });
+});
+
 describe("BookDetail marking a copy lost", () => {
   it("lets the member who added a copy at home mark it lost", async () => {
     const book = stubLoad();

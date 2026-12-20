@@ -112,6 +112,7 @@ import type {
   PurgeResult,
   QuoteCreate,
   QuoteOut,
+  RecordSetWithdrawStepOut,
   Refusal,
   ScannedListIn,
   ScannedListOut,
@@ -7184,6 +7185,239 @@ export function useListQuotes<
   return withQueryKey(query, queryOptions.queryKey);
 }
 
+export const getWithdrawRecordSetUrl = (recordSetId: number) => {
+  return `/api/books/record-sets/${recordSetId}`;
+};
+
+/**
+ * Withdraw every Book of a vendor record set to the trash, as a load withdraws a record.
+ *
+ * Admin only. Each Book stays in the trash with its key, so the next load of the set
+ * restores the ones its file still names, and the set's purge deletes the rest for good.
+ * A Book a harvester could see leaves a deleted header, as any trashed Book does.
+ *
+ * **Stepped as a load is** (owner Q382): while `truncated`, call it again. Counted as
+ * `DELETE /import-batches/{id}` counts: `updated` the Books this step trashed,
+ * `unchanged` a copy that is out, `skipped` always 0. A repeat trashes nothing already
+ * trashed.
+ * @summary Withdraw Record Set
+ */
+export const withdrawRecordSet = async (
+  recordSetId: number,
+  options?: Parameters<typeof customFetch>[1],
+): Promise<RecordSetWithdrawStepOut> => {
+  return customFetch<RecordSetWithdrawStepOut>(
+    getWithdrawRecordSetUrl(recordSetId),
+    {
+      ...options,
+      method: "DELETE",
+    },
+  );
+};
+
+export const getWithdrawRecordSetMutationKey = () =>
+  ["withdrawRecordSet"] as const;
+
+export const getWithdrawRecordSetMutationOptions = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof withdrawRecordSet>>,
+    TError,
+    WithdrawRecordSetMutationVariables,
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof withdrawRecordSet>>,
+  TError,
+  WithdrawRecordSetMutationVariables,
+  TContext
+> => {
+  const mutationKey = getWithdrawRecordSetMutationKey();
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof withdrawRecordSet>>,
+    WithdrawRecordSetMutationVariables
+  > = (props) => {
+    const { recordSetId } = props ?? {};
+
+    return withdrawRecordSet(recordSetId, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type WithdrawRecordSetMutationResult = NonNullable<
+  Awaited<ReturnType<typeof withdrawRecordSet>>
+>;
+
+export type WithdrawRecordSetMutationError = Refusal | HTTPValidationError;
+export type WithdrawRecordSetMutationVariables = { recordSetId: number };
+
+/**
+ * Withdraw every Book of a vendor record set to the trash, as a load withdraws a record.
+ *
+ * Admin only. Each Book stays in the trash with its key, so the next load of the set
+ * restores the ones its file still names, and the set's purge deletes the rest for good.
+ * A Book a harvester could see leaves a deleted header, as any trashed Book does.
+ *
+ * **Stepped as a load is** (owner Q382): while `truncated`, call it again. Counted as
+ * `DELETE /import-batches/{id}` counts: `updated` the Books this step trashed,
+ * `unchanged` a copy that is out, `skipped` always 0. A repeat trashes nothing already
+ * trashed.
+ * @summary Withdraw Record Set
+ */
+export const useWithdrawRecordSet = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(
+  options?: {
+    mutation?: UseMutationOptions<
+      Awaited<ReturnType<typeof withdrawRecordSet>>,
+      TError,
+      WithdrawRecordSetMutationVariables,
+      TContext
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseMutationResult<
+  Awaited<ReturnType<typeof withdrawRecordSet>>,
+  TError,
+  WithdrawRecordSetMutationVariables,
+  TContext
+> => {
+  return useMutation(getWithdrawRecordSetMutationOptions(options), queryClient);
+};
+export const getPurgeWithdrawnOfRecordSetUrl = (recordSetId: number) => {
+  return `/api/books/record-sets/${recordSetId}/trash`;
+};
+
+/**
+ * Delete for good every withdrawn Book of a vendor record set (owner Q328).
+ *
+ * Admin only, and only the set's Books in the trash: a Book of it on the shelf, and every
+ * other Book in the trash, stays. A set Book has no adder, so `_purgeable_by` gives it to
+ * an admin's deliberate purge. A Book purged here is gone with its key, so a later load
+ * naming the record adds it as new. Its instance goes with it, since a set Book never
+ * shares one with the library's own copy (owner Q330).
+ *
+ * **Stepped as a load is** (owner Q382): while `truncated`, call it again. `purged`
+ * counts this step's.
+ * @summary Purge Withdrawn Of Record Set
+ */
+export const purgeWithdrawnOfRecordSet = async (
+  recordSetId: number,
+  options?: Parameters<typeof customFetch>[1],
+): Promise<PurgeResult> => {
+  return customFetch<PurgeResult>(
+    getPurgeWithdrawnOfRecordSetUrl(recordSetId),
+    {
+      ...options,
+      method: "DELETE",
+    },
+  );
+};
+
+export const getPurgeWithdrawnOfRecordSetMutationKey = () =>
+  ["purgeWithdrawnOfRecordSet"] as const;
+
+export const getPurgeWithdrawnOfRecordSetMutationOptions = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof purgeWithdrawnOfRecordSet>>,
+    TError,
+    PurgeWithdrawnOfRecordSetMutationVariables,
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof purgeWithdrawnOfRecordSet>>,
+  TError,
+  PurgeWithdrawnOfRecordSetMutationVariables,
+  TContext
+> => {
+  const mutationKey = getPurgeWithdrawnOfRecordSetMutationKey();
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof purgeWithdrawnOfRecordSet>>,
+    PurgeWithdrawnOfRecordSetMutationVariables
+  > = (props) => {
+    const { recordSetId } = props ?? {};
+
+    return purgeWithdrawnOfRecordSet(recordSetId, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type PurgeWithdrawnOfRecordSetMutationResult = NonNullable<
+  Awaited<ReturnType<typeof purgeWithdrawnOfRecordSet>>
+>;
+
+export type PurgeWithdrawnOfRecordSetMutationError =
+  | Refusal
+  | HTTPValidationError;
+export type PurgeWithdrawnOfRecordSetMutationVariables = {
+  recordSetId: number;
+};
+
+/**
+ * Delete for good every withdrawn Book of a vendor record set (owner Q328).
+ *
+ * Admin only, and only the set's Books in the trash: a Book of it on the shelf, and every
+ * other Book in the trash, stays. A set Book has no adder, so `_purgeable_by` gives it to
+ * an admin's deliberate purge. A Book purged here is gone with its key, so a later load
+ * naming the record adds it as new. Its instance goes with it, since a set Book never
+ * shares one with the library's own copy (owner Q330).
+ *
+ * **Stepped as a load is** (owner Q382): while `truncated`, call it again. `purged`
+ * counts this step's.
+ * @summary Purge Withdrawn Of Record Set
+ */
+export const usePurgeWithdrawnOfRecordSet = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(
+  options?: {
+    mutation?: UseMutationOptions<
+      Awaited<ReturnType<typeof purgeWithdrawnOfRecordSet>>,
+      TError,
+      PurgeWithdrawnOfRecordSetMutationVariables,
+      TContext
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseMutationResult<
+  Awaited<ReturnType<typeof purgeWithdrawnOfRecordSet>>,
+  TError,
+  PurgeWithdrawnOfRecordSetMutationVariables,
+  TContext
+> => {
+  return useMutation(
+    getPurgeWithdrawnOfRecordSetMutationOptions(options),
+    queryClient,
+  );
+};
 export const getScanAddUrl = () => {
   return `/api/books/scan`;
 };
@@ -8491,14 +8725,18 @@ export const getEmptyTrashUrl = () => {
 };
 
 /**
- * Delete for good every Book in the caller's trash that `_purgeable_by`
- * lets them destroy.
+ * Delete for good every Book in the caller's trash that they may destroy:
+ * the ones they added, and for an admin also those nobody added.
  *
- * The rest of the listing is left where it is and not counted. Filtered in
- * Python rather than SQL so the rule has one spelling: the trash is small,
- * and `_purge` loads every row it deletes anyway. There is no automatic
- * expiry: this app has no scheduler, and a sweep at startup would delete on
- * restart timing rather than on any schedule anybody chose.
+ * The rest of the listing is left where it is, not walked and not counted.
+ * There is no automatic expiry: this
+ * app has no scheduler, and a sweep at startup would delete on restart timing
+ * rather than on any schedule anybody chose.
+ *
+ * **Stepped as a set's purge is** (`_in_steps`): while `truncated`, call it
+ * again. A withdrawn vendor set puts up to 250,000 Books in an admin's trash,
+ * and purging them in one request outlasts any proxy (`_SLICE` says by how
+ * much). The trash page repeats the call, so one press still empties it.
  * @summary Empty Trash
  */
 export const emptyTrash = async (
@@ -8555,14 +8793,18 @@ export type EmptyTrashMutationResult = NonNullable<
 export type EmptyTrashMutationError = Refusal;
 
 /**
- * Delete for good every Book in the caller's trash that `_purgeable_by`
- * lets them destroy.
+ * Delete for good every Book in the caller's trash that they may destroy:
+ * the ones they added, and for an admin also those nobody added.
  *
- * The rest of the listing is left where it is and not counted. Filtered in
- * Python rather than SQL so the rule has one spelling: the trash is small,
- * and `_purge` loads every row it deletes anyway. There is no automatic
- * expiry: this app has no scheduler, and a sweep at startup would delete on
- * restart timing rather than on any schedule anybody chose.
+ * The rest of the listing is left where it is, not walked and not counted.
+ * There is no automatic expiry: this
+ * app has no scheduler, and a sweep at startup would delete on restart timing
+ * rather than on any schedule anybody chose.
+ *
+ * **Stepped as a set's purge is** (`_in_steps`): while `truncated`, call it
+ * again. A withdrawn vendor set puts up to 250,000 Books in an admin's trash,
+ * and purging them in one request outlasts any proxy (`_SLICE` says by how
+ * much). The trash page repeats the call, so one press still empties it.
  * @summary Empty Trash
  */
 export const useEmptyTrash = <TError = Refusal, TContext = unknown>(

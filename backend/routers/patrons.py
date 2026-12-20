@@ -134,7 +134,7 @@ from schemas import (
     PatronUpdate,
     PatronUpdatedOut,
 )
-from schemas.common import Page
+from schemas.common import Page, RowIdField
 from schemas.labels import CardPlanOut, CardRefused, CardRequest, PlannedCard
 from schemas.patron import PatronFieldIn, PatronFieldOut, PatronFieldValueOut, StaffActionOut
 from schemas.patron_card import PaidByAnotherOut
@@ -586,8 +586,10 @@ def register_patron(
     return PatronRegisteredOut.model_validate(patron)
 
 
-#: The mapping an import request sends: each category code to a category id.
-_CATEGORY_MAPPING: Final = TypeAdapter(dict[str, int])
+#: The mapping an import request sends: each category code to a category id,
+#: bounded as a row id, since an id past the integer column reaches the driver
+#: as an `OverflowError` and a 500 rather than the 400 this answers.
+_CATEGORY_MAPPING: Final = TypeAdapter(dict[str, RowIdField])
 
 
 def _patron_file(file: UploadFile) -> bytes:
@@ -603,7 +605,10 @@ def _patron_file(file: UploadFile) -> bytes:
 
 def _unreadable(error: patron_import.UnreadableFile) -> HTTPException:
     """A file that cannot be imported at all: a 400 coded by `patron_import.Unreadable`."""
-    return HTTPException(status_code=400, detail={"message": str(error), "code": error.code})
+    detail: dict[str, object] = {"message": str(error), "code": error.code}
+    if error.count is not None:
+        detail["count"] = error.count
+    return HTTPException(status_code=400, detail=detail)
 
 
 @router.post("/import/preview", response_model=PatronImportPreviewOut)

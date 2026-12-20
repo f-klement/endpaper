@@ -38,6 +38,7 @@ from pathlib import Path, PurePosixPath
 from typing import IO, TYPE_CHECKING, BinaryIO, Final
 
 from sqlalchemy import func
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 import config
@@ -84,6 +85,7 @@ NOT_RESUMABLE: Final = "not_resumable"
 FILE_CHANGED: Final = "file_changed"
 NAME_TAKEN: Final = "name_taken"
 DOORS_NESTED: Final = "doors_nested"
+SET_HAS_BOOKS: Final = "set_has_books"
 
 
 class Refused(Exception):
@@ -105,7 +107,7 @@ def create(db: Session, creator_id: int, values: Mapping[str, object]) -> Record
     record_set = RecordSet(created_by_user_id=creator_id)
     _write(db, record_set, values)
     db.add(record_set)
-    db.commit()
+    _commit(db, record_set)
     db.refresh(record_set)
     return record_set
 
@@ -113,7 +115,7 @@ def create(db: Session, creator_id: int, values: Mapping[str, object]) -> Record
 def update(db: Session, record_set: RecordSet, changes: Mapping[str, object]) -> RecordSet:
     """`record_set` with `changes` written over it. Commits."""
     _write(db, record_set, changes)
-    db.commit()
+    _commit(db, record_set)
     db.refresh(record_set)
     return record_set
 
@@ -129,14 +131,54 @@ def _write(db: Session, record_set: RecordSet, values: Mapping[str, object]) -> 
         setattr(record_set, name, value)
     if not record_set.published and (record_set.sru or record_set.oai):
         raise Refused(400, "SRU and OAI hand out a set only while it is in the catalogue.", DOORS_NESTED)
-    same_name = db.query(RecordSet.id).filter(RecordSet.name_folded == fold_collection_name(record_set.name))
-    if record_set.id is not None:
-        same_name = same_name.filter(RecordSet.id != record_set.id)
+    if _name_taken(db, record_set.name, record_set.id):
+        raise Refused(409, _NAME_TAKEN, NAME_TAKEN)
+
+
+_NAME_TAKEN: Final = "Another record set already has that name."
+
+
+def _commit(db: Session, record_set: RecordSet) -> None:
+    """Commit, answering a name another set took between `_write`'s check and here as the
+    same 409 the check gives, not a 500. Asked again after the rollback, as
+    `stations._name_taken_meanwhile` does, since each engine names the constraint
+    differently; anything else the commit refused is raised."""
+    name, own_id = record_set.name, record_set.id
+    try:
+        db.commit()
+    except IntegrityError as error:
+        db.rollback()
+        if _name_taken(db, name, own_id):
+            raise Refused(409, _NAME_TAKEN, NAME_TAKEN) from error
+        raise
+
+
+def _name_taken(db: Session, name: str, own_id: int | None) -> bool:
+    """Whether a set other than `own_id` holds `name`, in any case."""
+    same_name = db.query(RecordSet.id).filter(RecordSet.name_folded == fold_collection_name(name))
+    if own_id is not None:
+        same_name = same_name.filter(RecordSet.id != own_id)
     # No autoflush: the rename this checks would be flushed into the unique index first.
     with db.no_autoflush:
-        taken = same_name.first()
-    if taken is not None:
-        raise Refused(409, "Another record set already has that name.", NAME_TAKEN)
+        return same_name.first() is not None
+
+
+def delete(db: Session, viewer_id: int, record_set: RecordSet) -> None:
+    """Delete the set and its loads, with what they kept on disk. Commits.
+
+    **Refused while a Book of it is left, on the shelf or in the trash**, which the admin
+    withdraws and purges first: `fk_books_record_set_id` restricts the delete anyway, and
+    refusing here says why. Refused too while a load of it runs, and the load guard is held
+    to the commit, so no load adds a Book between the count and the delete. Each load's
+    files go before its row does, since `_sweep_closed` finds files only by a row naming them.
+    """
+    with one_load(record_set.id):
+        if any(book_counts(db, viewer_id, [record_set.id])[record_set.id]):
+            raise Refused(409, "Withdraw and purge the set's Books before deleting it.", SET_HAS_BOOKS)
+        for load in loads_of(db, record_set.id):
+            _discard(load.id)
+        db.delete(record_set)
+        db.commit()
 
 
 def book_counts(db: Session, viewer_id: int, ids: Iterable[int]) -> dict[int, tuple[int, int]]:
@@ -174,7 +216,8 @@ def folder_files() -> list[str] | None:
     root = config.record_set_dir()
     if root is None:
         return None
-    found = (path for path in root.rglob("*") if _inside(root, path))
+    spool = SPOOL_DIR.resolve()
+    found = (path for path in root.rglob("*") if _inside(root, spool, path))
     return sorted(path.relative_to(root).as_posix() for path in itertools.islice(found, FOLDER_LISTED))
 
 
@@ -195,15 +238,19 @@ def _in_folder(file_name: str) -> Path:
     ):
         raise Refused(400, "That file is not in the record set folder.")
     candidate = root / relative
-    if not _inside(root, candidate):
+    if not _inside(root, SPOOL_DIR.resolve(), candidate):
         raise Refused(400, "That file is not in the record set folder.")
     return candidate.resolve()
 
 
-def _inside(root: Path, path: Path) -> bool:
-    """Whether `path` is a file inside `root` once every link on the way is resolved."""
+def _inside(root: Path, spool: Path, path: Path) -> bool:
+    """Whether `path` is a file inside `root` once every link on the way is resolved, and
+    not under `spool`, which is `SPOOL_DIR` resolved since it may be a link into the folder:
+    a folder mounted over the spool would otherwise list and load another load's spooled
+    file, which the next load of any set deletes under it. The caller resolves it once,
+    since a folder listing asks this of every file."""
     resolved = path.resolve()
-    return resolved.is_relative_to(root) and resolved.is_file()
+    return resolved.is_relative_to(root) and not resolved.is_relative_to(spool) and resolved.is_file()
 
 
 # ── The file a load reads ─────────────────────────────────────────────────────
@@ -433,8 +480,8 @@ def resume(db: Session, viewer_id: int, load: RecordSetLoad) -> Step:
 
     409 `not_resumable` for a finished load or one another load of the set has followed,
     and 409 `file_changed` where the file is gone or its hash is not the one the load
-    started on, or its framing fails where the count found it whole: a position counted
-    in one file means nothing in another.
+    started on, or its framing fails where the count found it whole, or it changed while a
+    step read it: a position counted in one file means nothing in another.
     """
     until = deadline.in_(STEP_SECONDS)
     with one_load(load.record_set_id):
@@ -525,7 +572,7 @@ def _steps(db: Session, viewer_id: int, load: RecordSetLoad, path: Path, until: 
             db.commit()
             if deadline.left(until) <= 0:
                 return Step(load, total_of(load), truncated=True)
-    return _finish(db, importer, load)
+    return _finish(db, importer, load, path)
 
 
 @contextmanager
@@ -548,7 +595,8 @@ def _records(
 ) -> Iterator[ElementTree.Element | None]:
     """A set file's records, a reading refusal answered 400, and a file changed under a
     load's step 409 `file_changed`, as `resume` answers a changed hash: the file was
-    accepted, so the fault is the change, and the load stays resumable once it is undone."""
+    accepted, so the fault is the change, and the load stays resumable once it is undone.
+    The `file_changed` of `_finish`, a change found after the last step read, closes it."""
     with _reading_refused():
         try:
             yield from records
@@ -556,20 +604,58 @@ def _records(
             raise Refused(409, str(error), FILE_CHANGED) from error
 
 
-def _finish(db: Session, importer: SetImport, load: RecordSetLoad) -> Step:
+def _finish(db: Session, importer: SetImport, load: RecordSetLoad, path: Path) -> Step:
     """A load read to its end: swept if full, stamped finished, its spool and sidecar gone.
 
     **Swept only where every record the count found was read**: the reading ending early,
     whatever the cause, leaves keys the sidecar never saw, and a sweep then would withdraw
     their Books.
+
+    **And only where the file is still the one the load started on.** The hash is taken
+    before a step reads, so a file written in place while the last step reads it leaves
+    the sidecar holding keys of two files, and a sweep then would withdraw the Books whose
+    records that reading missed. Such a load is closed unswept and answers 409
+    `file_changed`: resumed, it would sweep with those same keys.
+
+    **Only the last step is covered.** A file written in place under an earlier step is
+    refused by the next `resume`'s hash, but the load stays resumable, so a file restored
+    byte for byte afterwards resumes and is swept with the mixed step's keys.
     """
     total = total_of(load)
-    if load.kind == RecordSetLoadKind.FULL and load.position == total:
+    full = load.kind == RecordSetLoadKind.FULL and load.position == total
+    changed = full and not _read_as_started(load, path)
+    if full and not changed:
         importer.sweep(_remembered(load.id))
     load.finished_at = datetime.now(UTC).replace(tzinfo=None)
     db.commit()
     _discard(load.id)
+    if changed:
+        raise Refused(
+            409,
+            "The file changed while this load read it, so nothing it left out was withdrawn. Load it again.",
+            FILE_CHANGED,
+        )
     return Step(load, total, truncated=False)
+
+
+def _read_as_started(load: RecordSetLoad, path: Path) -> bool:
+    """Whether the file the load's steps read is still the one it started on. Only a folder
+    ISO 2709 load's steps read a file something else may write: a MARCXML load's read the
+    spool its `start` wrote, and an upload's `path` is the server's own spool.
+
+    **A file that is gone or unreadable counts as changed.** Deleted, moved or made
+    unreadable while the step read it, it can no longer prove what that step read, and the
+    error would be a 500 that leaves the load unfinished and answering `file_changed` to
+    every resume. **Any other `OSError` stays a 500**: a transient one (EIO, EMFILE, a stale
+    handle) says nothing about the file, and the load left at its end is swept by a resume
+    whose rehash succeeds, where closing it would make the whole file load again.
+    """
+    if load.serialisation != RecordSetSerialisation.ISO2709 or load.source != RecordSetSource.FOLDER:
+        return True
+    try:
+        return _digest(path) == load.file_sha256
+    except FileNotFoundError, NotADirectoryError, PermissionError:
+        return False
 
 
 def _sweep_closed(db: Session) -> None:

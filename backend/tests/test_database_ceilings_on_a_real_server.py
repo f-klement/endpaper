@@ -6,6 +6,10 @@ writers that count before they write race by design (SQLite serialises from a
 transaction's first write, which they reach after counting), and nothing takes
 a row lock for an edit to wait on.
 
+It also holds what a statement binds: a writer handing the server one id list
+per vendor record set passes pg8000's 65,535 parameters well short of a set's
+250,000 Books (owner Q329).
+
 **Skipped, at runtime, when the suite is on SQLite**, as
 `test_database_tls_on_a_real_server.py` is and for the same reason. The
 pipeline's `test:postgres` job names this file.
@@ -18,7 +22,7 @@ import time
 from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
-from typing import Final
+from typing import Any, Final
 
 import pytest
 from httpx import Response
@@ -39,7 +43,14 @@ import recognition
 from catalogue import Heading, Link, Record
 from classifications import add_headings
 from database import engine, server_fields
-from enums import ClassificationScheme, HoldState, LoanRequestStatus
+from enums import (
+    BookFormat,
+    ClassificationScheme,
+    HoldState,
+    LoanRequestStatus,
+    OwnershipStatus,
+    RecordOrigin,
+)
 from errors import MetAnotherChange
 from importing import Import, MarcImport, OpdsImport
 from models import (
@@ -60,6 +71,7 @@ from schemas import MAX_CLASSIFICATIONS_PER_BOOK
 from schemas.classification import ClassificationIn
 from tests import test_folding
 from tests.helpers import JPEG_BYTES, PNG_BYTES
+from tests.routers import test_books_trash
 from tests.routers.test_books_cover_images import _images_of, _shelve
 from tests.routers.test_books_cover_images import _upload as _upload_cover_image
 from tests.routers.test_imports import csv_bytes, goodreads_row
@@ -79,6 +91,7 @@ if engine.dialect.name != "postgresql":
 #: Reached through the module, because a `Test` class imported by name is
 #: collected here a second time.
 _merge_racing = test_folding.TestAMergeHoldsTheKeepersCeilings._merge_racing
+_a_record_set = test_books_trash.TestWithdrawingARecordSet.a_set
 
 
 class TestHoldingABooksCeilingsTakesNoSharedLockSlotPerBook:
@@ -1275,3 +1288,46 @@ class TestAReturnHoldsItsCopyBeforeItReadsTheQueue:
             placed.result(timeout=_RACE_BOUND_SECONDS)
 
         assert taken == patron
+
+
+#: Licensed ebooks of one set, each on its own instance, inserted by the server: through the
+#: ORM a seed this size would cost the test most of its run.
+_SEED_A_SET: Final = (
+    "WITH made AS (INSERT INTO instances (title, record_origin) SELECT 'A licensed ebook ' || n, :origin"
+    " FROM generate_series(1, :books) AS n RETURNING id)"
+    " INSERT INTO books (instance_id, record_set_id, record_set_key, ownership, format)"
+    " SELECT id, :record_set, 'e' || id, :licensed, :ebook FROM made"
+)
+
+
+class TestASetPastAStatementsParameterCapIsWithdrawn:
+    """A vendor set holds up to 250,000 Books (owner Q329), and pg8000 binds at most 65,535
+    parameters a statement: a withdraw naming them all in one list is a 500 that leaves the
+    set impossible to empty, and so to delete. 33,000 Books are past it because
+    `lending.unavailable_on` binds the list twice, once for loans and once for pickups."""
+
+    def test_withdrawing_33000_books_trashes_every_one(self, client, admin, db):
+        vendor = _a_record_set(client, admin, db)
+        db.execute(
+            text(_SEED_A_SET),
+            {
+                "books": 33_000,
+                "record_set": vendor,
+                "licensed": OwnershipStatus.LICENSED.value,
+                "ebook": BookFormat.EBOOK.value,
+                "origin": RecordOrigin.RECORD_SET.value,
+            },
+        )
+        db.commit()
+
+        steps: list[dict[str, Any]] = []
+        while not steps or steps[-1]["truncated"]:
+            # Bounded, so a step that never stops answering `truncated` is a red with a
+            # reason rather than a hang.
+            assert len(steps) < 1_000, steps[-1]
+            res = client.delete(f"/api/books/record-sets/{vendor}", headers=admin["headers"])
+            assert res.status_code == 200, res.text
+            steps.append(res.json())
+
+        live = db.query(Book).filter(Book.record_set_id == vendor, Book.deleted_at.is_(None)).count()
+        assert (sum(step["updated"] for step in steps), live) == (33_000, 0)

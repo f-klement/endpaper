@@ -953,7 +953,7 @@ repeat the argument.
 |  | [A tie at the add door refuses without naming a Book](decisions.md#a-tie-at-the-add-door-refuses-without-naming-a-book) | 176 |
 |  | [An import row whose ISBN only the trash view holds is listed "in the trash"](decisions.md#an-import-row-whose-isbn-only-the-trash-view-holds-is-listed-in-the-trash) | 219 |
 |  | [The add door refuses another member's trashed holder, and purges only the caller's own](decisions.md#the-add-door-refuses-another-members-trashed-holder-and-purges-only-the-callers-own) | 570 |
-|  | [Deleting for good reaches only the trashed Books the caller added](decisions.md#deleting-for-good-reaches-only-the-trashed-books-the-caller-added) | 760 |
+|  | [Deleting for good reaches only the trashed Books the caller added](decisions.md#deleting-for-good-reaches-only-the-trashed-books-the-caller-added) | 858 |
 |  | [A merge folds away only the Books the caller added, unless the caller is an admin](decisions.md#a-merge-folds-away-only-the-books-the-caller-added-unless-the-caller-is-an-admin) | 652 |
 |  | [A Book the member cannot see answers as no Book, and a trashed one is not theirs to purge](decisions.md#a-book-the-member-cannot-see-answers-as-no-book-and-a-trashed-one-is-not-theirs-to-purge) | 204 |
 |  | [ISBNs compare by `isbn.parse`](decisions.md#isbns-compare-by-isbnparse) | 88 |
@@ -1343,7 +1343,7 @@ repeat the argument.
 | A Book is an item; its description is an instance (2026-11-23) | [The revision and a restore version a cover by its bytes](decisions.md#the-revision-and-a-restore-version-a-cover-by-its-bytes) | 44 |
 | A Book is an item; its description is an instance (2026-11-23) | [The revision keeps a losing cover as an image; a merge sweeps it](decisions.md#the-revision-keeps-a-losing-cover-as-an-image-a-merge-sweeps-it) | 99 |
 | A Book is an item; its description is an instance (2026-11-23) | [Each revision commits on its own](decisions.md#each-revision-commits-on-its-own) | 64 |
-|  | [A library forks and types its own catalogue sources (2026-11-25)](decisions.md#a-library-forks-and-types-its-own-catalogue-sources-2026-11-25) | 20,162 |
+|  | [A library forks and types its own catalogue sources (2026-11-25)](decisions.md#a-library-forks-and-types-its-own-catalogue-sources-2026-11-25) | 20,920 |
 | A library forks and types its own catalogue sources (2026-11-25) | [A fork is an overlay that keeps the shipped door](decisions.md#a-fork-is-an-overlay-that-keeps-the-shipped-door) | 213 |
 | A library forks and types its own catalogue sources (2026-11-25) | [A fork edits the timeout alone, up to the existing ceiling](decisions.md#a-fork-edits-the-timeout-alone-up-to-the-existing-ceiling) | 191 |
 | A library forks and types its own catalogue sources (2026-11-25) | [A fork, a revert and a list reset exist in library mode only](decisions.md#a-fork-a-revert-and-a-list-reset-exist-in-library-mode-only) | 238 |
@@ -1401,7 +1401,7 @@ repeat the argument.
 | A library forks and types its own catalogue sources (2026-11-25) | [The merged gate runs in shards and stops at the first red (2026-12-14)](decisions.md#the-merged-gate-runs-in-shards-and-stops-at-the-first-red-2026-12-14) | 386 |
 | A library forks and types its own catalogue sources (2026-11-25) | [The library in numbers publishes the ISO 2789 core sheet of an ended year, and nothing else (2026-12-15)](decisions.md#the-library-in-numbers-publishes-the-iso-2789-core-sheet-of-an-ended-year-and-nothing-else-2026-12-15) | 339 |
 | A library forks and types its own catalogue sources (2026-11-25) | [ISO 2709 read through libyaz (2026-12-15)](decisions.md#iso-2709-read-through-libyaz-2026-12-15) | 221 |
-| A library forks and types its own catalogue sources (2026-11-25) | [Licensed ebooks arrive as vendor record sets, kept out of lending (2026-12-17)](decisions.md#licensed-ebooks-arrive-as-vendor-record-sets-kept-out-of-lending-2026-12-17) | 1,233 |
+| A library forks and types its own catalogue sources (2026-11-25) | [Licensed ebooks arrive as vendor record sets, kept out of lending (2026-12-17)](decisions.md#licensed-ebooks-arrive-as-vendor-record-sets-kept-out-of-lending-2026-12-17) | 1,923 |
 | A library forks and types its own catalogue sources (2026-11-25) | ["New on the shelf" lists the newest public titles by id, and `newest` stays out of the sort subset (2026-12-17)](decisions.md#new-on-the-shelf-lists-the-newest-public-titles-by-id-and-newest-stays-out-of-the-sort-subset-2026-12-17) | 398 |
 | A library forks and types its own catalogue sources (2026-11-25) | [OpenAthens sign in for library patrons (2026-12-17)](decisions.md#openathens-sign-in-for-library-patrons-2026-12-17) | 408 |
 | A library forks and types its own catalogue sources (2026-11-25) | [Library news: the public catalogue, and the Lectern where an item is ticked (2026-12-17)](decisions.md#library-news-the-public-catalogue-and-the-lectern-where-an-item-is-ticked-2026-12-17) | 171 |
@@ -1418,6 +1418,6 @@ repeat the argument.
 | A library forks and types its own catalogue sources (2026-11-25) | [On SQLite a savepoint opens its own transaction (2026-12-18)](decisions.md#on-sqlite-a-savepoint-opens-its-own-transaction-2026-12-18) | 239 |
 | A library forks and types its own catalogue sources (2026-11-25) | [A late return suspends instead of charging, where the category says so (2026-12-18)](decisions.md#a-late-return-suspends-instead-of-charging-where-the-category-says-so-2026-12-18) | 360 |
 | A library forks and types its own catalogue sources (2026-11-25) | [A loan renews by itself where the category says so (2026-12-18)](decisions.md#a-loan-renews-by-itself-where-the-category-says-so-2026-12-18) | 478 |
-| A library forks and types its own catalogue sources (2026-11-25) | [The staff action log (2026-12-17)](decisions.md#the-staff-action-log-2026-12-17) | 377 |
+| A library forks and types its own catalogue sources (2026-11-25) | [The staff action log (2026-12-17)](decisions.md#the-staff-action-log-2026-12-17) | 445 |
 | A library forks and types its own catalogue sources (2026-11-25) | [The suite runner runs only a named frontend script (2026-12-19)](decisions.md#the-suite-runner-runs-only-a-named-frontend-script-2026-12-19) | 94 |
 <!-- index: end -->

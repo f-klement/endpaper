@@ -29,6 +29,7 @@ export interface SettingsUpdate {
   google_books_enabled?: boolean | null;
   headings_from_vocabulary?: boolean | null;
   hold_pause_max_days?: number | null;
+  home_lists_record_sets?: boolean | null;
   library_mode?: boolean | null;
   library_web_address?: string | null;
   link_resolver_url?: string | null;

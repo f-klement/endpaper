@@ -147,6 +147,33 @@ describe("PublicBookPage", () => {
     expect(screen.queryByText("On loan")).not.toBeInTheDocument();
   });
 
+  it("shows a vendor's ebook as online, with its links and note and no availability", async () => {
+    api.on(/\/api\/public\/books\/12/, {
+      body: {
+        ...RECORD,
+        online_only: true,
+        online_note: "Sign in with your library card.",
+        online_links: [
+          { url: "https://vendor.example.org/e1", label: null },
+          { url: "javascript:alert(1)", label: "Sneaky" },
+        ],
+      },
+    });
+    render();
+
+    expect(await screen.findByText("Online")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Read online" })).toHaveAttribute(
+      "href",
+      "https://vendor.example.org/e1",
+    );
+    expect(screen.queryByText("Sneaky")).toBeNull();
+    expect(
+      screen.getByText("Sign in with your library card."),
+    ).toBeInTheDocument();
+    expect(api.calls.some((call) => call.url.endsWith("/availability"))).toBe(
+      false,
+    );
+  });
   it("reads the bibliographic facts as pairs", async () => {
     // A `<dl>`, so a screen reader says "ISBN, 978..." rather than two
     // unrelated strings. Asserted through the term, which only exists in one.

@@ -29,10 +29,15 @@ import re
 
 import pytest
 
-from models import Book
+import record_sets
+import settings_store
+from enums import SettingKey
+from models import Book, Instance, OaiTombstone
 from routers.books import IN_TRASH
 from tests.corpus import REPO
 from tests.routers.test_imports import csv_bytes, goodreads_row, newest_batch, upload
+from tests.routers.test_record_sets import upload as load_a_set
+from tests.test_record_sets import a_record, a_set_file
 
 #: The client module that reads the add door's code, for the Settings cards and
 #: the Scan page alike.
@@ -852,3 +857,214 @@ class TestTrashingAnImportBatch:
 
     def test_an_unknown_batch_is_404(self, client, admin):
         assert client.delete("/api/books/import-batches/99", headers=admin["headers"]).status_code == 404
+
+
+class TestWithdrawingARecordSet:
+    """`DELETE /api/books/record-sets/{id}` trashes a vendor set's Books, and
+    `DELETE /api/books/record-sets/{id}/trash` purges its withdrawn (owner Q328)."""
+
+    @staticmethod
+    def a_set(client, admin, db, name: str = "Ebook Central", *, harvested: bool = True) -> int:
+        """A set in the catalogue, open to OAI where `harvested`."""
+        settings_store.set_value(db, SettingKey.LIBRARY_MODE, "true")
+        body = {"name": name, "published": True, "oai": harvested}
+        res = client.post("/api/record-sets", json=body, headers=admin["headers"])
+        assert res.status_code == 201, res.text
+        return res.json()["id"]
+
+    @staticmethod
+    def load(client, admin, record_set_id: int, *keys: str) -> None:
+        content = a_set_file(*(a_record(key, title=key) for key in keys))
+        res = load_a_set(client, admin["headers"], record_set_id, content)
+        assert res.status_code == 200, res.text
+
+    @staticmethod
+    def withdraw(client, admin, record_set_id: int):
+        return client.delete(f"/api/books/record-sets/{record_set_id}", headers=admin["headers"])
+
+    @staticmethod
+    def purge(client, admin, record_set_id: int):
+        return client.delete(f"/api/books/record-sets/{record_set_id}/trash", headers=admin["headers"])
+
+    @staticmethod
+    def keys(db, *, trashed: bool) -> set[str | None]:
+        db.expire_all()
+        books = db.query(Book).all()
+        return {book.record_set_key for book in books if (book.deleted_at is not None) == trashed}
+
+    def test_it_trashes_every_live_book_of_the_set(self, client, admin, db):
+        vendor = self.a_set(client, admin, db)
+        self.load(client, admin, vendor, "e1", "e2")
+
+        res = self.withdraw(client, admin, vendor)
+
+        assert res.json() == {"updated": 2, "unchanged": 0, "skipped": 0, "truncated": False}
+        assert self.keys(db, trashed=False) == set()
+
+    def test_it_tombstones_the_books_a_harvester_could_see(self, client, admin, db):
+        vendor = self.a_set(client, admin, db)
+        unharvested = self.a_set(client, admin, db, "Catalogue only", harvested=False)
+        self.load(client, admin, vendor, "e1")
+        self.load(client, admin, unharvested, "c1")
+        settings_store.record_oai_service(db)
+        db.commit()
+
+        self.withdraw(client, admin, vendor)
+        self.withdraw(client, admin, unharvested)
+
+        harvested = db.query(Book).filter(Book.record_set_id == vendor).one()
+        assert {row.book_id for row in db.query(OaiTombstone).all()} == {harvested.id}
+
+    def test_a_reload_after_it_restores_each_book_by_its_key(self, client, admin, db):
+        vendor = self.a_set(client, admin, db)
+        self.load(client, admin, vendor, "e1")
+        before = db.query(Book).one().id
+        self.withdraw(client, admin, vendor)
+        withdrawn = self.keys(db, trashed=True)
+
+        self.load(client, admin, vendor, "e1")
+
+        db.expire_all()
+        book = db.query(Book).one()
+        assert (withdrawn, book.id, book.deleted_at) == ({"e1"}, before, None)
+
+    @staticmethod
+    def one_book_a_step(monkeypatch) -> None:
+        monkeypatch.setattr("routers.books._SLICE", 1)
+        monkeypatch.setattr(record_sets, "STEP_SECONDS", 0)
+
+    def test_a_withdraw_cut_at_its_budget_leaves_the_rest_to_a_repeat(self, client, admin, db, monkeypatch):
+        vendor = self.a_set(client, admin, db)
+        self.load(client, admin, vendor, "e1", "e2")
+        self.one_book_a_step(monkeypatch)
+
+        cut = self.withdraw(client, admin, vendor).json()
+        left = self.keys(db, trashed=False)
+        repeat = self.withdraw(client, admin, vendor).json()
+
+        assert (cut["truncated"], left, repeat["truncated"], self.keys(db, trashed=False)) == (
+            True,
+            {"e2"},
+            False,
+            set(),
+        )
+
+    def test_a_purge_cut_at_its_budget_leaves_the_rest_to_a_repeat(self, client, admin, db, monkeypatch):
+        vendor = self.a_set(client, admin, db)
+        self.load(client, admin, vendor, "e1", "e2")
+        self.withdraw(client, admin, vendor)
+        self.one_book_a_step(monkeypatch)
+
+        cut = self.purge(client, admin, vendor).json()
+        left = self.keys(db, trashed=True)
+        repeat = self.purge(client, admin, vendor).json()
+
+        assert (cut, left, repeat, self.keys(db, trashed=True)) == (
+            {"purged": 1, "truncated": True},
+            {"e2"},
+            {"purged": 1, "truncated": False},
+            set(),
+        )
+
+    def test_emptying_the_trash_cut_at_its_budget_leaves_the_rest_to_a_repeat(
+        self, client, admin, db, monkeypatch
+    ):
+        vendor = self.a_set(client, admin, db)
+        self.load(client, admin, vendor, "e1", "e2")
+        self.withdraw(client, admin, vendor)
+        self.one_book_a_step(monkeypatch)
+
+        cut = client.delete("/api/books/trash", headers=admin["headers"]).json()
+        left = self.keys(db, trashed=True)
+        repeat = client.delete("/api/books/trash", headers=admin["headers"]).json()
+
+        assert (cut, left, repeat, self.keys(db, trashed=True)) == (
+            {"purged": 1, "truncated": True},
+            {"e2"},
+            {"purged": 1, "truncated": False},
+            set(),
+        )
+
+    def test_a_member_s_cut_empty_trash_steps_past_the_set_s_books_to_their_own(
+        self, client, admin, member, make_book, db, monkeypatch
+    ):
+        """A withdrawn set's Books sit in every member's trash and are not theirs to
+        destroy, so each step must reach the member's own Books rather than walk the
+        set's again and stop having purged nothing."""
+        vendor = self.a_set(client, admin, db)
+        self.load(client, admin, vendor, "e1", "e2")
+        self.withdraw(client, admin, vendor)
+        own = make_book(member["headers"], title="Mine")
+        client.delete(f"/api/books/{own['id']}", headers=member["headers"])
+        self.one_book_a_step(monkeypatch)
+
+        res = client.delete("/api/books/trash", headers=member["headers"]).json()
+
+        db.expire_all()
+        assert (res, db.get(Book, own["id"]), self.keys(db, trashed=True)) == (
+            {"purged": 1, "truncated": False},
+            None,
+            {"e1", "e2"},
+        )
+
+    def test_purging_deletes_only_the_set_s_withdrawn_books(self, client, admin, db):
+        vendor = self.a_set(client, admin, db)
+        other = self.a_set(client, admin, db, "Other vendor")
+        self.load(client, admin, vendor, "e1", "e2")
+        self.load(client, admin, other, "o1")
+        self.withdraw(client, admin, vendor)
+        self.withdraw(client, admin, other)
+        self.load(client, admin, vendor, "e1")
+
+        res = self.purge(client, admin, vendor)
+
+        assert (res.json(), self.keys(db, trashed=False), self.keys(db, trashed=True)) == (
+            {"purged": 1, "truncated": False},
+            {"e1"},
+            {"o1"},
+        )
+
+    def test_purging_leaves_no_instance_without_a_book(self, client, admin, db):
+        TestTrashingAnImportBatch.imported(client, admin["headers"], admin, "Mort")
+        vendor = self.a_set(client, admin, db)
+        self.load(client, admin, vendor, "e1", "e2")
+        self.withdraw(client, admin, vendor)
+
+        self.purge(client, admin, vendor)
+
+        db.expire_all()
+        books = db.query(Book).all()
+        held = {book.instance_id for book in books}
+        instances = {row.id for row in db.query(Instance).all()}
+        assert ({book.record_set_key for book in books}, instances) == ({None}, held)
+
+    def test_neither_touches_a_book_an_import_added(self, client, admin, db):
+        vendor = self.a_set(client, admin, db)
+        TestTrashingAnImportBatch.imported(client, admin["headers"], admin, "Mort", "Eric")
+        eric = next(book for book in db.query(Book).all() if book.title == "Eric")
+        client.delete(f"/api/books/{eric.id}", headers=admin["headers"])
+        self.load(client, admin, vendor, "e1")
+
+        self.withdraw(client, admin, vendor)
+        self.purge(client, admin, vendor)
+
+        db.expire_all()
+        imported = {book.title: book.deleted_at is not None for book in db.query(Book).all()}
+        assert imported == {"Mort": False, "Eric": True}
+
+    @pytest.mark.parametrize("path", ["", "/trash"])
+    def test_a_member_may_not_withdraw_or_purge_a_set(self, client, admin, member, db, path):
+        vendor = self.a_set(client, admin, db)
+        self.load(client, admin, vendor, "e1")
+        if path:
+            self.withdraw(client, admin, vendor)
+
+        res = client.delete(f"/api/books/record-sets/{vendor}{path}", headers=member["headers"])
+
+        assert (res.status_code, self.keys(db, trashed=bool(path))) == (403, {"e1"})
+
+    @pytest.mark.parametrize("path", ["", "/trash"])
+    def test_an_unknown_set_is_404(self, client, admin, path):
+        res = client.delete(f"/api/books/record-sets/99{path}", headers=admin["headers"])
+
+        assert (res.status_code, res.json()["detail"]) == (404, "No record set has that id.")

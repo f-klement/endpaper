@@ -1685,7 +1685,12 @@ as free text, a `public_note` the public record shows beside the links, who made
 shows the set's Books in the public catalogue, and `sru` and `oai` hand them out at those
 doors. `ck_record_sets_doors_nested` refuses either door on while `published` is off, so no
 machine door hands out a record the library's own catalogue hides. The set stands where an
-owner would on each of its Books, as a harvest run does.
+owner would on each of its Books, as a harvest run does. `DELETE /api/record-sets/{id}` deletes a
+set only once none of its Books is left, on the shelf or in the trash:
+`DELETE /api/books/record-sets/{id}` withdraws every one to the trash,
+`DELETE /api/books/record-sets/{id}/trash` purges the withdrawn, and `fk_books_record_set_id`
+restricts the delete besides. Both step as a load does, answering `truncated` until the set is
+walked.
 
 **`record_set_loads`.** One row per file read into a set: its `kind` (`full`, `delta` or
 `deletes`), its `serialisation` (`iso2709` or `marcxml`), the `charset` an ISO 2709 file is

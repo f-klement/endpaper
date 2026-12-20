@@ -7,6 +7,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
+from pydantic import Field
 from sqlalchemy import select
 
 import credentials
@@ -19,7 +20,7 @@ from enums import CatalogueSource, Disposition, OverdueNotifyReason, OverdueSend
 from models import Patron, StaffActionEntry
 from routers import settings as settings_router
 from schemas import RecoveryPhraseOut
-from schemas.settings import MAX_RESHELVING_HOURS
+from schemas.settings import MAX_RESHELVING_HOURS, SettingsOut
 from tests.conftest import forget_any_encryption_key
 from tests.helpers import JPEG_BYTES, NOT_AN_IMAGE, PNG_BYTES, WEBP_BYTES, store_plaintext
 
@@ -2024,6 +2025,16 @@ class TestTheLookupCacheIsDroppedByEveryWriteThatChangesWhatIsAsked:
         client.put("/api/settings", json={field: value}, headers=admin["headers"])
         assert cleared == [True]
 
+    def test_a_refusal_that_left_the_google_switch_written_clears_it(self, client, admin, cleared):
+        """With no key the Google key is refused after its switch was written."""
+        forget_any_encryption_key()
+        payload = {"google_books_enabled": False, "google_books_api_key": "a-new-key"}
+
+        res = client.put("/api/settings", json=payload, headers=admin["headers"])
+
+        assert res.status_code == 409, res.text
+        assert cleared == [True]
+
     @pytest.mark.parametrize(
         ("field", "value"),
         [
@@ -2813,6 +2824,10 @@ class TestTheLinkResolver:
         assert settings_store.link_resolver_url(db) == ""
 
 
+class _Failed(Exception):
+    """A failure no route answers itself, raised on purpose."""
+
+
 class TestASettingsChangeIsLogged:
     """Owner Q406: each field `PUT /api/settings` moves is in the staff action
     log by its name, never its value, which may be a secret."""
@@ -2856,6 +2871,80 @@ class TestASettingsChangeIsLogged:
         moved = (StaffAction.SETTING_CHANGED, "google_books_enabled", None, None, admin["user"]["id"])
         assert self._logged(db)[earlier:] == [moved]
 
+    def test_a_secret_cleared_ahead_of_a_refusal_is_logged(self, client, admin, db):
+        """A clear needs no key, so it is written before the mail password is
+        refused for want of one."""
+        store_plaintext(db, SettingKey.GOOGLE_BOOKS_API_KEY, "AIzaSy-plain")
+        earlier = len(self._logged(db))
+        payload = {"google_books_api_key": "", "mail_password": "hunter2"}
+
+        res = client.put("/api/settings", json=payload, headers=admin["headers"])
+
+        assert res.status_code == 409, res.text
+        cleared = (StaffAction.SETTING_CHANGED, "google_books_api_key", None, None, admin["user"]["id"])
+        assert self._logged(db)[earlier:] == [cleared]
+
+    @pytest.mark.answers_500(raises=(_Failed,))
+    def test_a_save_that_fails_part_way_logs_what_it_left_written(self, client, admin, db, monkeypatch):
+        def fails(*_args):
+            raise _Failed("two key sources disagree")
+
+        monkeypatch.setattr(settings_router, "_write_reminder_settings", fails)
+        earlier = len(self._logged(db))
+
+        res = client.put("/api/settings", json={"google_books_enabled": True}, headers=admin["headers"])
+
+        assert res.status_code == 500
+        moved = (StaffAction.SETTING_CHANGED, "google_books_enabled", None, None, admin["user"]["id"])
+        assert self._logged(db)[earlier:] == [moved]
+
+    def test_the_notices_library_mode_turns_on_are_logged(self, client, admin, db):
+        earlier = len(self._logged(db))
+
+        res = client.put("/api/settings", json={"library_mode": True}, headers=admin["headers"])
+
+        assert res.status_code == 200, res.text
+        user = admin["user"]["id"]
+        named = ("library_mode", "overdue_mail_enabled", "overdue_patron_mail_enabled")
+        logged = sorted(self._logged(db)[earlier:], key=lambda entry: entry[1])
+        assert logged == [(StaffAction.SETTING_CHANGED, field, None, None, user) for field in named]
+
+    def test_the_count_a_lifecycle_change_was_confirmed_with_is_not_a_setting(self, client, admin, db):
+        earlier = len(self._logged(db))
+        change = {"patron_lifecycle_enabled": True, "patron_lifecycle_confirm_count": 0}
+
+        res = client.put("/api/settings", json=change, headers=admin["headers"])
+
+        assert res.status_code == 200, res.text
+        assert [entry[1] for entry in self._logged(db)[earlier:]] == ["patron_lifecycle_enabled"]
+
+    def test_a_setting_the_admin_view_does_not_name_is_logged_whenever_sent(
+        self, client, admin, db, monkeypatch
+    ):
+        """A setting renamed in the view, or shown nowhere, cannot be compared,
+        so it is logged rather than dropped from the log."""
+
+        class Unnamed(SettingsOut):
+            overdue_mail_to: str = Field(default="", exclude=True)
+
+        shown = settings_router._read_settings
+        monkeypatch.setattr(settings_router, "_read_settings", lambda at: Unnamed(**dict(shown(at))))
+        earlier = len(self._logged(db))
+
+        sent_to = {"overdue_mail_to": "desk@example.org"}
+        res = client.put("/api/settings", json=sent_to, headers=admin["headers"])
+
+        assert res.status_code == 200, res.text
+        sent = (StaffAction.SETTING_CHANGED, "overdue_mail_to", None, None, admin["user"]["id"])
+        assert self._logged(db)[earlier:] == [sent]
+
+    def test_every_field_kept_out_of_the_log_is_one_a_save_can_send(self):
+        """A field renamed in `SettingsUpdate` leaves its old name behind in the
+        exemption, silently; the new name is then logged on every save."""
+        from schemas import SettingsUpdate
+
+        assert set(SettingsUpdate.model_fields) >= settings_router._NOT_A_SETTING
+
     def test_a_pinned_field_refuses_the_request_before_any_write(self, client, admin, db, monkeypatch):
         monkeypatch.setenv("MAIL_SERVER", "smtp.deployment.test")
         earlier = len(self._logged(db))
@@ -2891,6 +2980,41 @@ class TestASettingsChangeIsLogged:
         user = admin["user"]["id"]
         restored = (StaffAction.SETTING_CHANGED, "PUT /api/settings/credential-key", None, None, user)
         assert self._logged(db)[earlier:] == [restored]
+
+    @pytest.mark.answers_500(raises=(_Failed,))
+    def test_a_key_made_by_a_request_that_then_fails_is_logged(self, client, admin, db, monkeypatch):
+        """The key stays made whatever fails after it, so the request is logged."""
+
+        def fails(*_args):
+            raise _Failed("the seal failed")
+
+        monkeypatch.setattr(settings_store, "seal_plaintext_secrets", fails)
+        earlier = len(self._logged(db))
+
+        res = client.post("/api/settings/credential-key", headers=admin["headers"])
+
+        assert res.status_code == 500
+        user = admin["user"]["id"]
+        made = (StaffAction.SETTING_CHANGED, "POST /api/settings/credential-key", None, None, user)
+        assert self._logged(db)[earlier:] == [made]
+
+    @pytest.mark.answers_500(raises=(_Failed,))
+    def test_a_login_committed_by_a_request_that_then_fails_is_logged(self, client, admin, db, monkeypatch):
+        """The login stays stored whatever fails after its commit, so the request is logged."""
+        client.post("/api/settings/credential-key", headers=admin["headers"])
+
+        def fails(_db):
+            raise _Failed("the settings could not be read back")
+
+        monkeypatch.setattr(settings_router, "_read_settings", fails)
+        earlier = len(self._logged(db))
+        path = "/api/settings/catalogue-sources/bnu/credential"
+
+        res = client.put(path, json={"username": "alice", "password": "hunter2"}, headers=admin["headers"])
+
+        assert res.status_code == 500
+        stored = (StaffAction.SETTING_CHANGED, f"PUT {path}", None, None, admin["user"]["id"])
+        assert self._logged(db)[earlier:] == [stored]
 
     def test_a_catalogue_login_is_logged_by_its_request_never_the_login(self, client, admin, db):
         client.post("/api/settings/credential-key", headers=admin["headers"])

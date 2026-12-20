@@ -104,11 +104,13 @@ Unreadable = Literal["no_table", "no_surname", "too_many_rows"]
 
 class UnreadableFile(Exception):
     """The file as a whole cannot be imported; `code` says why, and the message
-    says it in English for a caller with no catalogue of its own."""
+    says it in English for a caller with no catalogue of its own. `count` is
+    the bound a `too_many_rows` file is past, so the dialog can name it."""
 
-    def __init__(self, code: Unreadable, message: str) -> None:
+    def __init__(self, code: Unreadable, message: str, count: int | None = None) -> None:
         super().__init__(message)
         self.code: Unreadable = code
+        self.count = count
 
 
 class CategoryRefused(ValueError):
@@ -173,9 +175,8 @@ def preview(db: Session, content: bytes) -> Preview:
     column = mapping.get("category") if settings_store.library_mode(db) else None
     counted = Counter(_code(raw.get(column)) for _, raw in rows) if column else Counter[str]()
     del counted[""]
-    return Preview(
-        len(rows), [CodeFound(code, count, fees.category_named(db, code)) for code, count in counted.items()]
-    )
+    named = fees.categories_named(db, counted.keys())
+    return Preview(len(rows), [CodeFound(code, count, named.get(code)) for code, count in counted.items()])
 
 
 def import_patrons(
@@ -206,7 +207,10 @@ def import_patrons(
 
 def _current(db: Session, categories: Mapping[str, int]) -> dict[str, int]:
     """`categories` by each code as a cell is read (`_code`), a blank code
-    dropped; `CategoryRefused` where one names no category or a retired one."""
+    dropped; `CategoryRefused` where one names no category or a retired one.
+    Two keys equal after `_code` keep the last, and a code the file does not
+    carry maps nothing: the dialog sends only the preview's own codes, so
+    either is a hand made request, and its ids are still checked."""
     wanted = set(categories.values())
     found = select(PatronCategory.id, PatronCategory.retired_at).where(PatronCategory.id.in_(wanted))
     retired = {row.id: row.retired_at for row in db.execute(found)}
@@ -244,7 +248,9 @@ def _table(content: bytes) -> tuple[list[str], list[tuple[int, dict[str, str]]]]
         raise UnreadableFile("no_table", "That file could not be read as a table.") from error
     if len(rows) > MAX_ROWS:
         raise UnreadableFile(
-            "too_many_rows", f"That file holds more than {MAX_ROWS} patrons. Split it and import each part."
+            "too_many_rows",
+            f"That file holds more than {MAX_ROWS} patrons. Split it and import each part.",
+            MAX_ROWS,
         )
     return headers, rows
 

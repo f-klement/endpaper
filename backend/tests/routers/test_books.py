@@ -3673,7 +3673,10 @@ class TestTheCostOfAListing:
         # the equal short and long costs above show. **13 until revision
         # e5d608a3183d**, when the copy count became one statement on every
         # page, since only the count can say an instance has a second item.
-        assert long_cost == 14, f"{long_cost} selects for 25 books"
+        # **14 until ticket 896**, when a listing with no ownership filter
+        # began reading whether Home lists record sets (owner Q383): one
+        # settings read per request, measured 14 with it planted out.
+        assert long_cost == 15, f"{long_cost} selects for 25 books"
 
 
 class TestACatalogueLoginLeavesTheDeploymentWithItsRequest:

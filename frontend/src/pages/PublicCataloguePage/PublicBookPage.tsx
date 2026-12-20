@@ -14,6 +14,7 @@ import {
   copyCallNumbers,
   headingKind,
 } from "../../lib/classificationLabels";
+import { safeHref } from "../../lib/safeHref";
 import {
   tagName,
   useTranslation,
@@ -164,8 +165,14 @@ export default function PublicBookPage() {
           {t("public.backToCatalogue")}
         </Link>
         <RecordHeading book={book} />
-        <Availability bookId={bookId} />
-        <AskForIt key={bookId} bookId={bookId} />
+        {book.online_only ? (
+          <OnlineAccess book={book} />
+        ) : (
+          <>
+            <Availability bookId={bookId} />
+            <AskForIt key={bookId} bookId={bookId} />
+          </>
+        )}
         <KeepOnList key={`list-${bookId}`} bookId={bookId} />
         <ReportAProblem key={`report-${bookId}`} bookId={bookId} />
         <FactList facts={publicFacts(book, t)} />
@@ -278,6 +285,51 @@ function keyedNames(names: readonly string[]): { name: string; key: string }[] {
     seen.set(name, count);
     return { name, key: `${name}#${count}` };
   });
+}
+
+/**
+ * A vendor's licensed ebook (ticket 896), in place of availability and the
+ * ask: it stands on no shelf and is never put aside, so the server answers
+ * its availability 404 and a request would only be refused. What a reader
+ * needs instead is the way in, the record's own links, and the set's note,
+ * which says how to sign in at the vendor.
+ */
+function OnlineAccess({ book }: { book: LibraryBookOut }) {
+  const { t } = useTranslation();
+  // Through `safeHref`, as the book page's links are: the URL is the
+  // vendor's, and a scheme it refuses is no way in, so the link is left out.
+  const links = (book.online_links ?? []).flatMap((link) => {
+    const href = safeHref(link.url);
+    return href ? [{ href, label: link.label }] : [];
+  });
+  return (
+    <div className="mb-6 space-y-2">
+      <span className="inline-block rounded-full bg-accent-100 px-2.5 py-0.5 text-xs font-medium text-accent-800 dark:bg-accent-900 dark:text-accent-200">
+        {t("public.online.badge")}
+      </span>
+      {links.length > 0 && (
+        <ul className="space-y-1 text-sm">
+          {links.map((link) => (
+            <li key={link.href}>
+              <a
+                href={link.href}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="font-medium text-accent-700 underline dark:text-accent-300"
+              >
+                {link.label || t("public.online.read")}
+              </a>
+            </li>
+          ))}
+        </ul>
+      )}
+      {book.online_note && (
+        <p className="text-sm text-paper-700 dark:text-paper-300">
+          {book.online_note}
+        </p>
+      )}
+    </div>
+  );
 }
 
 const AVAILABILITY_LABEL: Record<PublicAvailability, MessageKey> = {

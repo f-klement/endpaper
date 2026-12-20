@@ -635,6 +635,91 @@ describe("TrashPage", () => {
         await screen.findByText("3 books deleted for good."),
       ).toBeInTheDocument();
     });
+
+    it("repeats a step the server cut short, and counts every step", async () => {
+      stubTrash([makeBook({ id: 7, deleted_at: "2026-08-19T10:00:00Z" })]);
+      const steps = [
+        { purged: 500, truncated: true },
+        { purged: 2, truncated: false },
+      ];
+      api.on("/api/books/trash", () => ({ body: steps.shift() }), "DELETE");
+      vi.spyOn(window, "confirm").mockReturnValue(true);
+      renderWithProviders(
+        <ToastProvider>
+          <TrashPage currentUser={ME} />
+        </ToastProvider>,
+      );
+
+      await userEvent
+        .setup()
+        .click(await screen.findByRole("button", { name: "Empty the trash" }));
+
+      expect(
+        await screen.findByText("502 books deleted for good."),
+      ).toBeInTheDocument();
+    });
+
+    it("stops on a failed step, shows the failure and lists the trash again", async () => {
+      stubTrash([makeBook({ id: 7, deleted_at: "2026-08-19T10:00:00Z" })]);
+      const steps = [
+        { body: { purged: 500, truncated: true } },
+        { status: 500, body: { detail: "Trash is down" } },
+      ];
+      api.on("/api/books/trash", () => steps.shift() ?? {}, "DELETE");
+      vi.spyOn(window, "confirm").mockReturnValue(true);
+      renderWithProviders(<TrashPage currentUser={ME} />);
+      const listed = () =>
+        api.calls.filter(
+          (call) =>
+            call.method === "GET" && call.url.includes("/api/books/trash"),
+        ).length;
+      await screen.findByRole("button", { name: "Empty the trash" });
+      const before = listed();
+
+      await userEvent
+        .setup()
+        .click(screen.getByRole("button", { name: "Empty the trash" }));
+
+      expect(await screen.findByRole("alert")).toHaveTextContent(
+        "Trash is down",
+      );
+      await waitFor(() => expect(listed()).toBeGreaterThan(before));
+      expect(
+        api.calls.filter(
+          (call) =>
+            call.method === "DELETE" && call.url.includes("/api/books/trash"),
+        ),
+      ).toHaveLength(2);
+    });
+
+    it("stops repeating once a cut step destroyed nothing", async () => {
+      // The server walks only what the caller may destroy, so it should never
+      // answer this; if it did, asking again could meet the same Books forever.
+      stubTrash([makeBook({ id: 7, deleted_at: "2026-08-19T10:00:00Z" })]);
+      api.on(
+        "/api/books/trash",
+        { body: { purged: 0, truncated: true } },
+        "DELETE",
+      );
+      vi.spyOn(window, "confirm").mockReturnValue(true);
+      renderWithProviders(
+        <ToastProvider>
+          <TrashPage currentUser={ME} />
+        </ToastProvider>,
+      );
+
+      await userEvent
+        .setup()
+        .click(await screen.findByRole("button", { name: "Empty the trash" }));
+
+      await screen.findByText("0 books deleted for good.");
+      expect(
+        api.calls.filter(
+          (call) =>
+            call.method === "DELETE" && call.url.includes("/api/books/trash"),
+        ),
+      ).toHaveLength(1);
+    });
   });
 
   it("surfaces a failure to load", async () => {

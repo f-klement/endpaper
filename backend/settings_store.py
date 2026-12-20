@@ -173,6 +173,8 @@ DEFAULTS: Final[dict[SettingKey, str]] = {
     SettingKey.PUBLIC_NEW_ARRIVALS_ENABLED: "true",
     # None: members borrow under the default terms until an admin names one.
     SettingKey.MEMBER_LOAN_CATEGORY: "",
+    # Off (owner, Q383): set Books show on Home only under the licensed filter.
+    SettingKey.HOME_LISTS_RECORD_SETS: "false",
     # An empty JSON object: no sender has run yet. Not a preference, so it has
     # no field in `SettingsUpdate` and never reaches `_read_settings`.
     SettingKey.SENDER_HEALTH: "{}",

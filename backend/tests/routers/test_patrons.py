@@ -19,6 +19,7 @@ import lifecycle
 import mailer
 import patron_access
 import patron_data
+import patron_import
 import routers.patrons as patrons_router
 import settings_store
 from dependencies import NUL_REFUSED
@@ -236,12 +237,16 @@ class TestTheImportDoor:
         ]
         assert db.scalar(select(Patron.category_id).where(Patron.card_number == "C1")) == adult
 
-    @pytest.mark.parametrize("mapped", ["retired", "unknown", "not an object"])
+    @pytest.mark.parametrize("mapped", ["retired", "unknown", "past the integer range", "not an object"])
     def test_a_mapping_naming_no_current_category_is_a_400_with_a_string_detail_and_stores_nothing(
         self, client, db, admin, library, mapped
     ):
         retired = self._category(db, "Old", retired=True)
-        categories = {"retired": {"PT": retired}, "unknown": {"PT": retired + 1}}.get(mapped, ["PT"])
+        categories = {
+            "retired": {"PT": retired},
+            "unknown": {"PT": retired + 1},
+            "past the integer range": {"PT": 2**63},
+        }.get(mapped, ["PT"])
 
         res = self._send(client, admin, b"surname,categorycode\nRoe,PT\n", json.dumps(categories))
 
@@ -259,6 +264,14 @@ class TestTheImportDoor:
         res = self._send(client, admin, b"card number\nC1\n", path="/import/preview")
 
         assert (res.status_code, res.json()["detail"]["code"]) == (400, "no_surname")
+
+    def test_a_file_past_the_row_bound_is_a_400_naming_the_bound(self, client, admin, monkeypatch):
+        monkeypatch.setattr(patron_import, "MAX_ROWS", 2)
+
+        res = self._send(client, admin, b"surname\nRoe\nDoe\nPoe\n", path="/import/preview")
+
+        assert res.status_code == 400
+        assert (res.json()["detail"]["code"], res.json()["detail"]["count"]) == ("too_many_rows", 2)
 
     def test_an_empty_file_is_a_400_coded_empty(self, client, admin):
         res = self._send(client, admin, b"")
