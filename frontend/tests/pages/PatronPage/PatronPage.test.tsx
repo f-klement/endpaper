@@ -1167,7 +1167,16 @@ describe("PatronPage, the titles the patron waits for", () => {
       },
       "GET",
     );
-    await openWaiting();
+    // A pause is shown through its last day, so today is held on that day:
+    // the real clock passes it in time, and any other day leaves the
+    // inclusive comparison unpinned.
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.setSystemTime(new Date(2026, 11, 20, 12, 0, 0));
+      await openWaiting();
+    } finally {
+      vi.useRealTimers();
+    }
 
     expect(
       screen.getByText("Not wanted after January 31, 2027"),

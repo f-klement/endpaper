@@ -59,7 +59,7 @@ COPY docker/build-yaz.sh /tmp/build-yaz.sh
 RUN sh /tmp/build-yaz.sh build && rm -f /tmp/build-yaz.sh
 
 # ── Stage 2: Build the React PWA with Bun ──────────────────────────────────
-FROM oven/bun:1.4.5-alpine@sha256:da816670775f4c2b4e990b6b1847cf5540dcdc721a42033dd331ce7a88ba6a3b AS frontend
+FROM oven/bun:1.5.0-alpine@sha256:7e147893b5d516a55e86dddb9e2613c9ff255533f43d88ae870f5fc86e897645 AS frontend
 WORKDIR /app/frontend
 
 COPY frontend/ .
