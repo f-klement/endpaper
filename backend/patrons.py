@@ -613,8 +613,10 @@ def children_of(db: Session, guarantor_id: int) -> list[Patron]:
 def repoint_lists(db: Session, from_instance_ids: Collection[int], to_instance_id: int) -> None:
     """Move every private list entry on these titles to `to_instance_id`, one per patron.
 
-    **The merge's carry** (`folding._repoint_listed`): two rows were one
-    edition, so a patron who kept either keeps the survivor. Where one patron
+    **The carry of a merge, and of a relink emptying a title**
+    (`folding._repoint_listed`): two rows were one edition, or the title kept
+    went away under its last copy, so a patron who kept either keeps the
+    survivor. Where one patron
     then keeps it twice, the earliest kept stays and the rest go, deleted
     before the move so `uq_patron_list_entries_patron_instance` never sees
     both. Ids in, nothing out.

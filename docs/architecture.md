@@ -298,6 +298,7 @@ listed.
 | Imports and files | [`letters.py`](../backend/letters.py) | Printed letters: the overdue notice on paper, laid out for a window envelope. |
 | Imports and files | [`patron_import.py`](../backend/patron_import.py) | Patron import (ticket 862 phase 2): a CSV of patrons from another library system, each row registered as the registration form registers one. |
 | Imports and files | [`record_sets.py`](../backend/record_sets.py) | Vendor record sets: a set's own row, and a load of its file in steps (ticket 896). |
+| Imports and files | [`scheduled_backups.py`](../backend/scheduled_backups.py) | The daily archive the server takes of itself, the newest seven kept, and how old the newest is. |
 | Imports and files | [`slips.py`](../backend/slips.py) | Pickup slips: where each one goes on a sheet, what it carries, and the sheets as a PDF. |
 | Imports and files | [`uploads.py`](../backend/uploads.py) | Validation for uploaded images, and the two ways bytes reach a file. |
 | Imports and files | [`welcome.py`](../backend/welcome.py) | The Lectern's welcome screen: its settings row, its images in order, and the sweep of files no entry names. |
@@ -409,7 +410,7 @@ flowchart TB
   request["Request support, 2 modules"]
   identity["Identity, 5 modules"]
   protocols["Protocols and notifications, 17 modules"]
-  files["Imports and files, 12 modules"]
+  files["Imports and files, 13 modules"]
   domain["Domain, 44 modules"]
   settings["Settings, 2 modules"]
   catalogue["Catalogue, 20 modules"]

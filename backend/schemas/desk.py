@@ -123,6 +123,11 @@ class DeskCheckoutIn(DeskLendIn):
     """A copy, and the card of the patron it goes to."""
 
     card_number: str = Field(min_length=1, max_length=PATRON_CARD_NUMBER_MAX + SCAN_MAX)
+    #: Sent after a 409 `already_out`: take the copy's open loan back first, as
+    #: a desk return does, and lend it in the same transaction (ticket 856).
+    #: The previous borrower is charged what that return charges (owner,
+    #: Q231). Refused 403 from a station; passes nothing when the copy is in.
+    acknowledge_still_out: bool = False
 
 
 class DeskCardIn(BaseModel):

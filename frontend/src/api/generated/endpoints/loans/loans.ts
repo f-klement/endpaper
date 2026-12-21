@@ -2969,6 +2969,11 @@ export const getDeskCheckoutUrl = () => {
  * past the patron's hard due date is shortened to it (`circulation.capped`),
  * and `at_hard_due_date` says so. A date the lender picked (`due_at`, ticket
  * 857) takes the place of the terms' period, held to that date as `_desk_due` says.
+ *
+ * **A copy still out answers 409 `already_out`**, and the same request with
+ * `acknowledge_still_out` returns it and lends it in one transaction (ticket
+ * 856), as `_return_first` says. Where the scan named several copies, it
+ * asks which copy on loan rather than closing one (`_unsettled_relend`).
  * @summary Desk Checkout
  */
 export const deskCheckout = async (
@@ -3054,6 +3059,11 @@ export type DeskCheckoutMutationVariables = { data: DeskCheckoutIn };
  * past the patron's hard due date is shortened to it (`circulation.capped`),
  * and `at_hard_due_date` says so. A date the lender picked (`due_at`, ticket
  * 857) takes the place of the terms' period, held to that date as `_desk_due` says.
+ *
+ * **A copy still out answers 409 `already_out`**, and the same request with
+ * `acknowledge_still_out` returns it and lends it in one transaction (ticket
+ * 856), as `_return_first` says. Where the scan named several copies, it
+ * asks which copy on loan rather than closing one (`_unsettled_relend`).
  * @summary Desk Checkout
  */
 export const useDeskCheckout = <

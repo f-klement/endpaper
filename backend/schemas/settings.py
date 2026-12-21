@@ -1234,3 +1234,14 @@ class RestoreResult(BaseModel):
     #: catalogue sources look configured and answer with an authentication
     #: error, and the only repair is somebody typing them in again.
     catalogue_credentials: int = Field(default=0, ge=0)
+
+
+class ScheduledBackupOut(BaseModel):
+    """The newest archive the server took of itself (ticket 888, owner Q234).
+
+    `at` is when it was taken, null where the folder holds none, and `stale`
+    says it is over two days old or that there is none. Names no path.
+    """
+
+    at: UtcDateTime | None
+    stale: bool

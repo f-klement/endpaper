@@ -7,7 +7,7 @@
     "skipLibCheck": true,
 
     /* Bundler mode. Vite compiles each module in isolation, so the compiler
-       is only ever used for type checking (`tsc --noEmit`). */
+       is only ever used for type checking (`bun check`). */
     "moduleResolution": "bundler",
     "allowImportingTsExtensions": true,
     "resolveJsonModule": true,

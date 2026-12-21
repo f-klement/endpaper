@@ -33,6 +33,7 @@ import {
   useCardRead,
   useDesk,
   useDeskHold,
+  type DeskRequest,
   type DeskTarget,
   type UseBookDropResult,
   type UseCardReadResult,
@@ -273,6 +274,7 @@ export default function DeskPage({
         desk={desk}
         card={held.card}
         mayPassALimit={mayPassALimit}
+        atStation={atStation}
         onPick={(bookId) => scan.sendCopy({ book_id: bookId })}
       />
       <DeclareQuestion
@@ -812,6 +814,7 @@ function Feedback({
   desk,
   card,
   mayPassALimit,
+  atStation,
   onPick,
 }: {
   holding: UseDeskHoldResult;
@@ -819,6 +822,7 @@ function Feedback({
   desk: UseDeskResult;
   card: string;
   mayPassALimit: boolean;
+  atStation: boolean;
   onPick: (bookId: number) => void;
 }) {
   const { t } = useTranslation();
@@ -827,7 +831,12 @@ function Feedback({
   if (local) return <p role="alert">{t(local)}</p>;
   return (
     <>
-      <Refusal desk={desk} card={card} mayPassALimit={mayPassALimit} />
+      <Refusal
+        desk={desk}
+        card={card}
+        mayPassALimit={mayPassALimit}
+        atStation={atStation}
+      />
       <Answer desk={desk} onPick={onPick} />
     </>
   );
@@ -964,21 +973,26 @@ function Refusal({
   desk,
   card,
   mayPassALimit,
+  atStation,
 }: {
   desk: UseDeskResult;
   card: string;
   mayPassALimit: boolean;
+  atStation: boolean;
 }) {
   const { t } = useTranslation();
   if (desk.error === null) return null;
-  const refusal = refusalOf(desk.error, desk.last?.mode);
+  const refusal = afterAReturnFirst(
+    refusalOf(desk.error, desk.last?.mode),
+    desk.last,
+  );
   return (
     <div role="alert" className="space-y-2">
       <p>{refusal ? t(refusal) : errorText(desk.error, t("desk.failed"), t)}</p>
       <PastTheRefusal
         desk={desk}
         card={card}
-        way={wayPast(refusal, mayPassALimit)}
+        way={wayPast(refusal, mayPassALimit, mayReturnFirst(desk, atStation))}
       />
     </div>
   );
@@ -1024,7 +1038,10 @@ function AnswerLine({ result }: { result: DeskResultOut }) {
 
 /**
  * "Ask an admin" where only an admin's acknowledgement would pass, else "Lend
- * anyway" while the refused request's card is still the one held.
+ * anyway", or "Return and lend" for a copy still out, while the refused
+ * request's card is still the one held. Not offered again for a refusal the
+ * request already acknowledged: a member's checkout of an approval copy still
+ * out is refused `already_out` acknowledged or not, and would loop.
  */
 function PastTheRefusal({
   desk,
@@ -1039,9 +1056,14 @@ function PastTheRefusal({
   if (way === "ask") return <p>{t("desk.askAnAdmin")}</p>;
   const last = desk.last;
   if (way === null || last === null || last.cardNumber !== card) return null;
+  if (last[way] === true) return null;
   return (
     <Button size="sm" onClick={() => desk.act({ ...last, [way]: true })}>
-      {t("desk.lendAnyway")}
+      {t(
+        way === "acknowledgeStillOut"
+          ? "desk.returnAndLend"
+          : "desk.lendAnyway",
+      )}
     </Button>
   );
 }
@@ -1052,22 +1074,56 @@ function PastTheRefusal({
  * them, so acknowledging one never passes another. Past the loan limit it is
  * an admin's alone, in their own session and never at a station
  * (`_refuse_an_acknowledge_not_an_admins_own` in `backend/routers/loans.py`).
+ * Returning a copy still out to lend it is never a station's either, which
+ * the server refuses (`_refuse_a_relend_at_a_station`).
  */
 function wayPast(
   refusal: MessageKey | null,
   mayPassALimit: boolean,
-):
+  mayRelend: boolean,
+): Acknowledgement | "ask" | null {
+  if (refusal === "desk.refused.alreadyOut")
+    return mayRelend ? "acknowledgeStillOut" : null;
+  if (refusal === "desk.refused.loanLimit")
+    return mayPassALimit ? "acknowledgeLimit" : "ask";
+  return (refusal && ASKED_ONCE[refusal]) ?? null;
+}
+
+/**
+ * Whether a copy still out may be returned and lent in one step: a checkout's
+ * alone, never a station's. Used here answers `already_out` too, and its
+ * resend carries no flag, so a button there would be refused again unchanged.
+ */
+function mayReturnFirst(desk: UseDeskResult, atStation: boolean): boolean {
+  return !atStation && desk.last?.mode === "checkout";
+}
+
+type Acknowledgement =
   | "acknowledgeNotLendable"
   | "acknowledgeDamaged"
   | "acknowledgeFeesDue"
   | "acknowledgeLimit"
-  | "ask"
-  | null {
-  if (refusal === "desk.refused.notLendable") return "acknowledgeNotLendable";
-  if (refusal === "desk.refused.damaged") return "acknowledgeDamaged";
-  if (refusal === "desk.refused.feesDue") return "acknowledgeFeesDue";
-  if (refusal !== "desk.refused.loanLimit") return null;
-  return mayPassALimit ? "acknowledgeLimit" : "ask";
+  | "acknowledgeStillOut";
+
+/** The refusals anyone at the desk passes by acknowledging them, a station included. */
+const ASKED_ONCE: Partial<Record<MessageKey, Acknowledgement>> = {
+  "desk.refused.notLendable": "acknowledgeNotLendable",
+  "desk.refused.damaged": "acknowledgeDamaged",
+  "desk.refused.feesDue": "acknowledgeFeesDue",
+};
+
+/**
+ * A copy returned to be lent (ticket 856) whose title's queue takes it is
+ * refused as set aside for another, though nothing was returned: the desk
+ * says to return it, so it goes to the patron waiting.
+ */
+function afterAReturnFirst(
+  refusal: MessageKey | null,
+  last: DeskRequest | null,
+): MessageKey | null {
+  if (refusal === "desk.refused.heldForAnother" && last?.acknowledgeStillOut)
+    return "desk.refused.waitedFor";
+  return refusal;
 }
 
 /** The copies the last action touched, or the ones a scan offers to pick from. */

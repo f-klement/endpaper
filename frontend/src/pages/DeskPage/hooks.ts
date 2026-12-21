@@ -60,6 +60,11 @@ export interface DeskRequest {
   /** An admin's acknowledgement of the patron's loan limit; a member's is refused. */
   acknowledgeLimit?: boolean;
   /**
+   * Sent after a 409 `already_out`: return the copy and lend it in one step
+   * (ticket 856). A station's is refused.
+   */
+  acknowledgeStillOut?: boolean;
+  /**
    * The due date picked for a check out, as an instant (ticket 857), or none
    * for the patron's terms. The server holds it to their hard due date.
    */
@@ -134,6 +139,7 @@ function checkoutBody(request: DeskRequest): DeskCheckoutIn {
     acknowledge_damaged: request.acknowledgeDamaged ?? false,
     acknowledge_fees_due: request.acknowledgeFeesDue ?? false,
     acknowledge_limit: request.acknowledgeLimit ?? false,
+    acknowledge_still_out: request.acknowledgeStillOut ?? false,
     ...(request.dueAt ? { due_at: request.dueAt } : {}),
   };
 }

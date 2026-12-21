@@ -14,6 +14,7 @@ export interface DeskCheckoutIn {
   acknowledge_fees_due?: boolean;
   acknowledge_limit?: boolean;
   acknowledge_not_lendable?: boolean;
+  acknowledge_still_out?: boolean;
   book_id?: number | null;
   /**
    * @minLength 1

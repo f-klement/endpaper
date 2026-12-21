@@ -68,6 +68,10 @@
 - The patron import names the most rows one file may hold, says a file too large to send in the reader's language, and sends no category the dialog did not show as picked.
 - The staff action log records a secret cleared by a refused settings save, the overdue notices library mode turns on, and a key change whose request later failed; a refused save that wrote the Google switch now clears the lookup cache, and the count a lifecycle change was confirmed with is no longer logged as a setting.
 - The staff action log records a settings request whose change was kept, even where the request then failed or its own entries were lost to a failed commit, and none whose only write was rolled back, to a savepoint or whole.
+- The server takes a backup of itself each day into BACKUP_DIR (DATA_DIR/backups unless set) and keeps the newest seven; Settings, Data and accounts shows when it last took one and warns an admin, in either mode, when the newest is over two days old or there is none.
+- The frontend's type check is now `bun check` (bun 1.5), in place of `tsc`.
+- Move one copy onto another title from the Duplicates page without merging; a title left with no copy is removed, and its holds and list entries move to the title the copy joined.
+- The desk's checkout of a copy still recorded as out offers to return it and lend it in one step; the previous borrower is charged the late fee a return charges. Where the scan named several copies on loan it asks which copy, and the offer is made at checkout only.
 
 ## v0.23.0
 

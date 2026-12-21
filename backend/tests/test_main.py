@@ -370,7 +370,7 @@ class TestTheOverdueTicker:
     async def test_it_starts_a_ticker(self, monkeypatch):
         assert await self._run_lifespan(monkeypatch, enabled="true") == ["started"]
 
-    async def test_it_hands_the_ticker_its_purges_the_moves_the_lcp_poll_and_reports(self, monkeypatch):
+    async def test_it_hands_the_ticker_every_purge_move_poll_report_and_backup(self, monkeypatch):
         """`notifications` cannot import `patron_access` or `snapshots` (an
         import cycle each), so without this hand over nothing purges and no
         month end is taken on the ticker's beat; nor is any LCP licence polled,
@@ -378,13 +378,15 @@ class TestTheOverdueTicker:
         any print job deleted a week after it was sent, nor any copy moved off a
         New shelf (ticket 869), nor any lapsed patron locked (ticket 875),
         nor any report mailed
-        (`reports` reads `analytics`, which imports `notifications`)."""
+        (`reports` reads `analytics`, which imports `notifications`), nor any
+        daily archive taken (ticket 888)."""
         import ageing
         import lcp_licences
         import lifecycle
         import patron_access
         import printing
         import reports
+        import scheduled_backups
         import snapshots
         import tallies
 
@@ -399,6 +401,7 @@ class TestTheOverdueTicker:
             lifecycle.run,
             lcp_licences.poll,
             reports.tick,
+            scheduled_backups.tick,
         ]
 
     async def test_every_chore_handed_over_beats_under_a_ticker_name(self, monkeypatch):

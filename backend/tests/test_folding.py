@@ -358,15 +358,16 @@ def _unbounded_reads(source: str) -> list[int]:
 #: spelling, failed that pass until a person described it. `_unbounded_reads`
 #: refuses a shape and asks nobody to look, so the looking is this number's job.
 #:
-#: Thirteen: four queries, one `Session.delete` of a row in hand, the
-#: `Session.expire` of each Book after its lock, four `flush`es, and the three
+#: Fourteen: four queries, one `Session.delete` of a row in hand, the
+#: `Session.expire` of each Book after its lock, five `flush`es, and the three
 #: `Session.add`s of a merge's notes, on a copy whose description lost, on the
 #: keeper for a private loser's ISBN, and on either for the headings,
 #: identifiers and links its instance did not carry; each writes a row and
 #: reads none. One query is `_carry_highlights`, bounded to the losers'
 #: ids. The fourth flush is `_Describing`'s, which deletes the keeper's own rows
-#: where its instance lost before the winner's are inserted.
-READ_ROOTS = 13
+#: where its instance lost before the winner's are inserted. The fifth is the
+#: relink's, which writes the one copy it moved.
+READ_ROOTS = 14
 
 #: Every method name `folding.py` calls, by what the call reaches.
 #:
@@ -395,11 +396,15 @@ _CLAUSE_CALLS = frozenset({"in_"})
 #: deletes and repoints `holds` rows on the keeper's and the losers' instance
 #: ids, which `_repoint_holds` hands in, and touches no other row. `repoint_lists`
 #: is `patrons.py`'s and does the same to `patron_list_entries`, from `_repoint_listed`.
+#: `joining_widens` and `instances_still_held` are `shelf.py`'s, asked by the
+#: relink of the copy and the title in hand, each a boolean or ids out.
 _DELEGATED_CALLS = frozenset(
     {
         "carry_merge",
         "carry_months",
+        "instances_still_held",
         "items_follow",
+        "joining_widens",
         "live_pickups_on",
         "open_on",
         "repoint_holds",

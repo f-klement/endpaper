@@ -5,21 +5,25 @@ and every member's private books, and a restore replaces the lot.
 """
 
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Annotated
 
 import anyio.to_thread
-from fastapi import APIRouter, Depends, File, HTTPException, Query, Response, UploadFile
+from fastapi import APIRouter, Depends, File, HTTPException, Query, Response, UploadFile, status
 from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 
 import backup as backup_service
 import downloads
+import scheduled_backups
+import settings_store
 import vocabulary_copy
 from auth import require_admin
 from dependencies import DbSession
+from enums import Ticker
 from models import User
 from ratelimit import backup_limiter
-from schemas import RestoreResult
+from schemas import RestoreResult, ScheduledBackupOut
 
 router = APIRouter(prefix="/api/backup", tags=["backup"])
 
@@ -101,6 +105,47 @@ def download_backup(
         media_type=ARCHIVE_MEDIA_TYPE,
         headers=downloads.attachment(filename),
     )
+
+
+def _now() -> datetime:
+    """The one clock the scheduled archive routes read, naive UTC as every stored time is."""
+    return datetime.now(UTC).replace(tzinfo=None)
+
+
+@router.get("/scheduled", response_model=ScheduledBackupOut)
+def read_scheduled_backup(_admin: Annotated[User, Depends(require_admin)]) -> ScheduledBackupOut:
+    """When the newest archive the server took of itself was taken, and whether it is stale (ticket 888).
+
+    Here rather than on the Statistics page, which library mode alone has: the
+    server takes its archive in either mode, so the warning reaches an admin in
+    either.
+    """
+    found = scheduled_backups.newest(_now())
+    return ScheduledBackupOut(at=found.at, stale=found.stale)
+
+
+@router.post("/scheduled", status_code=status.HTTP_204_NO_CONTENT)
+def take_scheduled_backup(
+    db: DbSession,
+    _admin: Annotated[User, Depends(require_admin)],
+) -> None:
+    """Take the daily archive into `BACKUP_DIR` if one is due, as a tick does (ticket 888).
+
+    The endpoint an external cron calls where `ENABLE_OVERDUE_TICKER=false`
+    turns the hourly ticker off, so it beats as a tick would. An archive is
+    taken only when the newest is a day old, so a cron calling this every hour
+    takes one a day. 503 where the folder or the disk refused it; the server
+    log says why.
+    """
+    now = _now()
+    ok = scheduled_backups.run(db, now)
+    settings_store.record_beat(db, Ticker.SCHEDULED_BACKUPS, now, ok=ok)
+    db.commit()
+    if not ok:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="The scheduled backup could not be written. The server log says why.",
+        )
 
 
 @router.post("/restore", response_model=RestoreResult)

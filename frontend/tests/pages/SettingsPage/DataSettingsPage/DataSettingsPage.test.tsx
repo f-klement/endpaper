@@ -56,6 +56,7 @@ beforeEach(() => {
   api.on("/api/users/test-accounts", { body: [] });
   api.on("/api/users/password-resets", { body: [] });
   api.on("/api/users/verification", { body: [] });
+  api.on("/api/backup/scheduled", { body: { at: null, stale: false } });
   api.on(/\/api\/users$/, { body: [] });
   // The reset queue is drawn only where this deployment resets a password at
   // all, and the answer is the server's rather than a derivation from `mode`.
@@ -231,6 +232,29 @@ describe("DataSettingsPage", () => {
       expect(
         screen.queryByText("Password reset requests"),
       ).not.toBeInTheDocument();
+    });
+  });
+
+  describe("the server's own backup", () => {
+    it("warns an admin where the server calls it stale", async () => {
+      api.on("/api/backup/scheduled", { body: { at: null, stale: true } });
+      render();
+
+      expect(await screen.findByRole("alert")).toHaveTextContent(
+        "over two days old",
+      );
+    });
+
+    it("is not asked for by a member who cannot read it", async () => {
+      api.on(
+        /\/api\/settings$/,
+        { status: 403, body: { detail: "Admins only" } },
+        "GET",
+      );
+      render();
+
+      await screen.findByText("Only an admin can change these.");
+      expect(api.lastCall("/api/backup/scheduled")).toBeUndefined();
     });
   });
 });

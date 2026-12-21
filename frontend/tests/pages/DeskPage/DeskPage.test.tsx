@@ -74,6 +74,21 @@ function refuseRenewal() {
   });
 }
 
+/**
+ * The desk refusing a checkout of a copy still out, and refusing it again with
+ * `code` once the scan acknowledges the copy is still out.
+ */
+function refuseStillOut(code: string) {
+  api.on("/api/loans/desk/checkout", (_url, init) =>
+    JSON.parse(String(init.body)).acknowledge_still_out
+      ? { status: 409, body: { detail: { message: "x", code } } }
+      : {
+          status: 409,
+          body: { detail: { message: "x", code: "already_out" } },
+        },
+  );
+}
+
 const checkouts = () =>
   api.calls.filter((call) => call.url.includes("/desk/checkout"));
 
@@ -695,6 +710,7 @@ describe("DeskPage", () => {
       acknowledge_damaged: false,
       acknowledge_fees_due: false,
       acknowledge_limit: false,
+      acknowledge_still_out: false,
     });
   });
 
@@ -980,6 +996,7 @@ describe("DeskPage", () => {
           acknowledge_damaged: false,
           acknowledge_fees_due: false,
           acknowledge_limit: false,
+          acknowledge_still_out: false,
         },
       ]);
     });
@@ -1101,6 +1118,7 @@ describe("DeskPage", () => {
           acknowledge_damaged: false,
           acknowledge_fees_due: false,
           acknowledge_limit: false,
+          acknowledge_still_out: false,
         },
       ]);
     });
@@ -1171,6 +1189,7 @@ describe("DeskPage", () => {
           acknowledge_damaged: false,
           acknowledge_fees_due: false,
           acknowledge_limit: false,
+          acknowledge_still_out: false,
         },
       ]);
     });
@@ -1220,6 +1239,7 @@ describe("DeskPage", () => {
             acknowledge_damaged: false,
             acknowledge_fees_due: false,
             acknowledge_limit: false,
+            acknowledge_still_out: false,
           },
           {
             scanned: ISBN,
@@ -1228,6 +1248,7 @@ describe("DeskPage", () => {
             acknowledge_damaged: false,
             acknowledge_fees_due: false,
             acknowledge_limit: false,
+            acknowledge_still_out: false,
           },
         ]);
       });
@@ -1278,6 +1299,7 @@ describe("DeskPage", () => {
           acknowledge_damaged: true,
           acknowledge_fees_due: false,
           acknowledge_limit: false,
+          acknowledge_still_out: false,
         });
       });
     });
@@ -1311,6 +1333,7 @@ describe("DeskPage", () => {
             acknowledge_damaged: false,
             acknowledge_fees_due: false,
             acknowledge_limit: false,
+            acknowledge_still_out: false,
           },
           {
             scanned: ISBN,
@@ -1319,6 +1342,7 @@ describe("DeskPage", () => {
             acknowledge_damaged: false,
             acknowledge_fees_due: false,
             acknowledge_limit: true,
+            acknowledge_still_out: false,
           },
         ]);
       });
@@ -1369,6 +1393,109 @@ describe("DeskPage", () => {
         );
         expect(
           screen.queryByRole("button", { name: "Lend it anyway" }),
+        ).toBeNull();
+      });
+    });
+
+    describe("lending a copy still out", () => {
+      const RETURN_AND_LEND = "Return it and lend it now";
+
+      it("returns and lends it once confirmed, with that acknowledgement alone", async () => {
+        api.on("/api/loans/desk/checkout", (_url, init) =>
+          JSON.parse(String(init.body)).acknowledge_still_out
+            ? { body: { outcome: "done", copies: [copy({ is_out: true })] } }
+            : {
+                status: 409,
+                body: { detail: { message: "x", code: "already_out" } },
+              },
+        );
+        await checkout();
+        await scan(CARD);
+        await scan(ISBN);
+        await userEvent
+          .setup()
+          .click(await screen.findByRole("button", { name: RETURN_AND_LEND }));
+
+        await screen.findByText("Out");
+        expect(checkouts().map((call) => call.body)[1]).toEqual({
+          scanned: ISBN,
+          card_number: CARD,
+          acknowledge_not_lendable: false,
+          acknowledge_damaged: false,
+          acknowledge_fees_due: false,
+          acknowledge_limit: false,
+          acknowledge_still_out: true,
+        });
+      });
+
+      it("offers a station no return of a copy still out", async () => {
+        refuseStillOut("already_out");
+        renderWithProviders(<DeskPage canCheckOut isAdmin atStation />);
+        await userEvent
+          .setup()
+          .click(screen.getByRole("tab", { name: "Check out" }));
+        await scan(CARD);
+        await scan(ISBN);
+
+        expect(await screen.findByRole("alert")).toHaveTextContent(
+          "This copy is still on loan.",
+        );
+        expect(
+          screen.queryByRole("button", { name: RETURN_AND_LEND }),
+        ).toBeNull();
+      });
+
+      it("offers it once: refused again still out, it is not offered a second time", async () => {
+        refuseStillOut("already_out");
+        await checkout();
+        await scan(CARD);
+        await scan(ISBN);
+        await userEvent
+          .setup()
+          .click(await screen.findByRole("button", { name: RETURN_AND_LEND }));
+
+        await waitFor(() => expect(checkouts()).toHaveLength(2));
+        expect(await screen.findByRole("alert")).toHaveTextContent(
+          "This copy is still on loan.",
+        );
+        expect(
+          screen.queryByRole("button", { name: RETURN_AND_LEND }),
+        ).toBeNull();
+      });
+
+      it("says to return it where another reader waits for it", async () => {
+        refuseStillOut("held_for_another");
+        await checkout();
+        await scan(CARD);
+        await scan(ISBN);
+        await userEvent
+          .setup()
+          .click(await screen.findByRole("button", { name: RETURN_AND_LEND }));
+
+        expect(
+          await screen.findByText(
+            "Another reader is waiting for this copy. Return it, and it is put aside for them.",
+          ),
+        ).toBeInTheDocument();
+      });
+
+      it("offers no return of a copy still out in Used here", async () => {
+        stubLibraryMode(true);
+        api.on("/api/loans/desk/use", {
+          status: 409,
+          body: { detail: { message: "x", code: "already_out" } },
+        });
+        renderWithProviders(<DeskPage canCheckOut isAdmin />);
+        await userEvent
+          .setup()
+          .click(await screen.findByRole("tab", { name: "Used here" }));
+        await scan(ISBN);
+
+        expect(await screen.findByRole("alert")).toHaveTextContent(
+          "This copy is still on loan.",
+        );
+        expect(
+          screen.queryByRole("button", { name: RETURN_AND_LEND }),
         ).toBeNull();
       });
     });
@@ -1600,6 +1727,7 @@ describe("a card owing fees", () => {
         acknowledge_damaged: false,
         acknowledge_fees_due: false,
         acknowledge_limit: false,
+        acknowledge_still_out: false,
       },
       {
         scanned: ISBN,
@@ -1608,6 +1736,7 @@ describe("a card owing fees", () => {
         acknowledge_damaged: false,
         acknowledge_fees_due: true,
         acknowledge_limit: false,
+        acknowledge_still_out: false,
       },
     ]);
   });

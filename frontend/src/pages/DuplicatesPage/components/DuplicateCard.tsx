@@ -1,3 +1,5 @@
+import { useState } from "react";
+
 import type {
   DuplicateGroup,
   DuplicateMember,
@@ -10,6 +12,8 @@ interface DuplicateCardProps {
   group: DuplicateGroup;
   isMerging: boolean;
   onMerge: (bookIds: number[], keepId: number) => void;
+  isRelinking: boolean;
+  onRelink: (copyId: number, targetId: number) => void;
 }
 
 /**
@@ -47,17 +51,75 @@ function mergedInto(group: DuplicateGroup, keepId: number): number[] {
     .map((book) => book.id);
 }
 
+/** `book` described for a choice among its group: its title and its line. */
+function choice(book: DuplicateMember, t: Translate): string {
+  return [book.title, describe(book, t)].filter(Boolean).join(" · ");
+}
+
+interface MoveCopyProps {
+  book: DuplicateMember;
+  others: DuplicateMember[];
+  disabled: boolean;
+  onRelink: (copyId: number, targetId: number) => void;
+}
+
+/**
+ * Move this one copy onto another title of the group, the alternative to a
+ * merge where the two are different books that matched (owner, Q232).
+ *
+ * Offered where the member may move it, a copy on loan included, since
+ * nothing about it is deleted.
+ */
+function MoveCopy({ book, others, disabled, onRelink }: MoveCopyProps) {
+  const { t } = useTranslation();
+  const [targetId, setTargetId] = useState(others[0]!.id);
+  const target = others.find((other) => other.id === targetId) ?? others[0]!;
+
+  return (
+    <div className="flex items-center gap-2 mt-1">
+      <label className="min-w-0 flex-1 flex items-center gap-2 text-xs text-paper-600 dark:text-paper-400">
+        <span className="shrink-0">{t("duplicates.moveTo")}</span>
+        <select
+          className="min-w-0 flex-1 px-2 py-1 rounded-lg border border-paper-200 text-xs dark:border-paper-700"
+          value={target.id}
+          onChange={(event) => setTargetId(Number(event.target.value))}
+        >
+          {others.map((other) => (
+            <option key={other.id} value={other.id}>
+              {choice(other, t)}
+            </option>
+          ))}
+        </select>
+      </label>
+      <button
+        type="button"
+        disabled={disabled}
+        onClick={() => {
+          if (confirm(t("duplicates.moveConfirm", { title: target.title })))
+            onRelink(book.id, target.id);
+        }}
+        className="shrink-0 px-2 py-1 rounded-lg border border-paper-200 text-xs font-medium hover:bg-paper-100 disabled:opacity-40 transition-colors dark:border-paper-700 dark:hover:bg-paper-800"
+      >
+        {t("duplicates.move")}
+      </button>
+    </div>
+  );
+}
+
 /**
  * One suspected duplicate group, with a "keep this one" per entry.
  *
  * The choice is per entry rather than a single merge button, because which
  * copy survives matters: the survivor keeps its own values and only absorbs
- * what it is missing.
+ * what it is missing. Beside it, a copy the member may move goes onto another
+ * entry's title instead, for twins that are not the same book.
  */
 export default function DuplicateCard({
   group,
   isMerging,
   onMerge,
+  isRelinking,
+  onRelink,
 }: DuplicateCardProps) {
   const { t } = useTranslation();
 
@@ -92,6 +154,14 @@ export default function DuplicateCard({
                         : "duplicates.notYours",
                     )}
                   </p>
+                )}
+                {book.may_relink && (
+                  <MoveCopy
+                    book={book}
+                    others={group.books.filter((other) => other !== book)}
+                    disabled={isMerging || isRelinking}
+                    onRelink={onRelink}
+                  />
                 )}
               </div>
 

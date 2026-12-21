@@ -32987,3 +32987,124 @@ No ticket: owner, Q416.
   there still runs; that takes a deliberate act and is accepted.
 - **Why**: bun run executes a file as readily as a script, and a seat ran an unrecorded probe in
   a test pod that way (owner, 2026-12-19, Q416).
+
+### The server takes its own backup each day (2026-12-21)
+
+Ticket 888, owner Q234: a folder defaulting to `DATA_DIR/backups`, daily, the newest seven kept,
+a warning when the newest is over two days old.
+
+- **Q234's "directory setting" is the environment variable `BACKUP_DIR`, never a runtime
+  setting.** A path an admin could type would let any admin session make the server write every
+  account and patron wherever the process can write: the reason `LENDING_STORE_DIR` is
+  environment only (*A lendable file and its rights basis*, above). The server refuses to start
+  where the folder lies inside the web client's, which is served to anyone.
+- **Daily means "when the newest archive is a day old", checked on each hourly tick**, not at a
+  wall clock hour, so a day the server was down only delays the archive and there is no second
+  scheduler. With `ENABLE_OVERDUE_TICKER=false`, cron calls `POST /api/backup/scheduled`, as it
+  calls the reports and snapshots routes.
+- **No other off switch** (Q234 asked for none). The warning is true wherever nothing takes an
+  archive, so an install with the ticker off and no cron shows it for good, in either mode; the
+  answer is the cron route, not a switch.
+- **Staleness is judged from the archive names**, not file times, which a copy resets, and not
+  the Settings download record, since a download leaves the host. It is shown on Settings, Data
+  and accounts, which both modes have, and nowhere else.
+- **The "last archive" statistic for a scheduled run is written only once the archive is on
+  disk**, so a full disk does not leave it naming today.
+- **Two processes**: a non blocking `flock`, so a second run skips, and a write to a partial file
+  then a rename. Where the filesystem ignores `flock`, two runs in one second replace each other
+  whole.
+
+### The frontend's type check is `bun check`, and `typescript` stays for orval (2026-12-21)
+
+No ticket: the bun 1.5 upgrade.
+
+- **What**: `bun run typecheck` and the type check at the head of `bun run build` run
+  `bun check --no-script`, the checker bun 1.5 carries, in place of `tsc --noEmit`. oxlint, oxfmt,
+  vitest and vite stay. The `typescript` dev dependency stays, read by tools and run by none.
+- **Why**: on this tree, in a two core pod, `bun check` reported tsc's diagnostics byte for byte
+  on clean trees and on a plant of three errors under both tsconfigs, with the same exit status,
+  and ran 3.6 times faster on `tsconfig.json` and 3.9 times on `tsconfig.build.json`. Its one
+  extra summary line carries no `error TS` code, so the gate's typecheck reader is unchanged.
+- **What it costs**: the checker's version follows bun's, so a bun bump is now also a type checker
+  bump, and a bun older than 1.5 has no `bun check`.
+- **Why `typescript` stays**: orval reads the installed TypeScript version to choose what it
+  writes. Without the package it writes its own `Awaited` type into every endpoint file, so the
+  generated client changes for no reason in the schema. The owner's call was that `bun check`
+  replaces `tsc` as the checker, not that the package goes; an editor using the workspace
+  TypeScript keeps it too.
+- **`--no-script`**: without it `bun check` runs a package script named `check` where one exists,
+  so adding such a script would silently replace the type check.
+- **No job step names `bun check`**: CI and the image build run the package scripts, so the flags
+  have one home. It is recorded among the commands no job step names.
+
+### No check pins bun refusing an unknown flag (2026-12-21)
+
+No ticket: the bun 1.5 residue.
+
+- **What**: nothing tests that bun refuses an unknown `bun audit fix` flag, though the bunfig
+  release age is only a fallback behind that refusal.
+- **Why**: the fallback matters only if bun both stops reading `--minimum-release-age` and stops
+  refusing unknown flags, and then only while `AUTOPATCH_MIN_RELEASE_AGE_DAYS` is set off its
+  default, since a test holds the two defaults equal and another holds the flag on the dry run.
+  Even then npm keeps a three day window, not none. A check would pin a dependency's behaviour,
+  which moves on its own, and need bun in the Python selftest.
+
+### One copy moves onto another title without a merge (2026-12-21)
+
+Ticket 863, owner Q232, Q233 and Q235: `POST /api/books/{book_id}/relink`, offered beside Merge
+on the Duplicates page; the target keeps its own description and fields, and only the copy moves.
+
+- **A title whose last copy moves away is deleted, as a merge's loser is** (Q235): its holds and
+  list entries move to the target first (`folding._RELINK_TRANSFERS`), else the cascade drops
+  them, and the confirm says the title goes. Q233's option had the title stay; Q235 overrode it,
+  because a title never stands empty (an empty one is reachable by no URL, Q225).
+- **The target keeps its own description** (Q233), so the source's ISBN, identifiers (a
+  `calibre_uuid` included), headings and links are dropped with no note, unlike a merge, which
+  keeps a private loser's ISBN as a note (Q189, Q223) and fills the keeper's gaps from public
+  donors. A later import of that record adds it again.
+- **A relink moves holds and list entries onto an all private target too**, where a private merge
+  (`adder_only`) leaves them to the cascade. No leak: both are read through the Shelf, and the
+  source was as private.
+- **A copy on loan or put aside for a pickup may move**, unlike a merge's loser (Q229): nothing
+  about it is deleted, and its loan and pickup rows point at the copy. A hold on a title keeping
+  other copies stays there.
+- **The move acts on the row the report shows**, one per title, the lowest id the viewer sees
+  (`_one_per_instance`), and `may_relink` is read off that row. A title of several copies moves
+  one of them, a member's own copy that is not the shown row is not offered, and the confirm
+  says "if it is the last copy". The page is for a title that is really one copy. The target is
+  picked among the group's rows only, with no free search.
+- **Privacy**: the copy keeps its own `is_private`, and `shelf.joining_widens` refuses a move that
+  would show the target's description to somebody it does not reach now (409 `private_title`).
+  Its private arm widens nothing any route reaches today and stays as defence in depth; the
+  refusal lets out one bit, that another member holds a private copy of the title.
+- **Stocktake needs no policy**: a sighting stores a code resolved on read, so an ISBN sighting in
+  an open stocktake resolves to the copy's new title from then on.
+- **The staff action log is not written**: its scope is patrons, loans and settings, and a merge
+  is not logged either.
+- **Accepted**: two relinks of a title's last two copies onto different targets at once, on
+  Postgres, can leave the source with no copy and its queue; there is no lock on the source's
+  other copies (`folding.relink` says so). SQLite's one writer turns the second into the lost race.
+
+### A copy still out is returned and lent in one step (2026-12-21)
+
+Ticket 856, owner Q231: the desk's checkout of a copy still recorded as out offers to return it
+and lend it; the return charges the previous borrower as a normal return does, and staff may
+waive it afterwards.
+
+- **One transaction**: the return is the desk's (`_taken_back`) left uncommitted and the lend's
+  commit writes both, so a refused lend undoes the return. The borrower's row is locked before
+  the loan and the copy, the order every lend takes.
+- **The hold queue wins**: the return's capture puts the copy aside for the first in line, and a
+  lend to anybody else is refused `held_for_another` with the return undone; the desk says to
+  return it instead.
+- **A scan naming several copies** whose settled copy is out closes no loan and asks which copy
+  on loan, as a return does (ticket 25).
+- **A station is refused 403**, by Q410's reasoning: the borrower holds the scanner, and could
+  close another reader's loan and charge them.
+- **A member's checkout of an approval copy returns nothing**, since a filed request would commit
+  the return with nothing lent.
+- **Only the desk's checkout offers it**; the patron record keeps its 409 `lent_to_another`
+  (Q135).
+- **Accepted**: a copy out to the card holder is returned and lent to them again, a renewal past
+  the renewal limit that freezes a fee, as staff could do in two steps; and neither the 409 line
+  nor the button says the previous borrower is charged, as a desk return says nothing either.

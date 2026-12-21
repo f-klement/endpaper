@@ -3416,8 +3416,10 @@ def withdraw_hold(db: Session, patron_id: int, instance_id: int, now: datetime) 
 def repoint_holds(db: Session, from_instance_ids: Collection[int], to_instance_id: int) -> None:
     """Move every hold on these titles to `to_instance_id`, keeping one waiting place per patron.
 
-    **The merge's carry** (`folding._repoint_holds`): two rows were one
-    edition, so whoever waited for either waits for the survivor. Where one
+    **The carry of a merge, and of a relink emptying a title**
+    (`folding._repoint_holds`): two rows were one edition, or the title waited
+    for went away under its last copy, so whoever waited for either waits for
+    the survivor. Where one
     patron then waits twice, the earlier placed stays and the later goes,
     deleted before the move so `uq_holds_one_waiting_per_patron_title` never
     sees both. Every stored waiting row counts, a lapsed one too: it still

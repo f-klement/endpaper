@@ -26,15 +26,17 @@
 # an install anyway fails it, loudly and in CI: wait for it to age rather than
 # removing this.
 #
-# **This key is also the fallback, and the fallback can drift.** The unattended
-# release passes `--minimum-release-age` explicitly so the unattended path does not depend on
-# this file. Measured on bun 1.5.0, `bun audit fix
-# --minimum-release-age-typo=1` exits 1 naming the unknown flag, so a renamed flag
-# stops the run rather than leaving npm on the number here. That rests on bun's
-# flag parsing, which Renovate moves; a bun that ignores an unknown flag makes this
-# number the whole window, correct only while it matches. Change
-# `AUTOPATCH_MIN_RELEASE_AGE_DAYS` and this key together, or npm
-# quietly keeps three days while PyPI gets the new value.
+# **This key is also a fallback, and the fallback can drift.** In `bun audit
+# fix` the window refuses nothing: it only marks a fix
+# `newerThanMinimumReleaseAge`, measured on bun 1.4.5 and 1.5.0, and the
+# unattended release holds a marked fix back itself by ignoring its advisory.
+# It passes `--minimum-release-age` explicitly, so the mark does not depend on
+# this file. The number here would set the mark only if bun stopped reading
+# that flag without refusing it; on 1.4.5 and 1.5.0 an unknown flag is refused
+# and stops the run, but nothing holds a later bun to that. Both defaults are
+# three days and a test holds them equal, so they part only while
+# `AUTOPATCH_MIN_RELEASE_AGE_DAYS` is set to another value: change this key
+# with it, or npm quietly keeps three days while PyPI gets the new value.
 minimumReleaseAge = 259200
 
 [install.security]

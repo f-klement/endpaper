@@ -1,7 +1,9 @@
 import { useRef, useState } from "react";
 
+import type { ScheduledBackupOut } from "../../../../api/generated/model";
 import { Button, ErrorState, Icon } from "../../../../components";
 import { useTranslation } from "../../../../i18n";
+import { shortMonthDate } from "../../../../lib/date";
 import { SettingsSection } from "../../../components";
 
 interface BackupSectionProps {
@@ -13,6 +15,9 @@ interface BackupSectionProps {
   restoreError: unknown;
   restored: { books: number; covers: number } | null;
   onRestore: (file: File) => void;
+
+  /** The newest archive the server took of itself; null where it is not known. */
+  scheduled: ScheduledBackupOut | null;
 }
 
 /**
@@ -30,6 +35,7 @@ export default function BackupSection({
   restoreError,
   restored,
   onRestore,
+  scheduled,
 }: BackupSectionProps) {
   const { t } = useTranslation();
 
@@ -38,6 +44,7 @@ export default function BackupSection({
       <p className="text-sm text-paper-600 dark:text-paper-400">
         {t("backup.explain")}
       </p>
+      {scheduled && <ScheduledArchive scheduled={scheduled} />}
 
       <Button
         variant="secondary"
@@ -88,6 +95,35 @@ export default function BackupSection({
         </p>
       )}
     </SettingsSection>
+  );
+}
+
+/**
+ * When the server last took its own daily archive (ticket 888), and a warning
+ * where the server judges it stale. Here rather than on the Statistics page,
+ * which library mode alone has, since the server takes it in either mode.
+ * Names no path.
+ */
+function ScheduledArchive({ scheduled }: { scheduled: ScheduledBackupOut }) {
+  const { t, locale } = useTranslation();
+  return (
+    <>
+      <p className="mt-2 text-sm text-paper-600 dark:text-paper-400">
+        {scheduled.at
+          ? t("backup.scheduled", {
+              date: shortMonthDate(scheduled.at, locale),
+            })
+          : t("backup.scheduledNone")}
+      </p>
+      {scheduled.stale && (
+        <p
+          role="alert"
+          className="mt-2 text-sm text-danger-700 dark:text-danger-300"
+        >
+          {t("backup.scheduledStale")}
+        </p>
+      )}
+    </>
   );
 }
 

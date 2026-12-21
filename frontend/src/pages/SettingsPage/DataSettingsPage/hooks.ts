@@ -36,6 +36,7 @@ import {
 } from "../../../api/generated/endpoints/auth/auth";
 import {
   getDownloadBackupUrl,
+  useReadScheduledBackup,
   useRestoreBackup,
 } from "../../../api/generated/endpoints/backup/backup";
 import {
@@ -55,6 +56,7 @@ import {
   type ResetCodeOut,
   type ResetRequestOut,
   type RestoreResult,
+  type ScheduledBackupOut,
   type Token,
   type UserOut,
 } from "../../../api/generated/model";
@@ -121,6 +123,18 @@ export function useBackup(): UseBackupResult {
     restoreError: restore.error,
     restored: restore.data ?? null,
   };
+}
+
+/**
+ * The newest archive the server took of itself, and whether the server calls
+ * it stale. Null while disabled, loading or refused: the section then says
+ * nothing rather than warn of an archive it could not ask about.
+ */
+export function useScheduledBackup(
+  enabled: boolean,
+): ScheduledBackupOut | null {
+  const query = useReadScheduledBackup({ query: { enabled, retry: false } });
+  return query.data ?? null;
 }
 
 export interface UseTestAccountsResult {

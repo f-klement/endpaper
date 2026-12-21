@@ -24,6 +24,7 @@ function renderSection(overrides: Partial<SectionProps> = {}) {
     restoreError: null,
     restored: null,
     onRestore: vi.fn<SectionProps["onRestore"]>(),
+    scheduled: null,
     ...overrides,
   };
   renderLocalised(<BackupSection {...props} />);
@@ -124,5 +125,21 @@ describe("BackupSection", () => {
   it("surfaces a refused archive", () => {
     renderSection({ restoreError: new Error("That file is not a backup.") });
     expect(screen.getByRole("alert")).toHaveTextContent("not a backup");
+  });
+
+  it("warns where the server calls its own backup stale", () => {
+    renderSection({ scheduled: { at: null, stale: true } });
+    expect(screen.getByRole("alert")).toHaveTextContent("over two days old");
+    expect(
+      screen.getByText("The server has not taken its own daily backup yet."),
+    ).toBeInTheDocument();
+  });
+
+  it("names the day of a fresh server backup without a warning", () => {
+    renderSection({ scheduled: { at: "2026-11-20T02:00:00Z", stale: false } });
+    expect(
+      screen.getByText(/last took its own daily backup on .*2026/),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
 });

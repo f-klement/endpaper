@@ -2605,7 +2605,7 @@ class TestADuplicateGroupCannotBeBuiltWithOneMember:
     def _member(self, book_id: int):
         from schemas import DuplicateMember
 
-        return DuplicateMember(id=book_id, title="Dune", may_merge_away=True, on_loan=False)
+        return DuplicateMember(id=book_id, title="Dune", may_merge_away=True, may_relink=True, on_loan=False)
 
     def test_two_members_is_a_group(self):
         from schemas import DuplicateGroup
@@ -2746,7 +2746,7 @@ class TestTheSizeAgreesWithTheMembership:
         from schemas import DuplicateMember
 
         return [
-            DuplicateMember(id=index, title="Dune", may_merge_away=True, on_loan=False)
+            DuplicateMember(id=index, title="Dune", may_merge_away=True, may_relink=True, on_loan=False)
             for index in range(1, how_many + 1)
         ]
 
@@ -2933,7 +2933,12 @@ class TestADuplicateCardShowsTheCopysCover:
         """The stored form names the instance; the route reads the id as a
         copy's (owner, Q225)."""
         member = schemas_book.DuplicateMember(
-            id=2, title="Dune", cover_url="/covers/9.jpg?v=0a1b2c3d", may_merge_away=True, on_loan=False
+            id=2,
+            title="Dune",
+            cover_url="/covers/9.jpg?v=0a1b2c3d",
+            may_merge_away=True,
+            may_relink=True,
+            on_loan=False,
         )
 
         assert member.cover_url == "/covers/2.jpg?v=0a1b2c3d"

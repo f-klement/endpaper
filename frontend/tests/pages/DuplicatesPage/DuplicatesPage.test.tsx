@@ -1,6 +1,6 @@
 /** Tests for src/pages/DuplicatesPage. */
 
-import { screen, waitFor } from "@testing-library/react";
+import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import fc from "fast-check";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -41,6 +41,9 @@ function member(overrides: Partial<DuplicateMember> = {}): DuplicateMember {
     isbn: "9780441013593",
     cover_url: null,
     may_merge_away: true,
+    // The server's invariant: a copy the member may merge away is one they
+    // may move, and so is their own copy on loan.
+    may_relink: overrides.may_merge_away ?? true,
     on_loan: false,
     ...overrides,
   };
@@ -255,8 +258,8 @@ describe("DuplicatesPage", () => {
     });
     renderWithProviders(<DuplicatesPage />);
 
-    expect(await screen.findByText(/Hardcover/)).toBeInTheDocument();
-    expect(screen.getByText(/Paperback/)).toBeInTheDocument();
+    expect(await screen.findByText(/^Hardcover/)).toBeInTheDocument();
+    expect(screen.getByText(/^Paperback/)).toBeInTheDocument();
   });
 
   it("says how many groups are waiting behind the ones shown", async () => {
@@ -472,6 +475,137 @@ describe("DuplicatesPage", () => {
     renderWithProviders(<DuplicatesPage />);
 
     expect(await screen.findByRole("alert")).toHaveTextContent("Nope");
+  });
+});
+
+/** In the row titled `rowTitle`, choose the option `targetLabel` names and press Move. */
+async function moveVia(rowTitle: string, targetLabel: RegExp) {
+  const user = userEvent.setup();
+  const row = (await screen.findByText(rowTitle)).closest("li")!;
+  await user.selectOptions(
+    within(row).getByRole("combobox"),
+    within(row).getByRole("option", { name: targetLabel }),
+  );
+  await user.click(within(row).getByRole("button", { name: "Move" }));
+}
+
+describe("DuplicatesPage moving one copy", () => {
+  it("moves the copy onto the title chosen, and nothing else", async () => {
+    const duplicates = {
+      key: "dune|frank herbert",
+      size: 3,
+      books: [
+        member({ title: "Dune" }),
+        member({ title: "Dune Messiah" }),
+        member({ title: "Children of Dune" }),
+      ],
+    };
+    const [moved, , target] = duplicates.books;
+    api.on("/api/books/duplicates", { body: report([duplicates]) });
+    api.on(`/api/books/${moved!.id}/relink`, { body: moved });
+    renderWithProviders(<DuplicatesPage />);
+
+    await moveVia("Dune", /^Children of Dune/);
+
+    await waitFor(() =>
+      expect(
+        api.lastCall(`/api/books/${moved!.id}/relink`, "POST")?.body,
+      ).toEqual({ target_id: target!.id }),
+    );
+    expect(api.lastCall("/api/books/merge")).toBeUndefined();
+  });
+
+  it("says before moving that the title it leaves goes with its last copy", async () => {
+    const duplicates = group(["Dune", "Dune Messiah"]);
+    api.on("/api/books/duplicates", { body: report([duplicates]) });
+    api.on("/relink", { body: duplicates.books[0] });
+    renderWithProviders(<DuplicatesPage />);
+
+    await moveVia("Dune", /^Dune Messiah/);
+
+    expect(window.confirm).toHaveBeenCalledWith(
+      expect.stringMatching(
+        /^Move this copy to "Dune Messiah"\?.*last copy of its title, that title is removed/,
+      ),
+    );
+  });
+
+  it("does not move when the confirmation is declined", async () => {
+    vi.spyOn(window, "confirm").mockReturnValue(false);
+    api.on("/api/books/duplicates", {
+      body: report([group(["Dune", "Dune Messiah"])]),
+    });
+    renderWithProviders(<DuplicatesPage />);
+
+    await moveVia("Dune", /^Dune Messiah/);
+
+    expect(api.lastCall("/relink")).toBeUndefined();
+  });
+
+  it("offers a move only on a copy the member may move", async () => {
+    const theirs = member({ title: "Dune Messiah", may_merge_away: false });
+    api.on("/api/books/duplicates", {
+      body: report([
+        { key: "dune|frank herbert", size: 2, books: [member(), theirs] },
+      ]),
+    });
+    renderWithProviders(<DuplicatesPage />);
+
+    const row = (await screen.findByText("Dune Messiah")).closest("li")!;
+
+    expect(
+      within(row).queryByRole("button", { name: "Move" }),
+    ).not.toBeInTheDocument();
+    expect(screen.getAllByRole("button", { name: "Move" })).toHaveLength(1);
+  });
+
+  it("offers a move on the member's own copy out on loan", async () => {
+    const lent = member({
+      title: "Dune Messiah",
+      may_merge_away: false,
+      may_relink: true,
+      on_loan: true,
+    });
+    api.on("/api/books/duplicates", {
+      body: report([
+        { key: "dune|frank herbert", size: 2, books: [member(), lent] },
+      ]),
+    });
+    renderWithProviders(<DuplicatesPage />);
+
+    const row = (await screen.findByText("Dune Messiah")).closest("li")!;
+
+    expect(within(row).getByRole("button", { name: "Move" })).toBeEnabled();
+  });
+
+  it("says the copy moved", async () => {
+    const duplicates = group(["Dune", "Dune Messiah"]);
+    api.on("/api/books/duplicates", { body: report([duplicates]) });
+    api.on("/relink", { body: duplicates.books[0] });
+    renderWithProviders(<DuplicatesPage />);
+
+    await moveVia("Dune", /^Dune Messiah/);
+
+    expect(await screen.findByRole("status")).toHaveTextContent("Copy moved.");
+  });
+
+  it("says in German why a copy was not moved onto a private title", async () => {
+    api.on("/api/books/duplicates", {
+      body: report([group(["Dune", "Dune Messiah"])]),
+    });
+    api.on("/relink", {
+      status: 409,
+      body: { detail: { message: "English", code: "private_title" } },
+    });
+    renderWithProviders(<DuplicatesPage />, { locale: Locale.de });
+
+    const user = userEvent.setup();
+    const row = (await screen.findByText("Dune")).closest("li")!;
+    await user.click(within(row).getByRole("button", { name: "Verschieben" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      /^Dieser Titel ist privat/,
+    );
   });
 });
 

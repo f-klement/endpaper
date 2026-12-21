@@ -5210,8 +5210,9 @@ class Hold(Base):
     widened `LoanRequest`, which is an admin's approval of one copy.
 
     **On the edition, the instance** (owner, Q199), so every copy of it
-    serves the queue. A child of `instances`: a merge repoints it
-    (`folding._repoint_holds`), and a swept instance takes it by the cascade,
+    serves the queue. A child of `instances`: a merge, or a relink emptying
+    its title, repoints it (`folding._repoint_holds`), and a swept instance
+    takes it by the cascade,
     since nothing is left to lend.
 
     **Patrons only** (Q198): a member lends to themselves at the desk, and a

@@ -40,6 +40,7 @@ import readwise as readwise_pull
 import refusals
 import registry
 import reports
+import scheduled_backups
 import settings_store
 import sip2_listener
 import snapshots
@@ -49,6 +50,7 @@ from accounts import now
 from auth import get_current_user, is_station_route
 from config import (
     DATA_DIR,
+    STATIC_DIR,
     cors_origins,
     ensure_data_dirs,
     log_format,
@@ -57,6 +59,7 @@ from config import (
     readwise_ticker_enabled,
     serve_frontend,
     validate_auth_config,
+    validate_backup_dir,
     validate_secret_key,
 )
 from database import engine
@@ -399,6 +402,7 @@ def init_db() -> None:
     # signing key means every session token is forgeable.
     validate_secret_key()
     validate_auth_config()
+    validate_backup_dir()
     ensure_data_dirs()
     # Alembic owns the schema, including creating it from nothing. There is no
     # create_all() here on purpose: two things that both create tables is how
@@ -433,7 +437,8 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     is handed in as a chore, awaited on the loop, since it asks the library's
     Status Server (`lcp_licences.poll`). The scheduled reports (`reports.tick`)
     are a chore too, since they send, handed in for the same reason: `reports`
-    reads `analytics`, which imports `notifications`.
+    reads `analytics`, which imports `notifications`. The daily archive
+    (`scheduled_backups.tick`) is a chore as well, so its build runs off the loop.
 
     The print ticker (`notifications.print_ticker`) runs beside it each minute
     under the same switch, handed `routers.printing.release_due` and
@@ -458,7 +463,7 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     _warn_of_several_workers()
     tasks: list[asyncio.Task[None]] = []
     if overdue_ticker_enabled():
-        chores = (lcp_licences.poll, reports.tick)
+        chores = (lcp_licences.poll, reports.tick, scheduled_backups.tick)
         purges = (
             patron_access.purge,
             snapshots.catch_up,
@@ -1176,4 +1181,4 @@ def mount_frontend_if_enabled(app: FastAPI, directory: Path) -> bool:
     return True
 
 
-mount_frontend_if_enabled(app, Path(__file__).parent / "static")
+mount_frontend_if_enabled(app, STATIC_DIR)

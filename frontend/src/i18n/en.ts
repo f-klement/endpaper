@@ -3400,6 +3400,18 @@ export const en = {
     "Out on loan. It can be the one kept, but it can be folded into another only once it is returned.",
   "duplicates.refused.onLoan":
     "A copy went out on loan while this page was open, so nothing was merged. It is marked below: keep that one, or return it first.",
+  "duplicates.moveTo": "Move this copy to",
+  "duplicates.move": "Move",
+  // **The one home of what a move does to the title it leaves** (owner, Q235):
+  // the server deletes a title whose last copy moves away, and this
+  // sentence is the whole of what the page says about it.
+  "duplicates.moveConfirm":
+    'Move this copy to "{title}"? Only this copy moves. If it is the last copy of its title, that title is removed, and anyone waiting for it or listing it is moved to "{title}".',
+  "duplicates.moved": "Copy moved.",
+  "duplicates.refused.privateTitle":
+    "That title is private, and this copy would show it to somebody who cannot see it now. Nothing was moved.",
+  "duplicates.refused.setBook":
+    "A vendor's licensed ebook never shares a title with another copy. Nothing was moved.",
 
   // ── Bulk actions ────────────────────────────────────────────────────────
   "bulk.more": "More actions",
@@ -4403,6 +4415,10 @@ export const en = {
     "Replace every book, account and cover in this library with the backup? This cannot be undone.",
   "backup.restoreFailed": "That backup could not be restored.",
   "backup.restored": "Restored {books} books and {covers} covers.",
+  "backup.scheduled": "The server last took its own daily backup on {date}.",
+  "backup.scheduledNone": "The server has not taken its own daily backup yet.",
+  "backup.scheduledStale":
+    "The server's own backup is over two days old, or there is none. The server log says why.",
 
   // ── Covers ──────────────────────────────────────────────────────────────
   "covers.title": "Covers",
@@ -5116,6 +5132,7 @@ export const en = {
   "desk.overdue": "Overdue",
   "desk.failed": "The desk could not do that. Try again.",
   "desk.lendAnyway": "Lend it anyway",
+  "desk.returnAndLend": "Return it and lend it now",
   "desk.askAnAdmin": "Ask an admin to lend past the loan limit.",
   "desk.refused.notOut": "This copy is not out.",
   "desk.refused.returnedOn":
@@ -5153,6 +5170,8 @@ export const en = {
   "desk.refused.alreadyOut":
     "This copy is still on loan. Return it before lending it again.",
   "desk.refused.heldForAnother": "This copy is set aside for another reader.",
+  "desk.refused.waitedFor":
+    "Another reader is waiting for this copy. Return it, and it is put aside for them.",
   "desk.refused.alreadyRequested":
     "A request to lend this copy is already waiting for an admin.",
   "desk.refused.notFound":

@@ -5602,6 +5602,11 @@
             "title": "Acknowledge Not Lendable",
             "type": "boolean"
           },
+          "acknowledge_still_out": {
+            "default": false,
+            "title": "Acknowledge Still Out",
+            "type": "boolean"
+          },
           "book_id": {
             "anyOf": [
               {
@@ -6600,6 +6605,10 @@
             "title": "May Merge Away",
             "type": "boolean"
           },
+          "may_relink": {
+            "title": "May Relink",
+            "type": "boolean"
+          },
           "on_loan": {
             "title": "On Loan",
             "type": "boolean"
@@ -6635,7 +6644,8 @@
           "id",
           "title",
           "may_merge_away",
-          "on_loan"
+          "on_loan",
+          "may_relink"
         ],
         "title": "DuplicateMember",
         "type": "object"
@@ -21739,6 +21749,22 @@
         "title": "RegistryEntryOut",
         "type": "object"
       },
+      "RelinkRequest": {
+        "description": "Move one copy onto another title.\n\nThe title is named by a copy of it, `target_id`, because every id a member\nholds names a copy and never an instance (owner, Q225).",
+        "properties": {
+          "target_id": {
+            "maximum": 2147483647.0,
+            "minimum": 1.0,
+            "title": "Target Id",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "target_id"
+        ],
+        "title": "RelinkRequest",
+        "type": "object"
+      },
       "ReplacementOut": {
         "description": "What a declare lost of this loan would charge with no amount typed, so\nthe dialog can prefill it and name where it came from. All null where\nnothing would be charged: fees off, a loan to no patron, the no fees mark,\nor no price and no default.",
         "properties": {
@@ -22696,6 +22722,33 @@
           "unknown"
         ],
         "title": "ScannedListOut",
+        "type": "object"
+      },
+      "ScheduledBackupOut": {
+        "description": "The newest archive the server took of itself (ticket 888, owner Q234).\n\n`at` is when it was taken, null where the folder holds none, and `stale`\nsays it is over two days old or that there is none. Names no path.",
+        "properties": {
+          "at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "At"
+          },
+          "stale": {
+            "title": "Stale",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "at",
+          "stale"
+        ],
+        "title": "ScheduledBackupOut",
         "type": "object"
       },
       "SenderHealth": {
@@ -27736,7 +27789,8 @@
           "reports",
           "tallies",
           "printing",
-          "lifecycle"
+          "lifecycle",
+          "scheduled_backups"
         ],
         "title": "Ticker",
         "type": "string"
@@ -28935,6 +28989,91 @@
           }
         ],
         "summary": "Restore Backup",
+        "tags": [
+          "backup"
+        ]
+      }
+    },
+    "/api/backup/scheduled": {
+      "get": {
+        "description": "When the newest archive the server took of itself was taken, and whether it is stale (ticket 888).\n\nHere rather than on the Statistics page, which library mode alone has: the\nserver takes its archive in either mode, so the warning reaches an admin in\neither.",
+        "operationId": "read_scheduled_backup",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScheduledBackupOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Forbidden"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "Read Scheduled Backup",
+        "tags": [
+          "backup"
+        ]
+      },
+      "post": {
+        "description": "Take the daily archive into `BACKUP_DIR` if one is due, as a tick does (ticket 888).\n\nThe endpoint an external cron calls where `ENABLE_OVERDUE_TICKER=false`\nturns the hourly ticker off, so it beats as a tick would. An archive is\ntaken only when the newest is a day old, so a cron calling this every hour\ntakes one a day. 503 where the folder or the disk refused it; the server\nlog says why.",
+        "operationId": "take_scheduled_backup",
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Forbidden"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "Take Scheduled Backup",
         "tags": [
           "backup"
         ]
@@ -36841,6 +36980,96 @@
         ]
       }
     },
+    "/api/books/{book_id}/relink": {
+      "post": {
+        "description": "Move one copy onto another title, offered beside merge (owner, Q232).\n\nThe title is the one `target_id` is a copy of. **Only the copy moves**\n(owner, Q233): it keeps its loans, pickups, notes and every other row of\nits own, and the target keeps its own description. Nothing is deleted but\na source title the move leaves with no copy, since a title never stands\nempty (`docs/data-model.md`); whoever waited for it or listed it then\nwaits for the target (`folding.relink`). A copy out on loan or put aside\nmay move, unlike a merge's loser, since nothing about it is deleted.\n\nWho may: the member who added the copy, or an admin, as a merge's loser\n(403). The target need only be visible (404 otherwise, never 403). Refused\nwith 400 where the copy is already of that title, and with 409 where\neither Book is a vendor's licensed ebook (`code: record_set_book`), where\nthe move would show a private title's description to somebody it is\nhidden from now (`code: private_title`), and where another change met it.",
+        "operationId": "relink_copy",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "book_id",
+            "required": true,
+            "schema": {
+              "maximum": 2147483647,
+              "minimum": 1,
+              "title": "Book Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RelinkRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BookOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "Relink Copy",
+        "tags": [
+          "books"
+        ]
+      }
+    },
     "/api/books/{book_id}/restore": {
       "post": {
         "description": "Put a trashed book back on the shelf.\n\nEverything comes back with it: tags, notes, quotes, its loan history and\nevery member's reading status, because none of it ever left. That is the\ndifference between this and re-adding the book by hand, and it is the whole\npoint. No loan of the copy was open, since a copy that is out is refused\nthe trash; a loan of its file ended at the trash and stays ended.",
@@ -44595,7 +44824,7 @@
     },
     "/api/loans/desk/checkout": {
       "post": {
-        "description": "Lend the scanned copy to the patron whose card was scanned, due as the patron's terms say.\n\n**An admin's, and in library mode every member's** (`_desk_lender`). The\ncard resolves to an id and no name, so the screen the queue reads shows\nnobody. A member's checkout of a copy on an approval shelf answers 202\nwith `outcome: requested`, unless an approval put it aside for this patron,\nwhen it lends due as the request asked (`_due_on_collection`). The\nloan itself is `_lend`'s, so the loan limit, digital, withdrawn, not for\nloan and already out refusals hold here exactly as at `POST /api/loans`,\nand so does the admin's `acknowledge_limit`, refused 403 from a station\nwhoever it was enrolled for. A station\nreads a private copy as absent, as `_scanned` says, and refuses a copy on\na reserved or an approval shelf outright, as `_refuse_reserved_at_a_station`\nand `_refuse_approval_at_a_station` say. A\nbalance at the fee limit is a 409 `fees_due` until the same request comes\nagain with `acknowledge_fees_due`, as `_refuse_fees_due` says; a blocked\npatron is a 409 `patron_blocked` nothing passes (`_refuse_a_blocked_patron`). A due date\npast the patron's hard due date is shortened to it (`circulation.capped`),\nand `at_hard_due_date` says so. A date the lender picked (`due_at`, ticket\n857) takes the place of the terms' period, held to that date as `_desk_due` says.",
+        "description": "Lend the scanned copy to the patron whose card was scanned, due as the patron's terms say.\n\n**An admin's, and in library mode every member's** (`_desk_lender`). The\ncard resolves to an id and no name, so the screen the queue reads shows\nnobody. A member's checkout of a copy on an approval shelf answers 202\nwith `outcome: requested`, unless an approval put it aside for this patron,\nwhen it lends due as the request asked (`_due_on_collection`). The\nloan itself is `_lend`'s, so the loan limit, digital, withdrawn, not for\nloan and already out refusals hold here exactly as at `POST /api/loans`,\nand so does the admin's `acknowledge_limit`, refused 403 from a station\nwhoever it was enrolled for. A station\nreads a private copy as absent, as `_scanned` says, and refuses a copy on\na reserved or an approval shelf outright, as `_refuse_reserved_at_a_station`\nand `_refuse_approval_at_a_station` say. A\nbalance at the fee limit is a 409 `fees_due` until the same request comes\nagain with `acknowledge_fees_due`, as `_refuse_fees_due` says; a blocked\npatron is a 409 `patron_blocked` nothing passes (`_refuse_a_blocked_patron`). A due date\npast the patron's hard due date is shortened to it (`circulation.capped`),\nand `at_hard_due_date` says so. A date the lender picked (`due_at`, ticket\n857) takes the place of the terms' period, held to that date as `_desk_due` says.\n\n**A copy still out answers 409 `already_out`**, and the same request with\n`acknowledge_still_out` returns it and lends it in one transaction (ticket\n856), as `_return_first` says. Where the scan named several copies, it\nasks which copy on loan rather than closing one (`_unsettled_relend`).",
         "operationId": "desk_checkout",
         "requestBody": {
           "content": {

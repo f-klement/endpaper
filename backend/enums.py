@@ -3190,6 +3190,8 @@ class Ticker(StrEnum):
     PRINTING = "printing"
     #: `lifecycle.run`, a lapsed patron locked, anonymised, deleted (ticket 875).
     LIFECYCLE = "lifecycle"
+    #: `scheduled_backups.tick`, the daily archive into `BACKUP_DIR` (ticket 888).
+    SCHEDULED_BACKUPS = "scheduled_backups"
 
 
 class ReportKind(StrEnum):

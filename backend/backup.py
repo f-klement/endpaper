@@ -1236,8 +1236,13 @@ def _write_lines(db: Session, table: Table, archive: zipfile.ZipFile, entry: str
             out.write(line.encode() + b"\n")
 
 
-def build_archive(db: Session) -> bytes:
-    """The whole database and every cover, as a zip, built inside a `backup.build` job."""
+def build_archive(db: Session, *, record: bool = True) -> bytes:
+    """The whole database and every cover, as a zip, built inside a `backup.build` job.
+
+    `record=False` leaves the "last archive" statistic to the caller, for one
+    that still has to write the archive: `scheduled_backups` records it only
+    once the file is on disk, or a full disk would read as today's archive.
+    """
     with logs.job("backup.build"):
         archive = _build_archive(db)
         logger.info(
@@ -1245,8 +1250,9 @@ def build_archive(db: Session) -> bytes:
             len(archive),
             extra=logs.event("backup.built", size_bytes=len(archive)),
         )
-    # After the build, so the archive carries the record as it stood before it.
-    settings_store.record_archive(db, datetime.now(UTC).replace(tzinfo=None), len(archive))
+    if record:
+        # After the build, so the archive carries the record as it stood before it.
+        settings_store.record_archive(db, datetime.now(UTC).replace(tzinfo=None), len(archive))
     return archive
 
 

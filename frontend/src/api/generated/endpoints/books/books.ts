@@ -114,6 +114,7 @@ import type {
   QuoteOut,
   RecordSetWithdrawStepOut,
   Refusal,
+  RelinkRequest,
   ScannedListIn,
   ScannedListOut,
   SearchBooksParams,
@@ -17141,6 +17142,136 @@ export const useRefreshMetadata = <
   TContext
 > => {
   return useMutation(getRefreshMetadataMutationOptions(options), queryClient);
+};
+export const getRelinkCopyUrl = (bookId: number) => {
+  return `/api/books/${bookId}/relink`;
+};
+
+/**
+ * Move one copy onto another title, offered beside merge (owner, Q232).
+ *
+ * The title is the one `target_id` is a copy of. **Only the copy moves**
+ * (owner, Q233): it keeps its loans, pickups, notes and every other row of
+ * its own, and the target keeps its own description. Nothing is deleted but
+ * a source title the move leaves with no copy, since a title never stands
+ * empty (`docs/data-model.md`); whoever waited for it or listed it then
+ * waits for the target (`folding.relink`). A copy out on loan or put aside
+ * may move, unlike a merge's loser, since nothing about it is deleted.
+ *
+ * Who may: the member who added the copy, or an admin, as a merge's loser
+ * (403). The target need only be visible (404 otherwise, never 403). Refused
+ * with 400 where the copy is already of that title, and with 409 where
+ * either Book is a vendor's licensed ebook (`code: record_set_book`), where
+ * the move would show a private title's description to somebody it is
+ * hidden from now (`code: private_title`), and where another change met it.
+ * @summary Relink Copy
+ */
+export const relinkCopy = async (
+  bookId: number,
+  relinkRequest: RelinkRequest,
+  options?: Parameters<typeof customFetch>[1],
+): Promise<BookOut> => {
+  return customFetch<BookOut>(getRelinkCopyUrl(bookId), {
+    ...options,
+    method: "POST",
+    headers: getHeaders(
+      { "Content-Type": "application/json" },
+      options?.headers,
+    ),
+    body: JSON.stringify(relinkRequest),
+  });
+};
+
+export const getRelinkCopyMutationKey = () => ["relinkCopy"] as const;
+
+export const getRelinkCopyMutationOptions = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof relinkCopy>>,
+    TError,
+    RelinkCopyMutationVariables,
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof relinkCopy>>,
+  TError,
+  RelinkCopyMutationVariables,
+  TContext
+> => {
+  const mutationKey = getRelinkCopyMutationKey();
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof relinkCopy>>,
+    RelinkCopyMutationVariables
+  > = (props) => {
+    const { bookId, data } = props ?? {};
+
+    return relinkCopy(bookId, data, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type RelinkCopyMutationResult = NonNullable<
+  Awaited<ReturnType<typeof relinkCopy>>
+>;
+export type RelinkCopyMutationBody = RelinkRequest;
+export type RelinkCopyMutationError = Refusal | HTTPValidationError;
+export type RelinkCopyMutationVariables = {
+  bookId: number;
+  data: RelinkRequest;
+};
+
+/**
+ * Move one copy onto another title, offered beside merge (owner, Q232).
+ *
+ * The title is the one `target_id` is a copy of. **Only the copy moves**
+ * (owner, Q233): it keeps its loans, pickups, notes and every other row of
+ * its own, and the target keeps its own description. Nothing is deleted but
+ * a source title the move leaves with no copy, since a title never stands
+ * empty (`docs/data-model.md`); whoever waited for it or listed it then
+ * waits for the target (`folding.relink`). A copy out on loan or put aside
+ * may move, unlike a merge's loser, since nothing about it is deleted.
+ *
+ * Who may: the member who added the copy, or an admin, as a merge's loser
+ * (403). The target need only be visible (404 otherwise, never 403). Refused
+ * with 400 where the copy is already of that title, and with 409 where
+ * either Book is a vendor's licensed ebook (`code: record_set_book`), where
+ * the move would show a private title's description to somebody it is
+ * hidden from now (`code: private_title`), and where another change met it.
+ * @summary Relink Copy
+ */
+export const useRelinkCopy = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(
+  options?: {
+    mutation?: UseMutationOptions<
+      Awaited<ReturnType<typeof relinkCopy>>,
+      TError,
+      RelinkCopyMutationVariables,
+      TContext
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseMutationResult<
+  Awaited<ReturnType<typeof relinkCopy>>,
+  TError,
+  RelinkCopyMutationVariables,
+  TContext
+> => {
+  return useMutation(getRelinkCopyMutationOptions(options), queryClient);
 };
 export const getRestoreBookUrl = (bookId: number) => {
   return `/api/books/${bookId}/restore`;

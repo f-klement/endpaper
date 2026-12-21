@@ -112,7 +112,7 @@ wherever `/app` exists, as in the container, and to `./data` otherwise.
 The OpenAPI schema is at `http://localhost:8000/openapi.json`, for a signed in member only:
 send the token as `Authorization: Bearer <token>`.
 
-**Frontend**, with [Bun](https://bun.com) 1.3:
+**Frontend**, with [Bun](https://bun.com) 1.5, whose `bun check` is the type check:
 ```bash
 cd frontend
 bun install

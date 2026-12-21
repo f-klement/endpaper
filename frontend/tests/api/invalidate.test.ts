@@ -420,6 +420,9 @@ const KEYS: Record<string, readonly unknown[]> = {
   authConfig: auth.getAuthConfigQueryKey(),
   me: auth.getMeQueryKey(),
   downloadBackup: backup.getDownloadBackupQueryKey(),
+  // The newest archive the server took of itself, admin only. A catalogue
+  // write takes no archive, so it leaves it.
+  readScheduledBackup: backup.getReadScheduledBackupQueryKey(),
   getCover: covers.getGetCoverQueryKey(7, "jpg"),
   // One of those images as a file, read by URL in an `<img>` as the shelf
   // cover is and never through react-query.

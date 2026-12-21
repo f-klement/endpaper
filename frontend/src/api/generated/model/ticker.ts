@@ -31,4 +31,5 @@ export const Ticker = {
   tallies: "tallies",
   printing: "printing",
   lifecycle: "lifecycle",
+  scheduled_backups: "scheduled_backups",
 } as const;

@@ -322,6 +322,8 @@ export interface Invalidate {
    * Two callers, and both earn it: restoring a backup replaces every row in
    * the database, and merging duplicates moves notes, loans and reading
    * statuses between books with no viewer-independent account of what moved.
+   * Moving one copy between duplicate titles is the second's: a title it
+   * empties is deleted and its holds and list entries move.
    */
   everything: () => void;
 }

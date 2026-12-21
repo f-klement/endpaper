@@ -270,6 +270,7 @@ class TestEveryColumnLandsWhereItBelongs:
             "isbn": "9780441013593",
             "cover_url": "https://example.invalid/dune-first.jpg",
             "may_merge_away": True,
+            "may_relink": True,
             "on_loan": False,
         }
         assert "instance" not in response.text
@@ -933,3 +934,191 @@ class TestAVendorsEbookIsNeverFolded:
         make_book(admin["headers"], title="Dune", author="Frank Herbert")
 
         assert groups(client, admin["headers"]) == []
+
+
+def relink(client, headers, copy_id, target_id):
+    return client.post(f"/api/books/{copy_id}/relink", json={"target_id": target_id}, headers=headers)
+
+
+class TestRelinkingOneCopy:
+    """One copy moves onto another title, beside merge, and nothing is merged
+    away (owners Q232, Q233): the copy keeps its own rows, the target its own
+    description."""
+
+    def test_the_copy_takes_the_targets_description_and_both_books_stay(self, client, admin, make_book, db):
+        moved = make_book(admin["headers"], title="Dune", author="Frank Herbert", publisher="Ace")
+        target = make_book(admin["headers"], title="Dune", author="Frank Herbert", publisher="Chilton")
+
+        res = relink(client, admin["headers"], moved["id"], target["id"])
+
+        assert (res.status_code, res.json()["id"], res.json()["publisher"]) == (200, moved["id"], "Chilton")
+        db.expire_all()
+        assert db.get(Book, moved["id"]).instance_id == db.get(Book, target["id"]).instance_id
+
+    def test_a_title_keeping_another_copy_keeps_it_and_its_description(self, client, admin, make_book, db):
+        source = make_book(admin["headers"], title="Dune", author="Frank Herbert", publisher="Ace")
+        stays = client.post(f"/api/books/{source['id']}/copies", json={}, headers=admin["headers"]).json()
+        target = make_book(admin["headers"], title="Dune", author="Frank Herbert", publisher="Chilton")
+
+        res = relink(client, admin["headers"], source["id"], target["id"])
+
+        publisher = {
+            book["id"]: client.get(f"/api/books/{book['id']}", headers=admin["headers"]).json()["publisher"]
+            for book in (source, stays)
+        }
+        assert (res.status_code, publisher) == (200, {source["id"]: "Chilton", stays["id"]: "Ace"})
+
+    def test_a_copy_on_loan_moves_and_its_loan_stays_open(self, client, admin, member, make_book, db):
+        from models import Loan
+
+        lent = make_book(admin["headers"], title="Dune", author="Frank Herbert")
+        client.post(
+            "/api/loans",
+            json={"book_id": lent["id"], "loaned_to_user_id": member["user"]["id"]},
+            headers=admin["headers"],
+        )
+        target = make_book(admin["headers"], title="Dune", author="Frank Herbert")
+
+        res = relink(client, admin["headers"], lent["id"], target["id"])
+
+        assert res.status_code == 200
+        db.expire_all()
+        assert db.query(Loan).filter(Loan.book_id == lent["id"]).one().returned_at is None
+
+    def test_the_queue_of_the_title_it_empties_waits_for_the_target(self, client, admin, make_book, db):
+        from models import Hold, Patron
+
+        moved = db.get(Book, make_book(admin["headers"], title="Dune", author="Frank Herbert")["id"])
+        target = db.get(Book, make_book(admin["headers"], title="Dune", author="Frank Herbert")["id"])
+        patron = Patron(card_number="C1", surname="Lee")
+        db.add(patron)
+        db.flush()
+        db.add(Hold(instance_id=moved.instance_id, patron_id=patron.id, source="desk"))
+        db.commit()
+
+        relink(client, admin["headers"], moved.id, target.id)
+
+        db.expire_all()
+        assert [hold.instance_id for hold in db.query(Hold)] == [target.instance_id]
+
+    def test_the_list_entries_of_the_title_it_empties_name_the_target(self, client, admin, make_book, db):
+        from datetime import datetime
+
+        from models import Patron, PatronListEntry
+
+        moved = db.get(Book, make_book(admin["headers"], title="Dune", author="Frank Herbert")["id"])
+        target = db.get(Book, make_book(admin["headers"], title="Dune", author="Frank Herbert")["id"])
+        patron = Patron(card_number="C1", surname="Lee")
+        db.add(patron)
+        db.flush()
+        listed_at = datetime(2026, 1, 1)
+        db.add(PatronListEntry(patron_id=patron.id, instance_id=moved.instance_id, added_at=listed_at))
+        db.commit()
+
+        relink(client, admin["headers"], moved.id, target.id)
+
+        db.expire_all()
+        assert [entry.instance_id for entry in db.query(PatronListEntry)] == [target.instance_id]
+
+    def test_the_title_it_empties_is_gone(self, client, admin, make_book, db):
+        from models import Instance
+
+        moved = db.get(Book, make_book(admin["headers"], title="Dune", author="Frank Herbert")["id"])
+        target = db.get(Book, make_book(admin["headers"], title="Dune", author="Frank Herbert")["id"])
+        source = moved.instance_id
+
+        relink(client, admin["headers"], moved.id, target.id)
+
+        db.expire_all()
+        assert db.get(Instance, source) is None
+
+    def test_a_member_may_not_move_a_copy_another_member_added(self, client, admin, member, make_book):
+        theirs = make_book(admin["headers"], title="Dune", author="Frank Herbert")
+        mine = make_book(member["headers"], title="Dune", author="Frank Herbert")
+
+        assert relink(client, member["headers"], theirs["id"], mine["id"]).status_code == 403
+
+    def test_a_target_the_member_cannot_see_is_not_found(self, client, admin, member, make_book, db):
+        hidden = make_book(admin["headers"], title="Dune", author="Frank Herbert", is_private=True)
+        mine = make_book(member["headers"], title="Dune", author="Frank Herbert")
+        before = db.get(Book, mine["id"]).instance_id
+
+        res = relink(client, member["headers"], mine["id"], hidden["id"])
+
+        # The route's own words, so a route that does not exist, also a 404,
+        # does not pass this.
+        assert (res.status_code, res.json()["detail"]) == (404, "Book not found")
+        db.expire_all()
+        assert db.get(Book, mine["id"]).instance_id == before
+
+    def test_a_public_copy_never_joins_a_private_title(self, client, admin, make_book, db):
+        from routers.books import PRIVATE_TITLE
+
+        public = make_book(admin["headers"], title="Dune", author="Frank Herbert")
+        private = make_book(admin["headers"], title="Dune", author="Frank Herbert", is_private=True)
+
+        res = relink(client, admin["headers"], public["id"], private["id"])
+
+        assert (res.status_code, res.json()["detail"]["code"]) == (409, PRIVATE_TITLE)
+        db.expire_all()
+        assert db.get(Book, public["id"]).instance_id != db.get(Book, private["id"]).instance_id
+
+    def test_a_private_copy_joins_a_private_title_of_its_own_adder(self, client, member, make_book):
+        moved = make_book(member["headers"], title="Dune", author="Frank Herbert", is_private=True)
+        target = make_book(member["headers"], title="Dune", author="Frank Herbert", is_private=True)
+
+        assert relink(client, member["headers"], moved["id"], target["id"]).status_code == 200
+
+    def test_a_private_copy_is_refused_a_title_another_members_private_copy_shares_though_nothing_widens(
+        self, client, admin, member, make_book, db
+    ):
+        """The member already reads the description through the target, their
+        own private copy, so this move shows it to nobody new. It is refused all
+        the same: the private arm of `shelf.joining_widens` is defence in depth,
+        pinned so that a door letting a member move a copy it did not add finds
+        the refusal already in place."""
+        from routers.books import PRIVATE_TITLE
+
+        moved = make_book(member["headers"], title="Dune", author="Frank Herbert", is_private=True)
+        target = make_book(member["headers"], title="Dune", author="Frank Herbert", is_private=True)
+        theirs = make_book(admin["headers"], title="Dune", author="Frank Herbert", is_private=True)
+        db.get(Book, theirs["id"]).instance_id = db.get(Book, target["id"]).instance_id
+        db.commit()
+        before = db.get(Book, moved["id"]).instance_id
+
+        res = relink(client, member["headers"], moved["id"], target["id"])
+
+        assert (res.status_code, res.json()["detail"]["code"]) == (409, PRIVATE_TITLE)
+        db.expire_all()
+        assert db.get(Book, moved["id"]).instance_id == before
+
+    def test_a_vendors_ebook_never_moves_onto_a_title(self, client, admin, make_book, db):
+        vendors = make_book(admin["headers"], title="Dune", author="Frank Herbert")
+        own = make_book(admin["headers"], title="Dune", author="Frank Herbert")
+        licensed(db, vendors["id"])
+
+        res = relink(client, admin["headers"], vendors["id"], own["id"])
+
+        assert (res.status_code, res.json()["detail"]["code"]) == (409, "record_set_book")
+
+    def test_a_copy_already_of_that_title_is_refused(self, client, admin, make_book):
+        book = make_book(admin["headers"], title="Dune", author="Frank Herbert")
+        copy = client.post(f"/api/books/{book['id']}/copies", json={}, headers=admin["headers"]).json()
+
+        assert relink(client, admin["headers"], copy["id"], book["id"]).status_code == 400
+
+    def test_the_report_offers_a_lent_copy_of_ones_own_to_move(self, client, admin, member, make_book):
+        lent = make_book(member["headers"], title="Dune", author="Frank Herbert")
+        client.post(
+            "/api/loans",
+            json={"book_id": lent["id"], "loaned_to_user_id": admin["user"]["id"]},
+            headers=member["headers"],
+        )
+        theirs = make_book(admin["headers"], title="Dune", author="Frank Herbert")
+
+        [group] = groups(client, member["headers"])
+
+        assert {book["id"]: book["may_relink"] for book in group["books"]} == {
+            lent["id"]: True,
+            theirs["id"]: False,
+        }

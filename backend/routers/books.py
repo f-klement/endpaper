@@ -262,6 +262,7 @@ from schemas import (
     QuoteOut,
     QuoteWithBookOut,
     RefusedAssertionOut,
+    RelinkRequest,
     ScannedListIn,
     ScannedListOut,
     SeriesOut,
@@ -3874,14 +3875,17 @@ def list_duplicates(db: DbSession, current_user: CurrentUser) -> DuplicateReport
     # in `rows` at all, so such a group cannot arise here; `DuplicateGroup`
     # refuses to be constructed with one if it ever does.
     #
-    # **A group the viewer cannot merge is left out, and out of the total.**
-    # Its card would offer no keep that folds anything, because `merge_books`
-    # refuses every row in it as a loser; yet it would spend the budget, so
-    # another member's duplicates sorting first could fill the page and hide
-    # every group the viewer can work on, and the capped line would promise
-    # groups that merging never brings. Whether a group can be merged is read
-    # off the rows the card renders, since those are the only ones a keep can
-    # send.
+    # **A group the viewer can neither merge nor relink is left out, and out of
+    # the total.** Its card would offer no keep that folds anything and no
+    # copy to move, because `merge_books` and `relink_copy` refuse every row
+    # in it; yet it would spend the budget, so another member's duplicates
+    # sorting first could fill the page and hide every group the viewer can
+    # work on, and the capped line would promise groups that working never
+    # brings. Whether a group can be worked is read off the rows the card
+    # renders, since those are the only ones a keep or a move can send. A row
+    # the viewer may merge away is one they may relink, so `may_relink` alone
+    # decides; a group whose only row of theirs is out on loan is worked by
+    # the move.
     #
     # **So the cap keeps the rows the viewer may merge away first.** Cut in id
     # order, a group over the cap whose first rows were all other members' or
@@ -3905,7 +3909,7 @@ def list_duplicates(db: DbSession, current_user: CurrentUser) -> DuplicateReport
         )
         for key, members in paired.items()
     ]
-    workable = [group for group in duplicated if any(member.may_merge_away for member in group[1])]
+    workable = [group for group in duplicated if any(member.may_relink for member in group[1])]
 
     shown: list[DuplicateGroup] = []
     remaining = DUPLICATE_BOOKS_SHOWN
@@ -3946,9 +3950,10 @@ def _duplicate_member(row: _DuplicateRow, viewer: User, out: frozenset[int]) -> 
 
     The author is the half of the key the group already carries, and the
     instance is a fact about another member's copies. The adder and the loan
-    are answered as the one thing the card needs of them, whether
-    `merge_books` would take the row as a loser, so the rule is not spelled a
-    second time in the client; `on_loan` says which of the two refusals it is.
+    are answered as the two things the card needs of them, whether
+    `merge_books` would take the row as a loser and whether `relink_copy`
+    would move it, so neither rule is spelled a second time in the client;
+    `on_loan` says which of the merge's two refusals it is.
     """
     return DuplicateMember(
         id=row.id,
@@ -3959,6 +3964,7 @@ def _duplicate_member(row: _DuplicateRow, viewer: User, out: frozenset[int]) -> 
         isbn=row.isbn,
         cover_url=row.cover_url,
         may_merge_away=_may_merge_away(row, viewer, out),
+        may_relink=owns_or_administers(row.added_by_user_id, viewer),
         on_loan=row.id in out,
     )
 
@@ -4076,6 +4082,33 @@ def merge_books(
 
     db.refresh(keeper)
     return book_to_out(keeper, current_user, db)
+
+
+#: The `code` on the 409 refusing a relink that would show a private title's
+#: description to somebody new (`folding.WidensTheDescription`).
+PRIVATE_TITLE: Final = "private_title"
+
+
+#: The 409 for a relink that met a merge or a deadlock, writing nothing.
+_MET_ANOTHER_RELINK = "Another change to the same books met this move, and nothing moved. Move it again."
+
+
+@contextmanager
+def _a_private_title_answers_409() -> Iterator[None]:
+    """Answer `folding.WidensTheDescription` with 409 `PRIVATE_TITLE`.
+
+    Nothing to roll back: `relink` raises it before its first write.
+    """
+    try:
+        yield
+    except folding.WidensTheDescription as refused:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "message": "That title is private, and this copy would show it to somebody new.",
+                "code": PRIVATE_TITLE,
+            },
+        ) from refused
 
 
 def _merge_parties(payload: MergeRequest, db: Session, current_user: User) -> tuple[Book, list[Book]]:
@@ -5834,6 +5867,47 @@ def find_file_holders(
     spelling differs between the two engines; the root is then compared here.
     """
     return file_references.holders(db, current_user.id, payload.files)
+
+
+@router.post("/{book_id}/relink", response_model=BookOut)
+@refuses(404)
+def relink_copy(
+    payload: RelinkRequest,
+    copy: BookForOwner,
+    db: DbSession,
+    current_user: CurrentUser,
+) -> BookOut:
+    """Move one copy onto another title, offered beside merge (owner, Q232).
+
+    The title is the one `target_id` is a copy of. **Only the copy moves**
+    (owner, Q233): it keeps its loans, pickups, notes and every other row of
+    its own, and the target keeps its own description. Nothing is deleted but
+    a source title the move leaves with no copy, since a title never stands
+    empty (`docs/data-model.md`); whoever waited for it or listed it then
+    waits for the target (`folding.relink`). A copy out on loan or put aside
+    may move, unlike a merge's loser, since nothing about it is deleted.
+
+    Who may: the member who added the copy, or an admin, as a merge's loser
+    (403). The target need only be visible (404 otherwise, never 403). Refused
+    with 400 where the copy is already of that title, and with 409 where
+    either Book is a vendor's licensed ebook (`code: record_set_book`), where
+    the move would show a private title's description to somebody it is
+    hidden from now (`code: private_title`), and where another change met it.
+    """
+    target = Shelf.seen_by(db, current_user.id).where(Book.id == payload.target_id).first()
+    if target is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Book not found")
+    if target.instance_id == copy.instance_id:
+        raise HTTPException(status_code=400, detail="That copy is already a copy of that title")
+    with (
+        _a_set_book_answers_409("A vendor's licensed ebook never shares a title with another copy."),
+        _a_private_title_answers_409(),
+        a_lost_race_answers_409(db, _MET_ANOTHER_RELINK),
+    ):
+        folding.relink(db, copy, target)
+        db.commit()
+    db.refresh(copy)
+    return book_to_out(copy, current_user, db)
 
 
 # ── Single book ───────────────────────────────────────────────────────────────
@@ -8187,15 +8261,17 @@ def _refuse_a_copy_of_a_set_book(book: Book) -> None:
 
 
 @contextmanager
-def _a_set_book_answers_409() -> Iterator[None]:
-    """Answer `folding.ASetBook` with the merge's `RECORD_SET_BOOK` 409.
+def _a_set_book_answers_409(
+    message: str = "A vendor's licensed ebook is never merged with another book.",
+) -> Iterator[None]:
+    """Answer `folding.ASetBook` with the `RECORD_SET_BOOK` 409, worded for a merge unless told.
 
-    Nothing to roll back: `fold` raises it before its first write.
+    Nothing to roll back: `fold` and `relink` raise it before their first write.
     """
     try:
         yield
     except folding.ASetBook as refused:
-        raise _a_set_book("A vendor's licensed ebook is never merged with another book.") from refused
+        raise _a_set_book(message) from refused
 
 
 @router.patch("/{book_id}/ownership", response_model=BookOut)

@@ -113,12 +113,13 @@ shown. `.env.example` in the repository root is a commented sample file to start
 | `ALLOW_REGISTRATION` | `true` | `false` refuses new signups. Read on every request, so it takes effect without a restart |
 | `SERVE_FRONTEND` | `true` | `false` runs the API without the web client, for a host nobody browses. Every path outside the API then answers a plain 404, because there are no client routes to serve the page for |
 | `CORS_ORIGINS` | empty | A comma separated list of browser origins allowed to make signed in calls. Needed only when the web client is served from a different origin than the API, which the image never does |
-| `ENABLE_OVERDUE_TICKER` | `true` | `false` stops the hourly overdue digest, the scheduled deletion of returned loans past their retention period, the automatic declare of long overdue loans as lost, the purge of spent patron codes, ended patron sessions and quiet sign in failure counts, the deletion of search term digests past their fortnight, the month end snapshots of the library's statistics, the minute release of print jobs timed in batches, the print outage line to the staff channels, and the [LCP licence poll](#a-licence-ends-with-its-loan): [Reminders](#reminders) |
+| `ENABLE_OVERDUE_TICKER` | `true` | `false` stops the hourly overdue digest, the scheduled deletion of returned loans past their retention period, the automatic declare of long overdue loans as lost, the purge of spent patron codes, ended patron sessions and quiet sign in failure counts, the deletion of search term digests past their fortnight, the month end snapshots of the library's statistics, the daily [scheduled backup](#data-and-backups), the minute release of print jobs timed in batches, the print outage line to the staff channels, and the [LCP licence poll](#a-licence-ends-with-its-loan): [Reminders](#reminders) |
 | `ENABLE_READWISE_TICKER` | `true` | `false` stops the daily Readwise pull. Members can still pull from their account page. A pull needs outbound HTTPS to `readwise.io` |
 | `ALLOW_TYPED_CATALOGUES` | `false` | `true` lets an admin add a catalogue this build does not ship, in library mode, by typing its SRU address (a typed Z39.50 catalogue waits on a measured probe). Such a catalogue is asked only by ISBN, after every other catalogue missed, through a door that refuses a non public address, a redirect and most privileged ports: [security](security.md#typed-catalogues) |
 | `WEB_CONCURRENCY` | empty | Read by uvicorn: how many server processes to start, one when empty. Leave it unset or at 1. The tickers and an admin's open access run each live in one process's memory, so a second process runs its own and a poll may reach the wrong one. Above 1, the server logs a warning at startup: [Free online copies](#free-online-copies) |
 | `LENDING_STORE_DIR` | empty | The folder library mode lends ebook files from, mounted read only. Endpaper reads a file there and keeps no copy; an admin records which file a copy is and the rights it is lent on. Empty means no file is lent. An environment variable and never a setting, so no admin session can point the server at a path of its choosing |
 | `RECORD_SET_DIR` | empty | The folder library mode loads vendor record set files from, mounted read only, for a file too large to send through a browser: up to 256 MB and 250,000 records, ISO 2709 or MARCXML. An admin names a file in it when loading a record set; it is read in place, and a load checks the file is unchanged before each step. Empty means only uploads load. An environment variable and never a setting, for the reason `LENDING_STORE_DIR` is one |
+| `BACKUP_DIR` | `$DATA_DIR/backups` | The folder the server writes its daily archive to, the newest seven kept: [Data and backups](#data-and-backups). An environment variable and never a setting, for the reason `LENDING_STORE_DIR` is one. The server refuses to start where it lies inside the web client's folder, which is served to anyone |
 
 ### Database
 
@@ -311,7 +312,10 @@ releases the print jobs a role timed in batches holds and tells the staff channe
 outage, as the minute print ticker does; where a role prints in batches, call it every few minutes,
 or a batch waits until the next call. The
 tick also takes the month end snapshots the library statistics keep, so in library mode the job
-calls `POST /api/statistics/snapshots` too, or no month is recorded. Every one of these routes
+calls `POST /api/statistics/snapshots` too, or no month is recorded. The tick takes the daily
+archive as well, so the job calls `POST /api/backup/scheduled`, or no archive is taken; it takes
+one only when the newest is a day old, and answers 503 where the folder or the disk refused it.
+Every one of these routes
 is for admins only: under `local` or `ldap` the job signs in through `POST /auth/login` as an
 admin and sends the token it gets back
 as `Authorization: Bearer`, and under `proxy` it has to come through the proxy as an
@@ -759,6 +763,7 @@ Everything lives in `DATA_DIR`, mounted from the host at `/app/data` in the comp
 | `library.db` | the SQLite database, when `DATABASE_URL` is left at its default |
 | `covers/` | the cover images, uploaded and downloaded |
 | `credential-key` | the catalogue key, when the app made one and `CREDENTIAL_ENCRYPTION_KEY_FILE` names nowhere else |
+| `backups/` | the daily archives, when `BACKUP_DIR` is left at its default |
 
 **Back up from the app.** Settings has a backup that downloads the whole library, every
 account and every cover in one zip, and a restore that takes it back. It works the same on
@@ -774,6 +779,26 @@ newer version that cannot read an archive refuses it and says which format it is
 - **The archive does not carry the key** its logins and settings secrets are sealed with.
   Keep the recovery phrase with it:
   [Catalogue logins](#catalogue-logins).
+
+**The server also takes the same archive itself, once a day**, into `BACKUP_DIR`
+(`DATA_DIR/backups` by default), on the hourly ticker: [Reminders](#reminders) says how to
+run it from a scheduled job instead. Each is the zip the Settings download makes, named
+`endpaper-backup-` and the time it was taken in UTC, and restores the same way.
+
+- **The newest seven are kept** and every older one is deleted. Nothing else in the folder
+  is touched.
+- **An archive holds every account and every patron**: names, addresses, loans and
+  password hashes. Each archive is readable by the server's user alone, and so is the
+  folder where the server creates it; a folder you made keeps the mode you gave it. Keep
+  the copies you make as carefully.
+- **Copy them off the host.** An archive on the same disk as the database is lost with it.
+  Copy the folder somewhere else on your own schedule, by whatever you back the host up with.
+- **Settings, Data and accounts warns an admin**, in either mode, when the newest is over two
+  days old or there is none, and shows when the newest was taken. The server log says why a
+  run failed, under `backup.scheduled_failed`: most often a full disk or a folder it may not
+  write. A failed run leaves the older archives as they were.
+- **The web app never serves the folder.** The server refuses to start with `BACKUP_DIR`
+  inside the web client's folder.
 
 **Copying `library.db` out from under a running container is not a consistent backup.**
 SQLite here keeps recent writes in a separate journal file beside it until they are folded

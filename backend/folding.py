@@ -1301,3 +1301,91 @@ def fold(db: Session, keeper: Book, losers: Sequence[Book]) -> frozenset[int]:
     _keep_the_rows_left_behind(db, keeper, collapse, rows_lost)
     db.flush()
     return frozenset(collapse.loser_instance_ids)
+
+
+# ── One copy onto another title ───────────────────────────────────────────────
+
+
+class WidensTheDescription(Exception):
+    """A relink that would show the target's description to somebody new
+    (`shelf.joining_widens`), refused before anything moves."""
+
+
+def _the_targets_own(_fold: _Fold) -> None:
+    """Nothing moves: the target keeps its own description, and the emptied
+    source's goes with it when the sweep deletes it (owner, Q233, Q235)."""
+
+
+def _the_copy_moves_itself(_fold: _Fold) -> None:
+    """Nothing here: an emptied source held one item, and `relink` moves it."""
+
+
+def _on_a_relink(transfer: _Transfer) -> _Transfer:
+    """The merge's policy for one child of `instances`, as a relink emptying a title runs it.
+
+    The description stays behind, since the target keeps its own (owner,
+    Q233), and the items do, since the emptied source held only the copy
+    `relink` moves. Every other child takes the merge's own carry: the queue
+    and the list entries move, so whoever waited for, or listed, the only copy
+    of a title waits for the title it now is rather than losing the row to the
+    cascade, and the pending headings stay with the record that raised them.
+
+    **Two defaults a new child of `instances` can get wrong in silence.** A
+    carry reading `fold.losers`, `fold.loser_ids` or `fold.carried` runs empty
+    here, since a relink folds no Book; and a describing carry that is not a
+    `_Describing` copies the source's rows onto the target, against Q233.
+    """
+    if isinstance(transfer.carry, _Describing):
+        return _Transfer(transfer.table, _the_targets_own)
+    if transfer.carry is _repoint_items:
+        return _Transfer(transfer.table, _the_copy_moves_itself)
+    return transfer
+
+
+#: What a relink does to each child of the instance it empties, run only where
+#: the relink takes the source's last item: a source keeping another item keeps
+#: everything but the copy.
+#:
+#: **Derived from `INSTANCE_TRANSFERS`, never listed**, so it is complete
+#: wherever that is, which is refused at import when short. A child added
+#: later takes the merge's carry here unless it describes the edition, which
+#: is the lossless default: a listed set would need a third place to remember it.
+_RELINK_TRANSFERS: Final = tuple(_on_a_relink(transfer) for transfer in INSTANCE_TRANSFERS)
+
+
+def relink(db: Session, copy: Book, target: Book) -> None:
+    """Make `copy` an item of the target's instance. Everything but the commit.
+
+    **Only the copy moves** (owner, Q233): every row about it stays on it,
+    since they point at the Book and the Book stays, and the target keeps its
+    own description. A source left with no item is swept in the flush (owner,
+    Q235), as a merge's losing instance is
+    (`models._sweep_described_by_nothing`), after `_RELINK_TRANSFERS` has moved
+    its queue and its list entries. A source
+    keeping another item, a trashed one or another member's private one
+    included, keeps everything but this copy.
+
+    Both Books are held, as `fold` holds them, so a merge deleting either
+    meanwhile raises `MetAnotherChange` before anything is written. Refused,
+    before any write: a record set's Book on either side (`ASetBook`), and a
+    move that would widen the target's description (`WidensTheDescription`).
+
+    **Emptiness is read before the write, and only the two Books are held.**
+    Two relinks moving a title's last two copies onto different targets at
+    once each see the other's copy still there, so neither moves the queue;
+    where the engine commits both, the source is left with no item and its
+    queue. SQLite's one writer turns the second into the lost race instead.
+    """
+    _refuse_a_set_book([copy, target])
+    _hold_every_book(db, [copy, target])
+    if shelf.joining_widens(db, copy, target.instance_id):
+        raise WidensTheDescription
+    source = copy.instance_id
+    if not shelf.instances_still_held(db, [source], [copy.id]):
+        emptied = _Fold(
+            db=db, keeper=target, losers=(), loser_ids=(), loser_instance_ids=[source], adder_only=False
+        )
+        for transfer in _RELINK_TRANSFERS:
+            transfer.carry(emptied)
+    copy.instance = target.instance
+    db.flush()

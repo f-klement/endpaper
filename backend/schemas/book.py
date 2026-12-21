@@ -1825,6 +1825,10 @@ class DuplicateMember(BaseModel):
     #: Whether the copy is out on loan, which keeps it from being merged away
     #: until it is returned (owner, Q229).
     on_loan: bool
+    #: Whether this caller may move the copy onto another title of the group
+    #: (`POST /api/books/{id}/relink`): they added it, or they are an admin.
+    #: A copy on loan may move, since nothing about it is deleted.
+    may_relink: bool
 
     @model_validator(mode="after")
     def show_the_cover_under_this_copy(self) -> DuplicateMember:
@@ -1934,6 +1938,16 @@ class MergeRequest(BaseModel):
 
     book_ids: list[RowIdField] = Field(min_length=2, max_length=MERGE_BOOKS_MAX)
     keep_id: RowIdField
+
+
+class RelinkRequest(BaseModel):
+    """Move one copy onto another title.
+
+    The title is named by a copy of it, `target_id`, because every id a member
+    holds names a copy and never an instance (owner, Q225).
+    """
+
+    target_id: RowIdField
 
 
 class OwnershipUpdate(BaseModel):

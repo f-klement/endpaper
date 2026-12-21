@@ -27,6 +27,7 @@ import type {
   Refusal,
   RestoreBackupParams,
   RestoreResult,
+  ScheduledBackupOut,
 } from "../../model";
 
 import { customFetch } from "../../../mutator.ts";
@@ -450,4 +451,292 @@ export const useRestoreBackup = <
   TContext
 > => {
   return useMutation(getRestoreBackupMutationOptions(options), queryClient);
+};
+export const getReadScheduledBackupUrl = () => {
+  return `/api/backup/scheduled`;
+};
+
+/**
+ * When the newest archive the server took of itself was taken, and whether it is stale (ticket 888).
+ *
+ * Here rather than on the Statistics page, which library mode alone has: the
+ * server takes its archive in either mode, so the warning reaches an admin in
+ * either.
+ * @summary Read Scheduled Backup
+ */
+export const readScheduledBackup = async (
+  options?: Parameters<typeof customFetch>[1],
+): Promise<ScheduledBackupOut> => {
+  return customFetch<ScheduledBackupOut>(getReadScheduledBackupUrl(), {
+    ...options,
+    method: "GET",
+  });
+};
+
+export const getReadScheduledBackupQueryKey = () => {
+  return [`/api/backup/scheduled`] as const;
+};
+
+export const getReadScheduledBackupQueryOptions = <
+  TData = Awaited<ReturnType<typeof readScheduledBackup>>,
+  TError = Refusal,
+>(options?: {
+  query?: Partial<
+    UseQueryOptions<
+      Awaited<ReturnType<typeof readScheduledBackup>>,
+      TError,
+      TData
+    >
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}) => {
+  const { query: queryOptions, request: requestOptions } = options ?? {};
+
+  const queryKey = queryOptions?.queryKey ?? getReadScheduledBackupQueryKey();
+
+  const queryFn: QueryFunction<
+    Awaited<ReturnType<typeof readScheduledBackup>>
+  > = ({ signal }) => readScheduledBackup({ signal, ...requestOptions });
+
+  return { queryKey, queryFn, ...queryOptions } as UseQueryOptions<
+    Awaited<ReturnType<typeof readScheduledBackup>>,
+    TError,
+    TData
+  > & { queryKey: DataTag<QueryKey, TData, TError> };
+};
+
+export type ReadScheduledBackupQueryResult = NonNullable<
+  Awaited<ReturnType<typeof readScheduledBackup>>
+>;
+export type ReadScheduledBackupQueryError = Refusal;
+
+/**
+ * When the newest archive the server took of itself was taken, and whether it is stale (ticket 888).
+ *
+ * Here rather than on the Statistics page, which library mode alone has: the
+ * server takes its archive in either mode, so the warning reaches an admin in
+ * either.
+ * @summary Read Scheduled Backup
+ */
+export function useReadScheduledBackup<
+  TData = Awaited<ReturnType<typeof readScheduledBackup>>,
+  TError = Refusal,
+>(
+  options: {
+    query: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof readScheduledBackup>>,
+        TError,
+        TData
+      >
+    > &
+      Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof readScheduledBackup>>,
+          TError,
+          Awaited<ReturnType<typeof readScheduledBackup>>
+        >,
+        "initialData"
+      >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): DefinedUseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * When the newest archive the server took of itself was taken, and whether it is stale (ticket 888).
+ *
+ * Here rather than on the Statistics page, which library mode alone has: the
+ * server takes its archive in either mode, so the warning reaches an admin in
+ * either.
+ * @summary Read Scheduled Backup
+ */
+export function useReadScheduledBackup<
+  TData = Awaited<ReturnType<typeof readScheduledBackup>>,
+  TError = Refusal,
+>(
+  options?: {
+    query?: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof readScheduledBackup>>,
+        TError,
+        TData
+      >
+    > &
+      Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof readScheduledBackup>>,
+          TError,
+          Awaited<ReturnType<typeof readScheduledBackup>>
+        >,
+        "initialData"
+      >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * When the newest archive the server took of itself was taken, and whether it is stale (ticket 888).
+ *
+ * Here rather than on the Statistics page, which library mode alone has: the
+ * server takes its archive in either mode, so the warning reaches an admin in
+ * either.
+ * @summary Read Scheduled Backup
+ */
+export function useReadScheduledBackup<
+  TData = Awaited<ReturnType<typeof readScheduledBackup>>,
+  TError = Refusal,
+>(
+  options?: {
+    query?: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof readScheduledBackup>>,
+        TError,
+        TData
+      >
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * When the newest archive the server took of itself was taken, and whether it is stale (ticket 888).
+ *
+ * Here rather than on the Statistics page, which library mode alone has: the
+ * server takes its archive in either mode, so the warning reaches an admin in
+ * either.
+ * @summary Read Scheduled Backup
+ */
+export function useReadScheduledBackup<
+  TData = Awaited<ReturnType<typeof readScheduledBackup>>,
+  TError = Refusal,
+>(
+  options?: {
+    query?: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof readScheduledBackup>>,
+        TError,
+        TData
+      >
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+} {
+  const queryOptions = getReadScheduledBackupQueryOptions(options);
+
+  const query = useQuery(queryOptions, queryClient) as UseQueryResult<
+    TData,
+    TError
+  > & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+export const getTakeScheduledBackupUrl = () => {
+  return `/api/backup/scheduled`;
+};
+
+/**
+ * Take the daily archive into `BACKUP_DIR` if one is due, as a tick does (ticket 888).
+ *
+ * The endpoint an external cron calls where `ENABLE_OVERDUE_TICKER=false`
+ * turns the hourly ticker off, so it beats as a tick would. An archive is
+ * taken only when the newest is a day old, so a cron calling this every hour
+ * takes one a day. 503 where the folder or the disk refused it; the server
+ * log says why.
+ * @summary Take Scheduled Backup
+ */
+export const takeScheduledBackup = async (
+  options?: Parameters<typeof customFetch>[1],
+): Promise<void> => {
+  return customFetch<void>(getTakeScheduledBackupUrl(), {
+    ...options,
+    method: "POST",
+  });
+};
+
+export const getTakeScheduledBackupMutationKey = () =>
+  ["takeScheduledBackup"] as const;
+
+export const getTakeScheduledBackupMutationOptions = <
+  TError = Refusal,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof takeScheduledBackup>>,
+    TError,
+    void,
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof takeScheduledBackup>>,
+  TError,
+  void,
+  TContext
+> => {
+  const mutationKey = getTakeScheduledBackupMutationKey();
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof takeScheduledBackup>>,
+    void
+  > = () => {
+    return takeScheduledBackup(requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type TakeScheduledBackupMutationResult = NonNullable<
+  Awaited<ReturnType<typeof takeScheduledBackup>>
+>;
+
+export type TakeScheduledBackupMutationError = Refusal;
+
+/**
+ * Take the daily archive into `BACKUP_DIR` if one is due, as a tick does (ticket 888).
+ *
+ * The endpoint an external cron calls where `ENABLE_OVERDUE_TICKER=false`
+ * turns the hourly ticker off, so it beats as a tick would. An archive is
+ * taken only when the newest is a day old, so a cron calling this every hour
+ * takes one a day. 503 where the folder or the disk refused it; the server
+ * log says why.
+ * @summary Take Scheduled Backup
+ */
+export const useTakeScheduledBackup = <TError = Refusal, TContext = unknown>(
+  options?: {
+    mutation?: UseMutationOptions<
+      Awaited<ReturnType<typeof takeScheduledBackup>>,
+      TError,
+      void,
+      TContext
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseMutationResult<
+  Awaited<ReturnType<typeof takeScheduledBackup>>,
+  TError,
+  void,
+  TContext
+> => {
+  return useMutation(
+    getTakeScheduledBackupMutationOptions(options),
+    queryClient,
+  );
 };

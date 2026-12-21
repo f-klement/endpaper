@@ -3356,8 +3356,12 @@ class TestEveryMentionOfAnItemsInstanceIsClassified:
         "covers.py": _Reads(21),
         # One of the four is `exc.DBAPIError.instance`, SQLAlchemy's wrapper, not a Book's.
         "database.py": _Reads(4),
-        "folding.py": _Reads(
-            44, "writes child rows onto the keeper's instance, behind `fold`'s `ASetBook` refusal"
+        # `relink` reads the copy's and the target's instance and writes the
+        # copy onto the target's (`copy.instance =`).
+        "folding.py": _Writes(
+            48,
+            "`relink` puts a copy on the target's instance behind `_refuse_a_set_book`, the "
+            "`ASetBook` refusal it shares with `fold`, which writes child rows onto the keeper's",
         ),
         "harvest.py": _Reads(4),
         "identifiers.py": _Reads(2, "writes an identifier's instance_id, the Book's own"),
@@ -3385,7 +3389,9 @@ class TestEveryMentionOfAnItemsInstanceIsClassified:
         "patron_access.py": _Reads(1),
         "patrons.py": _Reads(3, "writes a list entry's instance_id"),
         "recognition.py": _Reads(5),
-        "routers/books.py": _Writes(48, "`add_copy`: `_refuse_a_copy_of_a_set_book`, 409 `record_set_book`"),
+        # `relink_copy` reads whether the copy is already of the target title;
+        # the write is `folding.relink`'s.
+        "routers/books.py": _Writes(50, "`add_copy`: `_refuse_a_copy_of_a_set_book`, 409 `record_set_book`"),
         "routers/covers.py": _Reads(1),
         "routers/loans.py": _Reads(4),
         "routers/open_access.py": _Reads(5),
@@ -3395,8 +3401,9 @@ class TestEveryMentionOfAnItemsInstanceIsClassified:
         "routers/statistics.py": _Reads(2),
         "schemas/statistics.py": _Reads(1),
         "serialisation.py": _Reads(23),
+        # `joining_widens`, the relink's refusal, reads the target instance's items.
         "shelf.py": _Writes(
-            50,
+            53,
             "`items_follow`, the merge's repoint, reached only from `folding.fold`, which raises "
             "`ASetBook` for a set Book on either side",
         ),

@@ -1973,7 +1973,9 @@ def instances_still_held(
     describes is held, and deleting it would take that item's description.
 
     **Ids in, ids out, never a title and never a count**, for the reason
-    `entries_any_book_carries` gives. One caller: the sweep.
+    `entries_any_book_carries` gives. Two callers: the sweep, and the relink
+    (`folding.relink`), which asks it first so the queue of a title it empties
+    moves before the sweep's cascade would take it.
     """
     rows = db.query(Book.instance_id).filter(Book.instance_id.in_(instance_ids), Book.id.not_in(leaving))
     return frozenset(instance_id for (instance_id,) in rows.distinct())
@@ -2122,6 +2124,42 @@ def describes_beyond_its_adder(db: Session, item: Book) -> bool:
         )
         .first()
     )
+    return other is not None
+
+
+def joining_widens(db: Session, item: Book, instance_id: int) -> bool:
+    """Whether making `item` an item of `instance_id` would show that instance's
+    description to somebody it does not reach now.
+
+    **The relink's refusal** (`folding.relink`), the mirror of
+    `describes_beyond_its_adder`, and it reads past a viewer for that reason:
+    the description is held by items the relinking member may not see. An
+    instance with a public item is already as wide as any item; one whose
+    items are all private reaches their adders alone, so it takes only a
+    private item of the one adder they share, a null adder counting as its own.
+    Otherwise a public copy would publish private text the title holds.
+
+    **The private arm widens nothing any route reaches today**, and stays as
+    defence in depth. It mirrors the function above, whose private arm does
+    refuse a reachable edit. A private copy moves only at its adder's hand
+    (`BookForOwner` hides it from everybody else, an admin included), and the
+    target passes `Shelf.seen_by`, so it is public, which the first arm
+    settles, or the mover's own private copy, through which the mover already
+    reads the description. So today it refuses only moves that
+    show the text to nobody new; it is what stops a door that lets a member act
+    on a copy it did not add from showing that member another's private text.
+
+    **A boolean, never an id or a count**, as the function above. One caller.
+    The boolean is the one bit the function above also lets out: refused on a
+    title of the member's own, it tells them another member holds a private
+    copy of it, and nothing about which.
+    """
+    siblings = db.query(Book.id).filter(Book.instance_id == instance_id, Book.id != item.id)
+    if siblings.filter(Book.is_private.is_(False)).first() is not None:
+        return False
+    if not item.is_private:
+        return True
+    other = siblings.filter(Book.added_by_user_id.is_distinct_from(item.added_by_user_id)).first()
     return other is not None
 
 

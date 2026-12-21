@@ -10745,8 +10745,10 @@ class TestEveryReturnAndRenewalFreezes:
     #:
     #: **Asserted by equality**, so a new caller is a decision rather than an edit.
     CALLERS: Final = {
-        "routers/loans.py: _give_back_at_the_desk": (
-            "freezes: the patron brought the book back, at the desk or on their record"
+        "routers/loans.py: _taken_back": (
+            "freezes: the patron brought the book back, at the desk or on their record, or the "
+            "desk relends a copy still out and takes it back first (`_return_first`, ticket 856), "
+            "charging the accrued fee as a normal return does (owner, Q231)"
         ),
         "routers/loans.py: return_loan": "freezes: the same return, from the loan's own page",
         "routers/loans.py: desk_renew": (
@@ -10837,7 +10839,7 @@ class TestEveryReturnAndRenewalFreezes:
         callers = self._callers()
         returning = sorted(key for key, calls in callers.items() if "lending.give_back" in dict(calls))
         assert returning == [
-            "routers/loans.py: _give_back_at_the_desk",
+            "routers/loans.py: _taken_back",
             "routers/loans.py: return_loan",
             "routers/stocktakes.py: _return_a_claim",
         ]

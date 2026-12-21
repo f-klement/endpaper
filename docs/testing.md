@@ -71,7 +71,7 @@ anywhere goes stale on the next branch that adds a test.
 | `uv run ruff format --check --config pyproject.toml .` | Backend formatting, as `test:backend` runs it; drop `--check` to apply it |
 | `bun run test:watch` | Re-run on change |
 | `bun run test:coverage` | Frontend coverage |
-| `bun run typecheck` | `tsc --noEmit`, includes the test tree |
+| `bun run typecheck` | `bun check`, bun's TypeScript checker; includes the test tree |
 | `bun run api:generate` | Regenerate the API client from the backend schema |
 
 Neither suite touches the network. The backend tests stub outbound calls and run against

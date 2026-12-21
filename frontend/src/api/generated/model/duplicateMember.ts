@@ -30,6 +30,7 @@ export interface DuplicateMember {
   id: number;
   isbn?: string | null;
   may_merge_away: boolean;
+  may_relink: boolean;
   on_loan: boolean;
   publisher?: string | null;
   title: string;

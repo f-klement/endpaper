@@ -1343,7 +1343,7 @@ repeat the argument.
 | A Book is an item; its description is an instance (2026-11-23) | [The revision and a restore version a cover by its bytes](decisions.md#the-revision-and-a-restore-version-a-cover-by-its-bytes) | 44 |
 | A Book is an item; its description is an instance (2026-11-23) | [The revision keeps a losing cover as an image; a merge sweeps it](decisions.md#the-revision-keeps-a-losing-cover-as-an-image-a-merge-sweeps-it) | 99 |
 | A Book is an item; its description is an instance (2026-11-23) | [Each revision commits on its own](decisions.md#each-revision-commits-on-its-own) | 64 |
-|  | [A library forks and types its own catalogue sources (2026-11-25)](decisions.md#a-library-forks-and-types-its-own-catalogue-sources-2026-11-25) | 20,920 |
+|  | [A library forks and types its own catalogue sources (2026-11-25)](decisions.md#a-library-forks-and-types-its-own-catalogue-sources-2026-11-25) | 22,375 |
 | A library forks and types its own catalogue sources (2026-11-25) | [A fork is an overlay that keeps the shipped door](decisions.md#a-fork-is-an-overlay-that-keeps-the-shipped-door) | 213 |
 | A library forks and types its own catalogue sources (2026-11-25) | [A fork edits the timeout alone, up to the existing ceiling](decisions.md#a-fork-edits-the-timeout-alone-up-to-the-existing-ceiling) | 191 |
 | A library forks and types its own catalogue sources (2026-11-25) | [A fork, a revert and a list reset exist in library mode only](decisions.md#a-fork-a-revert-and-a-list-reset-exist-in-library-mode-only) | 238 |
@@ -1420,4 +1420,9 @@ repeat the argument.
 | A library forks and types its own catalogue sources (2026-11-25) | [A loan renews by itself where the category says so (2026-12-18)](decisions.md#a-loan-renews-by-itself-where-the-category-says-so-2026-12-18) | 478 |
 | A library forks and types its own catalogue sources (2026-11-25) | [The staff action log (2026-12-17)](decisions.md#the-staff-action-log-2026-12-17) | 445 |
 | A library forks and types its own catalogue sources (2026-11-25) | [The suite runner runs only a named frontend script (2026-12-19)](decisions.md#the-suite-runner-runs-only-a-named-frontend-script-2026-12-19) | 94 |
+| A library forks and types its own catalogue sources (2026-11-25) | [The server takes its own backup each day (2026-12-21)](decisions.md#the-server-takes-its-own-backup-each-day-2026-12-21) | 296 |
+| A library forks and types its own catalogue sources (2026-11-25) | [The frontend's type check is `bun check`, and `typescript` stays for orval (2026-12-21)](decisions.md#the-frontends-type-check-is-bun-check-and-typescript-stays-for-orval-2026-12-21) | 272 |
+| A library forks and types its own catalogue sources (2026-11-25) | [No check pins bun refusing an unknown flag (2026-12-21)](decisions.md#no-check-pins-bun-refusing-an-unknown-flag-2026-12-21) | 104 |
+| A library forks and types its own catalogue sources (2026-11-25) | [One copy moves onto another title without a merge (2026-12-21)](decisions.md#one-copy-moves-onto-another-title-without-a-merge-2026-12-21) | 471 |
+| A library forks and types its own catalogue sources (2026-11-25) | [A copy still out is returned and lent in one step (2026-12-21)](decisions.md#a-copy-still-out-is-returned-and-lent-in-one-step-2026-12-21) | 254 |
 <!-- index: end -->

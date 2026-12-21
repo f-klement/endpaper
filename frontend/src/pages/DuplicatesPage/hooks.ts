@@ -8,6 +8,7 @@
 import {
   useListDuplicates,
   useMergeBooks,
+  useRelinkCopy,
 } from "../../api/generated/endpoints/books/books";
 import type { DuplicateGroup } from "../../api/generated/model";
 import { useInvalidate } from "../../api/invalidate";
@@ -22,6 +23,16 @@ import { COPY_ON_LOAN, inReadersWords } from "../refusals";
  */
 const REFUSALS: Record<string, MessageKey> = {
   [COPY_ON_LOAN]: "duplicates.refused.onLoan",
+};
+
+/**
+ * The refusals a move words itself; `PRIVATE_TITLE` and `RECORD_SET_BOOK` in
+ * `backend/routers/books.py`. The report never offers a vendor's ebook, so
+ * the second is met only where one arrived while the page was open.
+ */
+const MOVE_REFUSALS: Record<string, MessageKey> = {
+  private_title: "duplicates.refused.privateTitle",
+  record_set_book: "duplicates.refused.setBook",
 };
 
 export interface UseDuplicatesResult {
@@ -42,6 +53,12 @@ export interface UseDuplicatesResult {
   isMerging: boolean;
   mergeError: unknown;
   hasMerged: boolean;
+
+  /** Move one copy onto the title `targetId` is a copy of. */
+  relink: (copyId: number, targetId: number) => void;
+  isRelinking: boolean;
+  relinkError: unknown;
+  hasRelinked: boolean;
 }
 
 export function useDuplicates(): UseDuplicatesResult {
@@ -68,6 +85,15 @@ export function useDuplicates(): UseDuplicatesResult {
     },
   });
 
+  const relink = useRelinkCopy({
+    mutation: {
+      // The whole cache for the reason a merge takes it: a move that empties
+      // its title deletes that title and moves its holds and list entries
+      // onto the target, and the response names only the copy.
+      onSuccess: () => invalidate.everything(),
+    },
+  });
+
   return {
     groups: query.data?.groups ?? [],
     totalGroups: query.data?.total_groups ?? 0,
@@ -80,5 +106,11 @@ export function useDuplicates(): UseDuplicatesResult {
     isMerging: merge.isPending,
     mergeError: inReadersWords(merge.error, t, REFUSALS),
     hasMerged: merge.isSuccess,
+
+    relink: (copyId, targetId) =>
+      relink.mutate({ bookId: copyId, data: { target_id: targetId } }),
+    isRelinking: relink.isPending,
+    relinkError: inReadersWords(relink.error, t, MOVE_REFUSALS),
+    hasRelinked: relink.isSuccess,
   };
 }

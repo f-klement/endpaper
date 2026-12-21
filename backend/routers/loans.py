@@ -1357,12 +1357,22 @@ def _open_loan_on(book: Book, db: Session) -> Loan:
     second scan of one return, or a return racing a renewal, would otherwise
     charge the same late days twice. A loan that came back while this read it
     is not out, so it answers the same 409."""
+    loan = _held_open_loan(book, db)
+    if loan is None:
+        raise _not_out()
+    return loan
+
+
+def _held_open_loan(book: Book, db: Session) -> Loan | None:
+    """The open loan on this copy, held until the commit, or None where there
+    is none or it closed while this read it: `_open_loan_on`'s read, and
+    `_return_first`'s, which finds a copy back since its 409 and lends it."""
     loan = Loans.open_on(db, [book.id]).get(book.id)
     if loan is not None:
         with contextlib.suppress(lending.AlreadyClosed):
             lending.hold_open(db, loan)
             return loan
-    raise _not_out()
+    return None
 
 
 def _not_out() -> HTTPException:
@@ -1581,6 +1591,16 @@ def _give_back_at_the_desk(
     clock leaves an undated return at now. The fee and the late count read
     the day the book came back rather than the day it was scanned.
     """
+    held, fee = _taken_back(book, loan, db, now, back=back, by_user_id=by_user_id)
+    db.commit()
+    return held, fee
+
+
+def _taken_back(
+    book: Book, loan: Loan, db: Session, now: datetime, *, back: datetime, by_user_id: int
+) -> tuple[Pickup | None, Fee | None]:
+    """The return `_give_back_at_the_desk` makes, uncommitted, for a caller
+    whose return and next write land together (`_return_first`)."""
     began = max(loan.loaned_at, loan.renewed_at or loan.loaned_at)
     back = min(max(back, began), now)
     # Frozen before the return: `give_back` takes a patron who asked to be
@@ -1592,7 +1612,6 @@ def _give_back_at_the_desk(
     circulation.suspend(db, loan, now, until=back)
     lending.give_back(db, loan, now, _door(db, LoanDoor.DESK), back=back, by_user_id=by_user_id)
     held = lending.capture(db, book, now, library_today=circulation.library_today(db, now))
-    db.commit()
     return held, fee
 
 
@@ -1765,8 +1784,14 @@ def desk_checkout(
     past the patron's hard due date is shortened to it (`circulation.capped`),
     and `at_hard_due_date` says so. A date the lender picked (`due_at`, ticket
     857) takes the place of the terms' period, held to that date as `_desk_due` says.
+
+    **A copy still out answers 409 `already_out`**, and the same request with
+    `acknowledge_still_out` returns it and lends it in one transaction (ticket
+    856), as `_return_first` says. Where the scan named several copies, it
+    asks which copy on loan rather than closing one (`_unsettled_relend`).
     """
     now = _now()
+    _refuse_a_relend_at_a_station(payload, db)
     scanned = _scanned(payload, db, current_user)
     # The card before the narrowing, which keeps the copy put aside for this
     # patron and drops one put aside for another.
@@ -1774,6 +1799,9 @@ def desk_checkout(
     books = _applicable(scanned, db, out=False, lending_to=patron_id)
     if len(books) > 1:
         return _choose(books, db, now)
+    if still_out := _unsettled_relend(scanned, books[0], payload, db):
+        return _choose(still_out, db, now)
+    _return_first(books[0], patron_id, payload, db, current_user, now)
     lent = _lend_at_the_desk(books[0], patron_id, payload, db, current_user, now)
     copies = serialisation.desk_copies(books, db, now)
     if isinstance(lent, LoanRequest):
@@ -1786,6 +1814,69 @@ def desk_checkout(
         copies=copies,
         at_hard_due_date=circulation.at_hard_due_date(db, lent, current, now),
     )
+
+
+def _refuse_a_relend_at_a_station(payload: DeskCheckoutIn, db: Session) -> None:
+    """A 403 for `acknowledge_still_out` from a station, before anything is read.
+
+    Closing a loan the screen never shows is the desk's judgement that the
+    copy in hand is the one on loan. At a self service station the borrower
+    holds the scanner, and could take another reader's loan off them and
+    charge them its late fee, by the reasoning `_dated_back` gives for Q410.
+    """
+    if payload.acknowledge_still_out and joined_station(db) is not None:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only a desk session returns a copy still out to lend it again.",
+        )
+
+
+def _unsettled_relend(scanned: list[Book], book: Book, payload: DeskCheckoutIn, db: Session) -> list[Book]:
+    """With `acknowledge_still_out`, the copies on loan a scan naming several
+    leaves to pick from, where the copy it settled on is out; else none.
+
+    **A relend closes the loan of the copy in hand, so the scan must name it.**
+    With every copy of an ISBN out, `_applicable` falls to the first, and
+    returning it would close another reader's loan and charge them while the
+    copy in hand stays out. So the desk picks, as a return of several copies
+    out does (ticket 25), even from one copy on loan where the scan also named
+    copies in. The pick comes back by id and is asked about alone.
+    """
+    if not payload.acknowledge_still_out or len(scanned) < 2:
+        return []
+    held = Loans.open_on(db, [copy.id for copy in scanned])
+    return [copy for copy in scanned if copy.id in held] if book.id in held else []
+
+
+def _return_first(
+    book: Book, patron_id: int, payload: DeskCheckoutIn, db: Session, by: User, now: datetime
+) -> None:
+    """With `acknowledge_still_out`, take `book`'s open loan back as a desk
+    return does, uncommitted, so `_lend`'s one commit writes both (ticket 856).
+
+    **One transaction, never two**: a lend refused after this return (the
+    patron's limit or block, a 409 that asks once, a pickup this return's
+    capture filed for somebody first in the title's queue) raises before the
+    commit, and the session closes with the return undone, so the copy is
+    never back but unlent, nor lent with its old loan open. **The return is
+    `_taken_back`, the desk's**, so its fee is frozen on the previous borrower
+    (owner, Q231), its suspension written, the staff action log names who
+    took it back, and the queue's first patron captures it; a desk patron
+    first in that queue then collects the pickup it filed. A copy that came
+    back since the 409 lends as any copy in. **A member's checkout of an
+    approval copy returns nothing**: it would file a request and commit the
+    return with nothing lent, so the copy stays out and answers `already_out`.
+    """
+    if not payload.acknowledge_still_out or _asks_an_admin(book, None, by):
+        return
+    # The borrower's row before the loan and the copy, the order every lend
+    # takes (`_refuse_to_lend`): the return's capture holds the copy, and
+    # without this a plain checkout of the copy to the same patron, holding
+    # their row and waiting on the copy, deadlocks with it on Postgres.
+    fees.hold_patron(db, patron_id)
+    loan = _held_open_loan(book, db)
+    if loan is not None:
+        _taken_back(book, loan, db, now, back=now, by_user_id=by.id)
 
 
 def _lend_at_the_desk(

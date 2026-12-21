@@ -4,6 +4,31 @@ import DuplicateCard from "./components/DuplicateCard";
 import { useDuplicates } from "./hooks";
 import { Page, PageHeader } from "../components";
 
+/**
+ * How the last move of a copy went. Above every branch of the page: a move
+ * that settled the last group leaves the empty state, and one that did not
+ * leaves the list.
+ */
+function MoveOutcome({
+  hasMoved,
+  error,
+}: {
+  hasMoved: boolean;
+  error: unknown;
+}) {
+  const { t } = useTranslation();
+  if (error != null) return <ErrorState error={error} />;
+  if (!hasMoved) return null;
+  return (
+    <p
+      role="status"
+      className="text-sm text-green-800 text-center dark:text-green-400"
+    >
+      {t("duplicates.moved")}
+    </p>
+  );
+}
+
 export default function DuplicatesPage() {
   const { t } = useTranslation();
   const duplicates = useDuplicates();
@@ -13,6 +38,11 @@ export default function DuplicatesPage() {
   return (
     <Page width="narrow">
       <PageHeader icon="search" title={t("duplicates.title")} />
+
+      <MoveOutcome
+        hasMoved={duplicates.hasRelinked}
+        error={duplicates.relinkError}
+      />
 
       {duplicates.error != null ? (
         <ErrorState
@@ -67,6 +97,8 @@ export default function DuplicatesPage() {
               group={group}
               isMerging={duplicates.isMerging}
               onMerge={duplicates.merge}
+              isRelinking={duplicates.isRelinking}
+              onRelink={duplicates.relink}
             />
           ))}
         </>

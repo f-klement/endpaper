@@ -142,6 +142,7 @@ DESCRIBED_DEFAULTS: dict[str, str] = {
     "SECRET_KEY": "the literal is a placeholder startup refuses, not a value to offer",
     "APP_ENV": "empty means production, and the cell says what it means",
     "CREDENTIAL_ENCRYPTION_KEY_FILE": "empty means the key file in DATA_DIR, which the cell names",
+    "BACKUP_DIR": "empty means the backups folder in DATA_DIR, which the cell names",
 }
 
 

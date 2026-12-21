@@ -24,6 +24,10 @@ DATA_DIR = Path(os.getenv("DATA_DIR", "/app/data" if Path("/app").is_dir() else 
 
 COVERS_DIR = DATA_DIR / "covers"
 
+# The compiled web client, which `main` serves to anyone at `/`. Here rather
+# than in `main` so `validate_backup_dir` refuses the folder that is served.
+STATIC_DIR = Path(__file__).parent / "static"
+
 # Image formats accepted for book covers and the login background; why SVG
 # is absent is on `ImageExtension`. Plain strings rather than members, so a
 # caller formatting one gets its value whatever it reaches for.
@@ -480,6 +484,30 @@ def sip2_cert_file() -> str:
 def sip2_key_file() -> str:
     """The SIP2 listener's private key, PEM, as a path inside the container."""
     return os.getenv("SIP2_KEY_FILE", "").strip()
+
+
+def backup_dir() -> Path:
+    """The folder the hourly ticker writes its daily archives to (ticket 888, owner Q234).
+
+    **The environment's and never a runtime setting**, for `lending_store_dir`'s
+    reason turned round: a path an admin could type would let any admin session
+    make this server write every account and patron to a place of its choosing.
+    """
+    raw = os.getenv("BACKUP_DIR", "").strip()
+    return Path(raw).resolve() if raw else DATA_DIR / "backups"
+
+
+def validate_backup_dir() -> None:
+    """Fail startup on a `BACKUP_DIR` inside the web client's folder, which is served to anyone.
+
+    An archive holds every account and patron, so one written there could be
+    downloaded by a stranger who guessed its name.
+    """
+    if backup_dir().is_relative_to(STATIC_DIR.resolve()):
+        raise RuntimeError(
+            f"BACKUP_DIR={backup_dir()} is inside the web client's folder, which is served "
+            "to anyone. Name a folder outside it, such as one under DATA_DIR."
+        )
 
 
 def ensure_data_dirs() -> None:

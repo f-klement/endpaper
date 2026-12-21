@@ -3256,6 +3256,16 @@ export const de: Messages = {
     "Verliehen. Dieser Eintrag kann behalten werden, mit einem anderen zusammengeführt aber erst nach der Rückgabe.",
   "duplicates.refused.onLoan":
     "Ein Exemplar wurde verliehen, während diese Seite offen war, daher wurde nichts zusammengeführt. Es ist unten markiert: dieses behalten oder erst zurückbuchen.",
+  "duplicates.moveTo": "Dieses Exemplar verschieben zu",
+  "duplicates.move": "Verschieben",
+  // Das Gegenstück zu `duplicates.moveConfirm` in en.ts (Q235).
+  "duplicates.moveConfirm":
+    'Dieses Exemplar zu "{title}" verschieben? Nur dieses Exemplar wird verschoben. Ist es das letzte Exemplar seines Titels, wird dieser Titel entfernt, und wer darauf wartet oder ihn auf einer Liste hat, wird zu "{title}" verschoben.',
+  "duplicates.moved": "Exemplar verschoben.",
+  "duplicates.refused.privateTitle":
+    "Dieser Titel ist privat, und dieses Exemplar würde ihn jemandem zeigen, der ihn jetzt nicht sieht. Es wurde nichts verschoben.",
+  "duplicates.refused.setBook":
+    "Ein lizenziertes E-Book eines Anbieters teilt nie einen Titel mit einem anderen Exemplar. Es wurde nichts verschoben.",
 
   // ── Sammelaktionen ──────────────────────────────────────────────────────
   "bulk.more": "Weitere Aktionen",
@@ -4160,6 +4170,12 @@ export const de: Messages = {
   "backup.restoreFailed":
     "Diese Sicherung konnte nicht wiederhergestellt werden.",
   "backup.restored": "{books} Bücher und {covers} Cover wiederhergestellt.",
+  "backup.scheduled":
+    "Der Server hat seine tägliche Sicherung zuletzt am {date} erstellt.",
+  "backup.scheduledNone":
+    "Der Server hat seine tägliche Sicherung noch nicht erstellt.",
+  "backup.scheduledStale":
+    "Die Sicherung des Servers ist über zwei Tage alt, oder es gibt keine. Das Serverprotokoll nennt den Grund.",
 
   // ── Cover ───────────────────────────────────────────────────────────────
   "covers.title": "Cover",
@@ -4870,6 +4886,7 @@ export const de: Messages = {
   "desk.overdue": "Überfällig",
   "desk.failed": "Das hat nicht geklappt. Bitte erneut versuchen.",
   "desk.lendAnyway": "Trotzdem ausleihen",
+  "desk.returnAndLend": "Zurückbuchen und jetzt ausleihen",
   "desk.askAnAdmin":
     "Nur ein Admin kann über das Ausleihlimit hinaus ausleihen.",
   "desk.refused.notOut": "Dieses Exemplar ist nicht ausgeliehen.",
@@ -4909,6 +4926,8 @@ export const de: Messages = {
     "Dieses Exemplar ist noch ausgeliehen. Vor einer neuen Ausleihe zuerst zurückbuchen.",
   "desk.refused.heldForAnother":
     "Dieses Exemplar ist für eine andere Person zurückgelegt.",
+  "desk.refused.waitedFor":
+    "Eine andere Person wartet auf dieses Exemplar. Zurückbuchen, dann wird es für sie zurückgelegt.",
   "desk.refused.alreadyRequested":
     "Für dieses Exemplar wartet bereits eine Anfrage auf Freigabe durch Admins.",
   "desk.refused.approvalAtAStation":

@@ -1824,7 +1824,17 @@ class TestOneClockPerRequest:
                 "/api/loans/desk/checkout",
                 json={"book_id": ctx.free_book_id, "card_number": ctx.card_number},
                 headers=ctx.headers,
-            )
+            ),
+            # A copy still out, returned and lent in one step (ticket 856).
+            lambda ctx: ctx.client.post(
+                "/api/loans/desk/checkout",
+                json={
+                    "book_id": ctx.loaned_book_id,
+                    "card_number": ctx.card_number,
+                    "acknowledge_still_out": True,
+                },
+                headers=ctx.headers,
+            ),
         ],
         "desk_card": [
             lambda ctx: ctx.client.post(

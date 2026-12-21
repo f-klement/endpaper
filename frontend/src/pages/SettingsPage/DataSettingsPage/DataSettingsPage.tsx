@@ -14,6 +14,7 @@ import {
   useMemberVerification,
   useResetOffered,
   useResetRequests,
+  useScheduledBackup,
   useSwitchToTestAccount,
   useTestAccounts,
 } from "./hooks";
@@ -64,6 +65,8 @@ export default function DataSettingsPage({
   const offersReset = useResetOffered();
   const resets = useResetRequests(state.settings !== undefined && offersReset);
   const verification = useMemberVerification(state.settings !== undefined);
+  // Admin only too, and the same reason for the flag.
+  const scheduled = useScheduledBackup(state.settings !== undefined);
 
   return (
     <SettingsSubPage icon="inbox" title={t("settings.data.title")}>
@@ -78,6 +81,7 @@ export default function DataSettingsPage({
               restoreError={backup.restoreError}
               restored={backup.restored}
               onRestore={backup.restore}
+              scheduled={scheduled}
             />
 
             {/* Before the two lists it governs, because it is what decides

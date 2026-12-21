@@ -9,7 +9,7 @@
  * passes every local run and the gate, then fails the image build on `main`,
  * or quietly checks a different program there.
  *
- * So this asks the compiler which files the build's own `tsc` invocation reads,
+ * So this asks the checker which files the build's own `bun check` reads,
  * taken from the `build` script as written, and refuses any that is outside
  * the directory the stage copies or that `.dockerignore` strips.
  * `frontend/node_modules/` is exempt: the stage installs it. The stage's copy
@@ -33,7 +33,7 @@ import { describe, expect, it } from "vitest";
 
 const FRONTEND = fileURLToPath(new URL("../", import.meta.url));
 const ROOT = resolve(FRONTEND, "..");
-const TSC = resolve(FRONTEND, "node_modules/typescript/bin/tsc");
+const BUNDLED = "bundled:///libs/";
 
 /** A listing of the whole program measures a few seconds in the suite pod. */
 const LISTED = 60_000;
@@ -111,14 +111,14 @@ function frontendStageCopies(): [string, string][] {
   return copies;
 }
 
-/** The arguments the `build` script hands `tsc`, or null where it runs none. */
+/** The arguments the `build` script hands `bun check`, or null where it runs none. */
 function buildTypeCheck(): string[] | null {
   const manifest = JSON.parse(
     readFileSync(resolve(FRONTEND, "package.json"), "utf8"),
   ) as { scripts: Record<string, string> };
   for (const command of manifest.scripts.build!.split("&&")) {
     const [tool, ...args] = command.trim().split(/\s+/);
-    if (tool === "tsc") return args;
+    if (tool === "bun" && args[0] === "check") return args.slice(1);
   }
   return null;
 }
@@ -134,15 +134,23 @@ describe("the image's build type check", () => {
     "reads no file the image's build context lacks",
     () => {
       const args = buildTypeCheck();
-      expect(args, "the build script runs no tsc").not.toBeNull();
+      expect(args, "the build script runs no bun check").not.toBeNull();
       const listing = execFileSync(
-        process.execPath,
-        [TSC, ...args!, "--listFilesOnly"],
-        { cwd: FRONTEND, encoding: "utf8", timeout: LISTED },
+        "bun",
+        ["check", ...args!, "--listFilesOnly"],
+        {
+          cwd: FRONTEND,
+          encoding: "utf8",
+          timeout: LISTED,
+          // Its `No type errors` summary goes to stderr, kept out of the list.
+          stdio: ["ignore", "pipe", "pipe"],
+        },
       );
+      // bun carries the compiler's `lib.*.d.ts` files inside its own binary
+      // and lists them under `bundled:///libs/`; any other line is a path.
       const read = listing
         .split("\n")
-        .filter(Boolean)
+        .filter((line) => line !== "" && !line.startsWith(BUNDLED))
         .map((file) => relative(ROOT, file).split("\\").join("/"));
       const own = read.filter(
         (file) => !file.startsWith("frontend/node_modules/"),

@@ -4945,6 +4945,7 @@ class TestTheShelfIsTheOnlyWayIn:
             "instances_still_held": [],
             "instances_no_item_holds": [],
             "describes_beyond_its_adder": [],
+            "joining_widens": [],
             "described_beyond_its_adder": [],
             "items_follow": [],
             "standings_of": [],
@@ -4997,10 +4998,12 @@ class TestTheShelfIsTheOnlyWayIn:
         # keeps its starter's own copy once it is gone for good and drops it
         # while it stands on a restricted shelf. Ids in, the stored subset out.
         assert len(calls["still_stored"]) == 1, calls
-        # **One: the orphan sweep in `models.py`**, which must count another
+        # **Two: the orphan sweep in `models.py`**, which must count another
         # member's private item as holding an instance, or it would delete
-        # that item's description. Ids in, the held ids out.
-        assert len(calls["instances_still_held"]) == 1, calls
+        # that item's description, **and the relink in `folding.py`**, which
+        # asks it of the one title it moves a copy off, so that title's queue
+        # moves before the sweep's cascade. Ids in, the held ids out.
+        assert len(calls["instances_still_held"]) == 2, calls
         # **Two: the same sweep after a bulk DELETE on `books`, and the
         # restore's own sweep in `backup.py`**, whose inserts no listener sees.
         # Each names no item, so each asks for every instance no item holds.
@@ -5011,6 +5014,10 @@ class TestTheShelfIsTheOnlyWayIn:
         # `importing.py`, which every gap fill of a matched Book shares. A
         # boolean out, so nothing about a sibling the editor cannot see leaves.
         assert len(calls["describes_beyond_its_adder"]) == 2, calls
+        # **One: the relink's refusal in `folding.py`**, the mirror of the
+        # boolean above: a copy joining a title whose items are all private
+        # would show its description to somebody new. A boolean out.
+        assert len(calls["joining_widens"]) == 1, calls
         # **One: the identifier backfill in `routers/books.py`**, the clause
         # form of the boolean above, which leaves such a private item out of
         # its candidates in SQL. It is a correlated EXISTS over other members'

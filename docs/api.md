@@ -1458,6 +1458,19 @@ renewal is never refused for fees. A member's `POST /api/loans` naming such a pa
 `loaned_to_patron_id` answers the same 409 with nothing to acknowledge: the desk asks, the
 book page does not. An admin's is not refused.
 
+**A copy still out is returned and lent in one step once confirmed.** `POST
+/api/loans/desk/checkout` of a copy on an open loan answers **409** `code: already_out`; the
+same request with `acknowledge_still_out: true` takes the open loan back as `POST
+/api/loans/desk/return` does, its late fee charged to the previous borrower, and lends the
+copy in the same transaction. Where the lend is then refused (the patron's limit, a block,
+another acknowledgement, or another patron first in the title's holds queue, answered **409**
+`code: held_for_another`), the return is undone with it: the old loan stays open and charged
+nothing. The patron first in that queue borrows it, collecting the pickup the return filed. A station is
+refused **403** before the copy is read. A member's checkout of a copy on an approval shelf
+returns nothing and stays `already_out`. A copy already back lends as any. A scan naming
+several copies whose copy is out closes no loan: it answers `outcome: choose` over the copies
+on loan, and the copy picked is sent again by `book_id`.
+
 **`POST /api/loans/desk/card`** reads a scanned card from its body, `{card_number}`, for an
 **admin**, any **member in library mode** and a **station**: `{patron_id, fees_due}`, where
 `fees_due` is whether anything is left unsettled. No name and no amount, since the counter screen faces the queue; the amount
